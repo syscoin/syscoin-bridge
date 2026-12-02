@@ -16,7 +16,7 @@ import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { TransactionConfig } from "web3-core";
-import { BridgeActivationError, checkBridgeDepositAccount } from "./bridge-activation";
+import { BridgeActivationError, checkBridgeDepositAccount, checkBridgeMintPayout } from "./bridge-activation";
 import { getConfirmedUtxoBroadcastConflict } from "./sponsor-utxo-conflict";
 import { verifyP2mrPaymentInput } from "./p2mr-payment-signature";
 import { assertMatchingPaymentAddress, isP2mrPaymentAddress } from "utils/utxo-account";
@@ -316,6 +316,7 @@ export class SponsorWalletService {
       throw new Error("Missing UTXO address");
     }
 
+    await checkBridgeMintPayout(transfer);
     // Retain historical row keys for the first event; later deposits share the outer transaction.
     const sourceTxHash = freezeLogIndex !== undefined && freezeLogIndex !== firstFreezeLogIndex
       ? transactionHash + ":" + freezeLogIndex : transactionHash;
@@ -1255,6 +1256,8 @@ export class SponsorWalletService {
     transfer: ITransfer
   ) {
     const { rawData: rawTransaction, hash: expectedTxid } = transaction.transaction;
+    // Proof construction and fee signing may have crossed the mint cutoff.
+    if (transaction.action === UTXO_MINT_ACTION) await checkBridgeMintPayout(transfer);
     try {
       await this.checkOutboundBurnAccount(transfer);
     } catch (error) {

@@ -1157,6 +1157,7 @@ describe("SponsorWalletService", () => {
     });
 
     it("returns an existing sponsored mint without reserving another UTXO", async () => {
+      jest.spyOn(require("../bridge-activation"), "checkBridgeMintPayout").mockResolvedValue({});
       SponsorWalletTransactionsMock.findOne.mockResolvedValue({
         status: "pending",
         transaction: { hash: "mint-txid" },
@@ -1347,6 +1348,7 @@ describe("SponsorWalletService", () => {
         transaction: {},
       };
       const signed = { txid: "mint-txid", rawTransaction: "00" };
+      jest.spyOn(require("../bridge-activation"), "checkBridgeMintPayout").mockResolvedValue({});
       const order: string[] = [];
 
       jest.spyOn(service, "getUtxoSponsorConfig").mockReturnValue({

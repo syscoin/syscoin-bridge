@@ -337,6 +337,14 @@ describe("outbound bridge fee sponsorship at activation", () => {
     });
   });
 
+  it("stops a saved legacy mint when the cutoff arrives before sponsor broadcast", async () => {
+    const mint = { ...legacy, type: "nevm-to-sys", status: "mint-sysx" };
+    const row = { ...pendingBurn(), action: "mint-sysx" };
+    const send = jest.spyOn(syscoinUtils, "sendRawTransaction");
+    await expect(methods.broadcastPreparedUtxo(row, mint)).rejects.toMatchObject({ statusCode: 422 });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("cancels a never-sent signed burn if the fork activates at broadcast and resumes interrupted cleanup", async () => {
     jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue(legacy);
     const row = pendingBurn();

@@ -5,7 +5,7 @@ import { utils } from "syscoinjs-lib";
 import Mint from "./MintSysx";
 import Confirm from "./ConfirmUTXOTransaction";
 import Burn from "./BurnSysx";
-import { verifyTransferSigningIntent } from "../transfer-signing-intent";
+import { TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
 import { requestSponsoredUtxo } from "../hooks/sponsored-utxo";
 import { useMintSysx as mintMutationHook } from "../hooks/useMintSysx";
 import { ETH_TO_SYS_TRANSFER_STATUS, ITransfer } from "@contexts/Transfer/types";
@@ -29,7 +29,7 @@ jest.mock("@contexts/PaliWallet/usePaliWallet", () => ({
   usePaliWalletV2: () => ({ isBitcoinBased: true, sendTransaction: mockSend }),
 }));
 jest.mock("../hooks/useFeatureFlags", () => ({ useFeatureFlags: () => ({ isEnabled: () => mockEnabled }) }));
-jest.mock("../transfer-signing-intent", () => ({ verifyTransferSigningIntent: jest.fn() }));
+jest.mock("../transfer-signing-intent", () => ({ ...jest.requireActual<any>("../transfer-signing-intent"), verifyTransferSigningIntent: jest.fn() }));
 jest.mock("../hooks/sponsored-utxo", () => ({ requestSponsoredUtxo: jest.fn() }));
 jest.mock("utils/psbt-prevouts", () => ({ exportPsbtWithPrevouts: (...args: any[]) => mockExport(...args) }));
 jest.mock("../hooks/useUtxoTransaction", () => ({ useUtxoTransaction: (...args: any[]) => mockLookup(...args) }));
@@ -84,6 +84,15 @@ describe("external recipient SYSX mint", () => {
       expect.objectContaining({ commitment: mockCommitment, destination: mockAccount, amount: "100000000", freezer: mockTransfer.nevmAddress }) }),
       expect.anything(), null, mockAccount, expect.anything(), mockAccount);
     expect(mockSend).toHaveBeenCalledWith({ psbt: "prepared-mint" }, mockAccount);
+  });
+
+  it("stops wallet dispatch when the mint crosses the cutoff during proof construction", async () => {
+    const legacy = { ...mockTransfer, paymentCommitment: undefined, mintSource: undefined };
+    jest.mocked(verifyTransferSigningIntent).mockResolvedValueOnce(legacy as any)
+      .mockRejectedValueOnce(new TransferSigningIntentError("Legacy SYSX mints closed", 422));
+    mockMint.mockResolvedValue({ psbt: "prepared-before-activation", assets: [] });
+    await expect(run("wallet")).rejects.toThrow("Legacy SYSX mints closed");
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it("keeps the self-funded path behind the wallet gate when sponsorship is disabled", () => {

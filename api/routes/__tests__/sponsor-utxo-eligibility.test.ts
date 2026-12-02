@@ -114,6 +114,21 @@ describe("sponsored UTXO eligibility", () => {
     });
   });
 
+  it("keeps a legacy freeze carrying a native payment-address string distinct from a commitment event", async () => {
+    const commitment = "12".repeat(32);
+    const destination = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
+    const tx = await mockWeb3.eth.getTransaction();
+    const receipt = await mockWeb3.eth.getTransactionReceipt();
+    mockWeb3.eth.getTransaction.mockResolvedValue({ ...tx,
+      input: mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find(item => item.name === "freezeBurn")!,
+        [tx.value, "0x" + "00".repeat(20), "0", destination]) });
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue({ ...receipt, logs: [{ ...receipt.logs[0],
+      data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], ["10000000", destination]) }] });
+    const saved = { ...transfer, utxoAddress: destination, utxoXpub: destination };
+    await expect(assertFreezeBurnMatchesTransfer(saved)).resolves.toMatchObject({ transactionHash: txHash });
+    await expect(assertFreezeBurnMatchesTransfer({ ...saved, paymentCommitment: commitment })).rejects.toThrow("not a supported freeze and burn call");
+  });
+
   it("rejects pre-activation mints", async () => {
     const receipt = await mockWeb3.eth.getTransactionReceipt();
     const transaction = await mockWeb3.eth.getTransaction();

@@ -301,10 +301,11 @@ So a production build will pick up `.env.local` if it exists in the project root
 
 For a configured Syscoin PQ activation height `A`, the vault owner must schedule
 `p2mrActivationBlock = A - nNEVMStartBlock + 1` before that NEVM execution block.
-At the cutoff the vault accepts the commitment selector and Core requires its
-receipt. The preceding execution block is the last eligible legacy deposit.
-Core checks a confirmed deposit at its inclusion height, so its existing claim
-can finish after the cutoff.
+Pause new deposits and confirm every outstanding legacy mint by Syscoin height
+`A - 1`. The vault's `setPaused(true)` also pauses SYS-to-NEVM payouts, so
+settle those relays before the vault pause. Resume deposits after both chains
+cross the cutoff. At height `A` and later Core requires a proved P2MR payment
+commitment for every mint, including claims for earlier deposits.
 
 Before either return-deposit signature, the bridge reads Core's next-block rules
 and the configured vault's cutoff. It requires matching schedules and synchronized

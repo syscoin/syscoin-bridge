@@ -156,7 +156,7 @@ describe("GET transfer signing intent", () => {
   });
 
   it.each([
-    ["nevm-to-sys", "mint-sysx"], ["nevm-to-sys", "burn-sysx"], ["sys-to-nevm", "submit-proofs"],
+    ["nevm-to-sys", "burn-sysx"], ["sys-to-nevm", "submit-proofs"],
   ])("preserves the historical %s claim at %s", async (type, status) => {
     jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => ({
       ...transfer, type, status, progressStatus: status,
@@ -166,6 +166,23 @@ describe("GET transfer signing intent", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ utxoXpub: transfer.utxoXpub, type, status }));
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("permits a legacy return mint before activation and rejects the same saved receipt at the cutoff", async () => {
+    const status = ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX;
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => ({ ...transfer, status, progressStatus: status })) as any);
+    const req = makeRequest({ authorization: `Bearer ${token}` });
+    const before = makeResponse();
+    await handler(req, before);
+    expect(before.status).toHaveBeenCalledWith(200);
+    expect(mockVaultCall).not.toHaveBeenCalled();
+    jest.mocked(fetch).mockResolvedValueOnce(Response.json({
+      ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeRequiresP2MR: true } },
+    }));
+    const after = makeResponse();
+    await handler(req, after);
+    expect(after.status).toHaveBeenCalledWith(422);
+    expect(after.json).toHaveBeenCalledWith({ message: expect.stringContaining("Legacy SYSX mints closed") });
   });
 
   it("fails closed for a malformed saved transfer", async () => {

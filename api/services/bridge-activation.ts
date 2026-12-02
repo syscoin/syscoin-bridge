@@ -2,7 +2,7 @@ import {
   ETH_TO_SYS_TRANSFER_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS,
 } from "@contexts/Transfer/types";
 import { getUtxoBlockbookUrl } from "utils/syscoin-urls";
-import { isP2mrPaymentAddress } from "utils/utxo-account";
+import { isP2mrPaymentAddress, matchesPaymentCommitment } from "utils/utxo-account";
 
 // Display-order genesis hashes from Core's CMainParams and CTestNetParams.
 const mainnetGenesis = "0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab";
@@ -68,8 +68,19 @@ export async function checkBridgeDepositAccount(transfer: Pick<ITransfer, "utxoA
   return rules;
 }
 
-// A claim follows the rules for its confirmed deposit. The two directions share
-// the burn-sysx step name, but only the outbound burn is a new bridge deposit.
+// The fee payer is independent of the mint destination, including sponsored mints.
+export async function checkBridgeMintPayout(transfer: Pick<ITransfer, "utxoAddress" | "paymentCommitment">) {
+  const rules = await getBridgeActivation();
+  if (rules.bridgeRequiresP2MR && (!isP2mrPaymentAddress(transfer.utxoAddress, rules.isTestnet) ||
+      !matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment))) {
+    throw new BridgeActivationError(422, "Legacy SYSX mints closed at activation. The mint requires a P2MR payment commitment.");
+  }
+  if (!rules.bridgeRequiresP2MR && transfer.paymentCommitment) {
+    throw new BridgeActivationError(422, "P2MR SYSX mints have not activated.");
+  }
+  return rules;
+}
+
 export const isBridgeDepositSigningStep = (transfer: Pick<ITransfer, "type" | "status">) =>
   transfer.type === "sys-to-nevm"
     ? transfer.status === SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS || transfer.status === SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX

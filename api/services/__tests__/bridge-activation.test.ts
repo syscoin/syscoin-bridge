@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { utils as syscoinUtils } from "syscoinjs-lib";
-import { checkBridgeDepositAccount, getBridgeActivation } from "../bridge-activation";
+import { checkBridgeDepositAccount, checkBridgeMintPayout, getBridgeActivation } from "../bridge-activation";
 import status from "./fixtures/blockbook-bridge-status.json";
 
 const { backend } = status;
@@ -84,6 +84,20 @@ describe("next-block bridge activation", () => {
     jest.mocked(fetch).mockImplementation(async () => Response.json(status));
     await expect(checkBridgeDepositAccount(single)).resolves.toMatchObject({ bridgeRequiresP2MR: false });
     await expect(checkBridgeDepositAccount(legacy)).resolves.toMatchObject({ bridgeRequiresP2MR: false });
+  });
+
+  it("checks the mint recipient commitment at the payout height and allows an independent SYS fee payer", async () => {
+    const commitment = "12".repeat(32);
+    const address = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
+    const payout = { utxoAddress: address, paymentCommitment: commitment, utxoXpub: "legacy-fee-account" };
+    jest.mocked(fetch).mockImplementation(async () => Response.json(withRules({ bridgeRequiresP2MR: false })));
+    await expect(checkBridgeMintPayout({ utxoAddress: address })).resolves.toMatchObject({ bridgeRequiresP2MR: false });
+    await expect(checkBridgeMintPayout(payout)).rejects.toMatchObject({ statusCode: 422 });
+    jest.mocked(fetch).mockImplementation(async () => Response.json(withRules({ bridgeRequiresP2MR: true })));
+    await expect(checkBridgeMintPayout(payout)).resolves.toMatchObject({ bridgeRequiresP2MR: true });
+    for (const retired of [legacy, { utxoAddress: address }, { ...payout, paymentCommitment: "21".repeat(32) }]) {
+      await expect(checkBridgeMintPayout(retired)).rejects.toMatchObject({ statusCode: 422 });
+    }
   });
 
   it("requires the matching native payment address as the account when the full fork is active", async () => {
