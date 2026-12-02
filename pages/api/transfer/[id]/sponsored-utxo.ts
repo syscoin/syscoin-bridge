@@ -20,7 +20,7 @@ import { applyApiCors } from "utils/api/cors";
 import { getTransferWriteTokens } from "utils/api/transfer-write-capability";
 
 type SponsoredUtxoRequest = {
-  action?: "mint" | "prepare-burn" | "submit-burn" | "recover-burn";
+  action?: "mint" | "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn";
   transaction?: UTXOTransaction;
 };
 
@@ -40,12 +40,10 @@ const handler: NextApiHandler = async (req, res) => {
   if (!id || Array.isArray(id)) {
     return res.status(400).json({ message: "Missing id" });
   }
-  if (process.env.FOUNDATION_FUNDED !== "true" && req.body?.action !== "recover-burn") {
-    return res.status(200).json({
-      sponsored: false,
-      reason: "Foundation funding is not available",
-    });
-  }
+  const { action, transaction } = (req.body ?? {}) as SponsoredUtxoRequest;
+  const fundingEnabled = process.env.FOUNDATION_FUNDED === "true";
+  const fundingUnavailable = { sponsored: false, reason: "Foundation funding is not available" };
+  if (!fundingEnabled && action === "mint") return res.status(200).json(fundingUnavailable);
 
   try {
     await dbConnect();
@@ -53,7 +51,13 @@ const handler: NextApiHandler = async (req, res) => {
       id,
       getTransferWriteTokens(req)
     );
-    const { action, transaction } = req.body as SponsoredUtxoRequest;
+    if (action === "user-fund-burn" || (!fundingEnabled && transfer.type === "sys-to-nevm" &&
+        (action === "prepare-burn" || action === "submit-burn"))) {
+      if (transfer.type !== "sys-to-nevm" || transfer.status !== SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX) {
+        throw new Error("Transfer is not at its outbound SYSX burn step");
+      }
+      return res.status(200).json(await sponsorWalletService.selectUserFundedOutboundBurn(transfer));
+    }
 
     if (action === "recover-burn") {
       if (transfer.type !== "sys-to-nevm" || transfer.status !== SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX) {
@@ -65,6 +69,9 @@ const handler: NextApiHandler = async (req, res) => {
         : { sponsored: false, reason: "No confirmed sponsored burn is recorded for this transfer." });
     }
 
+    if (!fundingEnabled) {
+      return res.status(200).json(fundingUnavailable);
+    }
     if (action === "mint") {
       if (transfer.status !== ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX) {
         throw new Error("Transfer is not ready to mint SYSX");

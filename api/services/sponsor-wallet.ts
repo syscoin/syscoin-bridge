@@ -388,6 +388,9 @@ export class SponsorWalletService {
       transfer.id,
       UTXO_BURN_ACTION
     );
+    if (existing?.status === "user-funded") {
+      throw new SponsorUnavailableError("This outbound burn uses wallet funding");
+    }
     if (existing?.transaction?.hash) {
       await this.recoverUtxoSponsorBroadcast(existing, transfer);
       return {
@@ -472,6 +475,9 @@ export class SponsorWalletService {
       transferId: transfer.id,
       action: UTXO_BURN_ACTION,
     });
+    if (placeholder?.status === "user-funded") {
+      throw new SponsorUnavailableError("This outbound burn uses wallet funding");
+    }
     if (placeholder?.transaction?.hash) {
       await this.recoverUtxoSponsorBroadcast(placeholder, transfer);
       return {
@@ -557,6 +563,59 @@ export class SponsorWalletService {
 
   private async checkOutboundBurnAccount(transfer: ITransfer) {
     if (transfer.type === "sys-to-nevm") await checkBridgeDepositAccount(transfer);
+  }
+
+  public async selectUserFundedOutboundBurn(transfer: ITransfer) {
+    const existing = await this.getExistingUtxoSponsorship(transfer.id, UTXO_BURN_ACTION);
+    const hash = existing?.transaction?.hash;
+    if (hash) {
+      if (!/^[a-f0-9]{64}$/.test(hash)) throw new SponsorNonceRecoveryError("Invalid saved sponsored burn hash");
+      try {
+        if (existing.reservationPhase === "broadcasting" &&
+            syscoinUtils.bitcoinjs.Transaction.fromHex(existing.transaction.rawData).getId() !== hash) {
+          throw new SponsorNonceRecoveryError("The saved burn bytes differ from its recorded transaction id.");
+        }
+        await this.recoverUtxoSponsorBroadcast(existing, transfer);
+      } catch (error) {
+        // A proven conflict or cancellation may release the row. Re-read it
+        // on retry before granting the wallet exclusive funding for this burn.
+        if (error instanceof SponsorUnavailableError) throw new SponsorshipInProgressError();
+        if (error instanceof SponsorshipInProgressError || error instanceof BridgeActivationError ||
+            error instanceof SponsorNonceRecoveryError) throw error;
+        throw new SponsorNonceRecoveryError(`Unable to verify the broadcast of saved burn ${hash}. Please retry.`);
+      }
+      return { sponsored: true, status: existing.status === "success" ? "success" : "pending", txid: hash };
+    }
+
+    await this.checkOutboundBurnAccount(transfer);
+    const authorization = { sponsored: false, userFundingAuthorized: true, reason: "This outbound burn uses wallet funding" };
+    if (existing?.status === "user-funded") return authorization;
+    if (!existing) {
+      // The unique (transferId, action) index arbitrates with a concurrent sponsor preparation.
+      try {
+        await SponsorWalletTransactions.create({ transferId: transfer.id, action: UTXO_BURN_ACTION, status: "user-funded" });
+      } catch (error) {
+        if (isDuplicateKeyError(error)) throw new SponsorshipInProgressError();
+        throw error;
+      }
+    } else {
+      // A sponsor submission must claim the reserved row, then persist its
+      // hash before sending. Only take over a provably unsigned reservation.
+      const result = await SponsorWalletTransactions.updateOne({
+        _id: existing._id, "transaction.hash": { $exists: false },
+        "transaction.broadcastAttempted": { $exists: false },
+        $or: [
+          { status: "pending", reservationPhase: "reserved" },
+          { status: "pending", reservationPhase: "signing", reservationExpiresAt: { $lte: new Date() } },
+          { status: "failed", reservationPhase: { $exists: false } },
+        ],
+      }, {
+        $set: { status: "user-funded" },
+        $unset: { reservationOwner: "", reservationExpiresAt: "", reservationPhase: "" },
+      });
+      if (result.matchedCount !== 1) throw new SponsorshipInProgressError();
+    }
+    return authorization;
   }
 
   public async getConfirmedOutboundBurn(transferId: string): Promise<string | undefined> {

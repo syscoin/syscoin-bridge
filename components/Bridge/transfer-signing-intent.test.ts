@@ -135,13 +135,14 @@ describe("transfer signing intent", () => {
 
   it("rechecks the saved account and stage after building the transaction", async () => {
     fetchMock.mockResolvedValueOnce(response(authorizedTransfer));
+    fetchMock.mockResolvedValueOnce(response({ sponsored: false, userFundingAuthorized: true }));
     fetchMock.mockResolvedValueOnce(response({
       ...authorizedTransfer,
       utxoXpub: "different-account",
     }));
 
     await expect(runBurn()).rejects.toThrow("Transfer details changed");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(mockBuildBurn).toHaveBeenCalledTimes(1);
     expect(mockSendTransaction).not.toHaveBeenCalled();
   });
@@ -197,7 +198,9 @@ describe("transfer signing intent", () => {
   });
 
   it("uses the authorized recipient and private account for an unchanged transfer", async () => {
-    fetchMock.mockResolvedValue(response(authorizedTransfer));
+    fetchMock.mockResolvedValueOnce(response(authorizedTransfer))
+      .mockResolvedValueOnce(response({ sponsored: false, userFundingAuthorized: true }))
+      .mockResolvedValueOnce(response(authorizedTransfer));
 
     await expect(runBurn()).resolves.toBe("transaction-id");
     expect(mockBuildBurn).toHaveBeenCalledWith(

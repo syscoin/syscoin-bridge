@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import type { UtxoBroadcastConflict } from "api/services/sponsor-utxo-conflict";
 
-export type SponsorWalletTransactionStatus = "pending" | "success" | "failed";
+export type SponsorWalletTransactionStatus = "pending" | "success" | "failed" | "user-funded";
 export type SponsorWalletTransactionAction =
   | "submit-proofs"
   | "mint-sysx"

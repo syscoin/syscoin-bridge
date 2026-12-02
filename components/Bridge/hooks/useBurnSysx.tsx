@@ -61,6 +61,14 @@ export const useBurnSysx = (transfer: ITransfer) => {
         }
       }
 
+      if (intent.type === "sys-to-nevm") {
+        const funding = await requestSponsoredUtxo(transfer.id, "user-fund-burn");
+        if (funding.sponsored && funding.txid && /^[a-f0-9]{64}$/.test(funding.txid)) return funding.txid;
+        if (funding.sponsored !== false || funding.userFundingAuthorized !== true) {
+          throw new Error("Unable to verify wallet funding for this outbound burn. Please retry.");
+        }
+      }
+
       const psbt = await burnSysx(
         syscoinInstance,
         intent.amount,
