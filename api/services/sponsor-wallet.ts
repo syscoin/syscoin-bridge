@@ -396,7 +396,10 @@ export class SponsorWalletService {
         txid: existing.transaction.hash,
       };
     }
-    await this.assertBurnSponsorAvailable(transfer, true);
+    await this.checkOutboundBurnAccount(transfer);
+    if (existing?.reservationPhase === "signing" && this.hasLiveReservation(existing)) {
+      throw new SponsorshipInProgressError();
+    }
     const { sponsorAddress } = this.getUtxoSponsorConfig();
     if (existing?.transaction?.rawData && this.hasLiveReservation(existing)) {
       return {
@@ -438,7 +441,7 @@ export class SponsorWalletService {
         (txid) =>
           syscoinUtils.fetchBackendRawTx(getUtxoBlockbookUrl(), txid)
       );
-      await this.assertBurnSponsorAvailable(transfer);
+      await this.checkOutboundBurnAccount(transfer);
       await this.storePreparedUtxoBurn(
         placeholder,
         sponsorKey,
@@ -477,7 +480,7 @@ export class SponsorWalletService {
         txid: placeholder.transaction.hash,
       };
     }
-    await this.assertBurnSponsorAvailable(transfer, true);
+    await this.checkOutboundBurnAccount(transfer);
     const { sponsorAddress, sponsorWif } = this.getUtxoSponsorConfig();
     if (
       !placeholder?.transaction?.rawData ||
@@ -504,6 +507,9 @@ export class SponsorWalletService {
       placeholder.utxoReservationKey
     );
     const sponsorKey = placeholder.utxoReservationKey;
+    if (transfer.type === "sys-to-nevm" && isP2mrPaymentAddress(transfer.utxoXpub)) {
+      this.checkSponsoredPaymentParents(canonical, sponsorKey, sponsorAddress, transfer.utxoXpub);
+    }
     this.validatePreparedUserSignatures(canonical, sponsorKey);
     const sourceTxHash = this.getUserInputFingerprint(canonical, sponsorKey);
     const submission = await this.claimSponsoredBurnSubmission(placeholder);
@@ -521,7 +527,7 @@ export class SponsorWalletService {
         submission,
         sponsorKey
       );
-      await this.assertBurnSponsorAvailable(transfer);
+      await this.checkOutboundBurnAccount(transfer);
       const sponsorSigned = await this.signPreparedUtxo(canonical, sponsorWif);
       const broadcasting = await this.beginUtxoSponsorBroadcast(
         submission,
@@ -549,23 +555,8 @@ export class SponsorWalletService {
     }
   }
 
-  private async assertBurnSponsorAvailable(transfer: ITransfer, checkPendingSignature = false) {
-    if (transfer.type !== "sys-to-nevm") return;
-    const rules = await checkBridgeDepositAccount(transfer);
-    if (rules.bridgeRequiresP2MR) {
-      if (checkPendingSignature) {
-        // Another request may have signed or broadcast while we read the tip.
-        const latest = await this.getExistingUtxoSponsorship(transfer.id, UTXO_BURN_ACTION);
-        if (latest?.transaction?.hash || (latest?.reservationPhase === "signing" && this.hasLiveReservation(latest))) {
-          throw new SponsorshipInProgressError();
-        }
-      }
-      // This sponsor spends its fee output with a WIF. Core checks every
-      // outbound burn input. Let Pali fund the fee from the user's payment account.
-      throw new SponsorUnavailableError(
-        "P2MR fee sponsorship is unavailable. The Syscoin payment account must fund the outbound burn fee."
-      );
-    }
+  private async checkOutboundBurnAccount(transfer: ITransfer) {
+    if (transfer.type === "sys-to-nevm") await checkBridgeDepositAccount(transfer);
   }
 
   public async getConfirmedOutboundBurn(transferId: string): Promise<string | undefined> {
@@ -985,6 +976,43 @@ export class SponsorWalletService {
     });
   }
 
+  // In the sponsored builder the reserved fee outpoint is the only native-only
+  // input. Every other input was selected from the transfer's SYSX account.
+  private checkSponsoredPaymentParents(psbt: any, sponsorKey: string, sponsorAddress: string, paymentAddress: string) {
+    const { Transaction, address } = syscoinUtils.bitcoinjs;
+    const network = getUtxoNetwork();
+    const feeScript = address.toOutputScript(sponsorAddress, network);
+    const assetScript = address.toOutputScript(paymentAddress, network);
+    let feeInputs = 0;
+    const inputs = psbt.txInputs;
+    for (let index = 0; index < inputs.length; index++) {
+      const input = inputs[index];
+      const metadata = psbt.data.inputs[index];
+      if (!metadata.nonWitnessUtxo) throw new Error("Missing sponsored burn parent");
+      const parent = Transaction.fromBuffer(metadata.nonWitnessUtxo);
+      const output = parent.outs[input.index];
+      const isFee = this.psbtInputKey(input) === sponsorKey;
+      if (!output || !Buffer.from(parent.getHash()).equals(input.hash) ||
+          !Buffer.from(output.script).equals(isFee ? feeScript : assetScript) ||
+          (metadata.witnessUtxo && (output.value !== metadata.witnessUtxo.value ||
+            !Buffer.from(output.script).equals(metadata.witnessUtxo.script)))) {
+        throw new Error("Sponsored burn input does not match its funding account and parent");
+      }
+      if (isFee) {
+        feeInputs++;
+        // These are the allocation-bearing Syscoin transaction versions, including mints.
+        if (parent.version >= 138 && parent.version <= 142) {
+          const allocations = require("syscointx-js").getAllocationsFromOutputs(parent.outs);
+          if (!allocations || allocations.some((asset: { values: { n: number }[] }) =>
+            asset.values.some(value => value.n === input.index))) {
+            throw new Error("The sponsor fee input must contain only native SYS");
+          }
+        }
+      }
+    }
+    if (feeInputs !== 1 || psbt.txInputs.length < 2) throw new Error("Invalid sponsored burn funding inputs");
+  }
+
   private validatePreparedUserSignatures(psbt: any, sponsorKey: string) {
     const copy = psbt.clone();
     copy.txInputs.forEach((input: { hash: Uint8Array; index: number }, index: number) => {
@@ -1113,7 +1141,7 @@ export class SponsorWalletService {
   ) {
     const { rawData: rawTransaction, hash: expectedTxid } = transaction.transaction;
     try {
-      await this.assertBurnSponsorAvailable(transfer);
+      await this.checkOutboundBurnAccount(transfer);
     } catch (error) {
       if (!(error instanceof SponsorUnavailableError ||
             (error instanceof BridgeActivationError && error.statusCode === 422))) throw error;

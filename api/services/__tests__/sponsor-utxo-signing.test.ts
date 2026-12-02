@@ -129,6 +129,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const prepared = await exportPsbtWithPrevouts(built.psbt, built.assets, async (id) =>
       parents.find((tx: any) => tx.getId() === id)?.toHex());
     const canonical = syscoinUtils.importPsbtFromJson(prepared, network).psbt;
+    service.checkSponsoredPaymentParents(canonical, sponsorKey, sponsorAddress, paymentFixture.address);
     service.mergeUserSignatures(canonical, wallet, sponsorKey);
     service.validatePreparedUserSignatures(canonical, sponsorKey);
     const signed = await service.signPreparedUtxo(canonical, sponsor.toWIF());
@@ -141,6 +142,36 @@ describe("mixed-owner sponsored PSBT signing", () => {
     await expect(service.getEligibleBurnInputs({ ...transfer, utxoAddress: sponsorAddress })).rejects.toThrow("transfer address");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["ECDSA asset source", "wrong fee parent", "asset-bearing fee"] as const)(
+    "rejects a sponsored payment burn with %s", (change) => {
+      const { bitcoinjs } = syscoinUtils;
+      const psbt = new bitcoinjs.Psbt({ network });
+      const feeScript = bitcoinjs.address.toOutputScript(sponsorAddress, network);
+      const paymentScript = bitcoinjs.address.toOutputScript(paymentFixture.address, network);
+      const parent = (script: Uint8Array, asset: boolean, tag: number) => {
+        const tx = new bitcoinjs.Transaction();
+        tx.addInput(Buffer.alloc(32, tag), 0);
+        tx.addOutput(script, BigInt(50000));
+        if (asset) {
+          tx.version = 142;
+          const payload = require("syscointx-js").bufferUtils.serializeAssetAllocations([
+            { assetGuid: "123456", values: [{ n: 0, value: new syscoinUtils.BN(1000) }] },
+          ]);
+          tx.addOutput(bitcoinjs.script.compile([0x6a, payload]), BigInt(0));
+        }
+        return tx;
+      };
+      const user = parent(change === "ECDSA asset source" ? feeScript : paymentScript, true, 1);
+      const fee = parent(feeScript, change === "asset-bearing fee", 2);
+      psbt.addInput({ hash: user.getHash(), index: 0, nonWitnessUtxo: user.toBuffer() });
+      psbt.addInput({ hash: change === "wrong fee parent" ? Buffer.alloc(32, 9) : fee.getHash(),
+        index: 0, nonWitnessUtxo: fee.toBuffer() });
+      const service = new SponsorWalletService() as any;
+      expect(() => service.checkSponsoredPaymentParents(psbt, inputKey(psbt.txInputs[1]), sponsorAddress, paymentFixture.address))
+        .toThrow(change === "asset-bearing fee" ? "only native SYS" : "does not match");
+    }
+  );
 
   it.each(["signature", "public key", "leaf", "control", "sponsor prevout"] as const)(
     "rejects a payment with a changed %s before claiming sponsor funds", (changed) => {

@@ -54,25 +54,15 @@ describe("outbound bridge fee sponsorship at activation", () => {
     delete process.env.FOUNDATION_FUNDED;
   });
 
-  it.each(["prepare-burn", "submit-burn"] as const)(
-    "returns user-paid funding for %s before reserving or signing, including saved unsigned PSBTs",
-    async (action) => {
-      jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValue({
-        reservationOwner: "owner", reservationExpiresAt: new Date(Date.now() + 60_000),
-        reservationPhase: "reserved", transaction: { rawData: JSON.stringify(signed) },
-      });
-      const reserve = jest.spyOn(methods, "reserveSponsorUtxo");
-      const sign = jest.spyOn(methods, "signPreparedUtxo");
-      const broadcast = jest.spyOn(syscoinUtils, "sendRawTransaction");
-      const res = await call(action);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith({ sponsored: false, reason: expect.stringContaining("P2MR fee sponsorship") });
-      expect(methods.getUtxoSponsorConfig).not.toHaveBeenCalled();
-      expect(reserve).not.toHaveBeenCalled();
-      expect(sign).not.toHaveBeenCalled();
-      expect(broadcast).not.toHaveBeenCalled();
-    }
-  );
+  it("reuses a saved P2MR preparation with its ordinary native fee input after activation", async () => {
+    jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValue({
+      reservationOwner: "owner", reservationExpiresAt: new Date(Date.now() + 60_000),
+      reservationPhase: "reserved", transaction: { rawData: JSON.stringify(signed) },
+    });
+    jest.spyOn(methods, "getUtxoSponsorConfig").mockReturnValue({ sponsorAddress: "fixture" });
+    const res = await call("prepare-burn");
+    expect(res.json).toHaveBeenCalledWith({ sponsored: true, status: "signature-required", psbt: signed });
+  });
 
   it("keeps a concurrent sponsor signature in progress until its outcome is known", async () => {
     jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValue({
@@ -83,12 +73,42 @@ describe("outbound bridge fee sponsorship at activation", () => {
     expect(methods.getUtxoSponsorConfig).not.toHaveBeenCalled();
   });
 
-  it("notices a durable burn saved by another request during the fork lookup", async () => {
-    jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValueOnce(null)
-      .mockResolvedValue({ transaction: { hash: knownHash }, status: "pending" });
-    expect((await call("prepare-burn")).status).toHaveBeenCalledWith(409);
-    const retry = await call("prepare-burn");
-    expect(retry.json).toHaveBeenCalledWith(expect.objectContaining({ sponsored: true, txid: knownHash }));
+  it.each([false, true])("co-signs and submits the Pali payment burn with native WIF fees (active=%s)", async active => {
+    jest.mocked(fetch).mockImplementation(async () => status(active));
+    const network = syscoinUtils.syscoinNetworks.testnet;
+    const { bitcoinjs } = syscoinUtils;
+    const sponsor = bitcoinjs.ECPair.fromPrivateKey(Buffer.alloc(32, 2), { network });
+    const sponsorAddress = bitcoinjs.payments.p2wpkh({ pubkey: sponsor.publicKey, network }).address;
+    jest.spyOn(methods, "getUtxoSponsorConfig").mockReturnValue({ sponsorAddress, sponsorWif: sponsor.toWIF() });
+    const psbt = syscoinUtils.importPsbtFromJson(signed, network).psbt;
+    const user = psbt.data.inputs.findIndex((input: any) => input.finalScriptWitness);
+    delete psbt.data.inputs[user].finalScriptWitness;
+    const fee = psbt.txInputs[1 - user];
+    const key = Buffer.from(fee.hash).reverse().toString("hex") + ":" + fee.index;
+    const row = { _id: "row", reservationOwner: "owner", reservationPhase: "reserved",
+      reservationExpiresAt: new Date(Date.now() + 60000), utxoReservationKey: key,
+      transaction: { rawData: JSON.stringify({ ...signed, psbt: psbt.toBase64() }) } };
+    jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValue(row);
+    jest.spyOn(SponsorWalletTransactions, "updateMany").mockResolvedValue({} as any);
+    jest.spyOn(methods, "claimSponsoredBurnSubmission").mockResolvedValue(row);
+    jest.spyOn(methods, "reserveSponsorUtxo").mockResolvedValue({ key });
+    jest.spyOn(methods, "beginUtxoSponsorBroadcast").mockImplementation(async (_row, raw: any) => ({
+      ...row, transaction: { rawData: raw.rawTransaction, hash: raw.txid, broadcastAttempted: false },
+    }));
+    jest.spyOn(SponsorWalletTransactions, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
+    jest.spyOn(methods, "markSponsorUtxoBroadcasting").mockResolvedValue(undefined);
+    jest.spyOn(methods, "markSponsorUtxoSpent").mockResolvedValue(undefined);
+    jest.spyOn(methods, "commitUtxoSponsorTransaction").mockResolvedValue(undefined);
+    const broadcast = jest.spyOn(syscoinUtils, "sendRawTransaction").mockImplementation(async (_url, hex) => {
+      const tx = bitcoinjs.Transaction.fromHex(hex);
+      expect(tx.version).toBe(141);
+      expect(tx.ins[user].witness.map((item: Uint8Array) => item.length)).toEqual([7856, 32, 68, 33]);
+      expect(tx.ins[1 - user].witness).toHaveLength(2);
+      return { result: tx.getId() };
+    });
+    const res = await call("submit-burn");
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ sponsored: true, status: "pending", txid: expect.stringMatching(/^[a-f0-9]{64}$/) }));
+    expect(broadcast).toHaveBeenCalledTimes(1);
   });
 
   it("recovers the original confirmed burn after a lost browser response even with new funding disabled", async () => {
@@ -123,7 +143,7 @@ describe("outbound bridge fee sponsorship at activation", () => {
     expect(methods.getUtxoSponsorConfig).not.toHaveBeenCalled();
   });
 
-  it("withholds a sponsor PSBT when the fork activates while gathering its inputs", async () => {
+  it("preserves payment-account sponsorship when the fork activates while gathering inputs", async () => {
     const psbt = syscoinUtils.importPsbtFromJson(signed, syscoinUtils.syscoinNetworks.testnet).psbt;
     const placeholder = { reservationOwner: "owner", transaction: {} };
     jest.mocked(fetch).mockResolvedValueOnce(status(false)).mockResolvedValueOnce(status(true));
@@ -132,15 +152,16 @@ describe("outbound bridge fee sponsorship at activation", () => {
     jest.spyOn(methods, "claimUtxoSponsorPlaceholder").mockResolvedValue(placeholder);
     jest.spyOn(methods, "selectPreparedSponsorUtxo").mockResolvedValue({ txid: knownHash, vout: 0 });
     jest.spyOn(methods, "buildSponsoredBurn").mockResolvedValue({ psbt, assets: new Map() });
-    const store = jest.spyOn(methods, "storePreparedUtxoBurn");
+    const store = jest.spyOn(methods, "storePreparedUtxoBurn").mockResolvedValue(undefined);
     const release = jest.spyOn(methods, "failSponsorReservation").mockResolvedValue(undefined);
     const res = await call("prepare-burn");
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ sponsored: false }));
-    expect(store).not.toHaveBeenCalled();
-    expect(release).toHaveBeenCalledWith(placeholder);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ sponsored: true, status: "signature-required" }));
+    expect(store).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
   });
 
   it.each(["signing", "broadcast"])("releases the fee input if the fork activates at %s", async (boundary) => {
+    jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue(legacy);
     const psbt = syscoinUtils.importPsbtFromJson(signed, syscoinUtils.syscoinNetworks.testnet).psbt;
     const user = psbt.data.inputs.findIndex((input: any) => input.finalScriptWitness);
     delete psbt.data.inputs[user].finalScriptWitness;
@@ -173,8 +194,8 @@ describe("outbound bridge fee sponsorship at activation", () => {
     const fail = jest.spyOn(methods, "failSponsorReservation").mockResolvedValue(undefined);
     const release = jest.spyOn(methods, "releaseSponsorUtxoReservation").mockResolvedValue(undefined);
     const res = await call("submit-burn");
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ sponsored: false }));
+    expect(res.status).toHaveBeenCalledWith(422);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("native P2MR") }));
     expect(reserve).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
     if (boundary === "signing") {
@@ -224,6 +245,7 @@ describe("outbound bridge fee sponsorship at activation", () => {
   });
 
   it("cancels a never-sent signed burn if the fork activates at broadcast and resumes interrupted cleanup", async () => {
+    jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue(legacy);
     const row = pendingBurn();
     jest.mocked(SponsorWalletTransactions.findOne).mockImplementation((async () => ({ ...row })) as any);
     jest.spyOn(methods, "markSponsorUtxoBroadcasting").mockResolvedValue(undefined);
@@ -254,7 +276,8 @@ describe("outbound bridge fee sponsorship at activation", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("retains the signed burn if another worker already fenced its send", async () => {
+  it("retains the signed legacy burn if another worker already fenced its send", async () => {
+    jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue(legacy);
     jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValue(pendingBurn());
     jest.spyOn(methods, "markSponsorUtxoBroadcasting").mockResolvedValue(undefined);
     jest.spyOn(methods, "reconcileConflictedUtxoBroadcast").mockResolvedValue(false);
@@ -267,9 +290,9 @@ describe("outbound bridge fee sponsorship at activation", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("writes the send fence before broadcasting an eligible pre-fork burn", async () => {
+  it.each([false, true])("writes the send fence before broadcasting an eligible payment burn (active=%s)", async (active) => {
     jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValue(pendingBurn());
-    jest.mocked(fetch).mockImplementation(async () => status(false));
+    jest.mocked(fetch).mockImplementation(async () => status(active));
     jest.spyOn(methods, "markSponsorUtxoBroadcasting").mockResolvedValue(undefined);
     jest.spyOn(methods, "commitUtxoSponsorTransaction").mockResolvedValue(undefined);
     jest.spyOn(methods, "markSponsorUtxoSpent").mockResolvedValue(undefined);

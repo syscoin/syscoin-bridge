@@ -53,7 +53,7 @@ describe("user-paid outbound P2MR burn", () => {
         if (crossesFork && actions.length === 1) {
           return Response.json({ sponsored: true, status: "signature-required", psbt: { psbt: "pre-fork", assets: "[]" } });
         }
-        return Response.json({ sponsored: false, reason: "P2MR fee sponsorship unavailable" });
+        return Response.json({ sponsored: false, reason: "Foundation fee funds unavailable" });
       }
       if (url === `https://blockbook.example/api/v2/utxo/${account}`) {
         return Response.json([
@@ -65,11 +65,11 @@ describe("user-paid outbound P2MR burn", () => {
       if (previous && url.startsWith("/api/utxo/tx/")) return Response.json({ hex: previous.toHex() });
       throw new Error(`Unexpected fixture request ${url}`);
     });
+    mockPartialSignature.mockResolvedValue({ psbt: "signed", assets: "[]" } as never);
     mockSend.mockResolvedValue({ tx: "user-burn" });
     await expect(run()).resolves.toBe("user-burn");
-    expect(mockPartialSignature).not.toHaveBeenCalled();
-    expect(actions.every(action => action === "prepare-burn")).toBe(true);
-    expect(actions.length).toBe(crossesFork ? 2 : 1);
+    expect(mockPartialSignature).toHaveBeenCalledTimes(crossesFork ? 1 : 0);
+    expect(actions).toEqual(crossesFork ? ["prepare-burn", "submit-burn", "prepare-burn"] : ["prepare-burn"]);
     expect(intents[intents.length - 1]).toBe(true);
     expect(mockSend).toHaveBeenCalledTimes(1);
     const [envelope, selectedAccount] = mockSend.mock.calls[0];
@@ -82,6 +82,27 @@ describe("user-paid outbound P2MR burn", () => {
       expect(previous.getHash()).toEqual(input.hash);
       expect(previous.outs[input.index].script).toEqual(script);
     }
+  });
+
+  it("partially signs the payment inputs and submits once when the fork activates after preparation", async () => {
+    const txid = "56".repeat(32);
+    const actions: string[] = [];
+    let reads = 0;
+    jest.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/signing-intent")) return Response.json({ ...transfer, bridgeRequiresP2MR: reads++ > 0 });
+      const body = JSON.parse(String(init?.body));
+      actions.push(body.action);
+      if (body.action === "prepare-burn") return Response.json({
+        sponsored: true, status: "signature-required", psbt: { psbt: "prepared", assets: "[]" },
+      });
+      expect(body.transaction).toEqual({ psbt: "signed-payment-input", assets: "[]" });
+      return Response.json({ sponsored: true, status: "pending", txid });
+    });
+    mockPartialSignature.mockResolvedValue({ psbt: "signed-payment-input", assets: "[]" } as never);
+    await expect(run()).resolves.toBe(txid);
+    expect(actions).toEqual(["prepare-burn", "submit-burn"]);
+    expect(mockPartialSignature).toHaveBeenCalledWith({ psbt: "prepared", assets: "[]" }, account);
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it("surfaces a chain-status outage before any wallet prompt", async () => {

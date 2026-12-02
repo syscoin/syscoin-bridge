@@ -43,9 +43,8 @@ export const useBurnSysx = (transfer: ITransfer) => {
             throw new Error("A sponsored SYSX burn is already in progress");
           }
 
-          // Preparation may have used a legacy fee input just before activation.
-          const freshIntent = await verifyTransferSigningIntent(intent);
-          if (freshIntent.type === "sys-to-nevm" && freshIntent.bridgeRequiresP2MR) continue;
+          // Recheck the asset account at the current fork height before asking Pali to sign.
+          await verifyTransferSigningIntent(intent);
           const signed = await signTransaction(prepared.psbt, intent.utxoXpub);
           const submitted = await requestSponsoredUtxo(
             transfer.id,
