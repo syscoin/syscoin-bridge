@@ -2069,20 +2069,20 @@
   dependencies:
     "@sentry/bundler-plugins" "^10.76.0"
 
-"@sidhujag/sysweb3-network@^1.0.109":
-  version "1.0.109"
-  resolved "https://registry.yarnpkg.com/@sidhujag/sysweb3-network/-/sysweb3-network-1.0.109.tgz#dc25e4e0938403ef18661d7874d2d8186be7ee98"
-  integrity sha512-ivHoiFMNeCeOIqMofDF0o9+zrEP1Zgq+IoIXGLdqltUoZluQb78ga63mKTeGivZjy3GZ6niMBFVIeSSSFswDog==
+"@sidhujag/sysweb3-network@2.0.1":
+  version "2.0.1"
+  resolved "https://registry.yarnpkg.com/@sidhujag/sysweb3-network/-/sysweb3-network-2.0.1.tgz#ec7851667d46a82115b6e71e1999bc33fbd66f9e"
+  integrity sha512-UnwaJZZR7lekD2vqaqNaccK3o4nITCRbRSvPJiQglvPiNpivTH8VC163Rgchovc4ds47IsAxqe9WOgjyOrgQFg==
   dependencies:
     eth-chains "^1.0.0"
     ethers "^6.17.0"
 
-"@sidhujag/sysweb3-utils@^1.1.280":
-  version "1.1.280"
-  resolved "https://registry.yarnpkg.com/@sidhujag/sysweb3-utils/-/sysweb3-utils-1.1.280.tgz#1a29c758e7dd40fbe18a9ad9f8cd5afc319c5656"
-  integrity sha512-q/bEBhIW9HLoX0WoDQ1LId6zqEBlLioqkir8B0JafCGBFUX9PkzUVrck+7tMLJNlL/rj/q3MY86ZjKphdsWARg==
+"@sidhujag/sysweb3-utils@1.1.283":
+  version "1.1.283"
+  resolved "https://registry.yarnpkg.com/@sidhujag/sysweb3-utils/-/sysweb3-utils-1.1.283.tgz#3bcaf201704144e6e8608867b023ae84536dfd70"
+  integrity sha512-X/NqZK2i1aJnBmesFt16KAL4KS0kuEoRv9Op9Zg5veTUflbeM09aMmGLqjhUVND1rjKMaVdUAGpi1qeQ76iZ6g==
   dependencies:
-    "@sidhujag/sysweb3-network" "^1.0.109"
+    "@sidhujag/sysweb3-network" "2.0.1"
     bech32 "^2.0.0"
     crypto-js "^4.1.1"
     ethers "^6.17.0"
