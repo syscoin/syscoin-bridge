@@ -141,7 +141,7 @@ const mixedNativeConversion = (): UtxoTransaction => {
     }] },
     new Map([[SYSX_ASSET_GUID, {
       changeAddress: address, outputs: [{ address, value: new BN(amount) }],
-    }]]), address, new BN(10)
+    }]]), address, new BN(10), syscoinUtils.syscoinNetworks.mainnet
   );
   expect(result.success).toBe(true);
   const raw = new bitcoin.Transaction();
@@ -211,11 +211,11 @@ const mixedConversionTransaction = (options: {
   };
 };
 
-const freeze = (changes: Record<string, unknown> = {}) => ({
+const freeze = (changes: Record<string, unknown> = {}, destination = address) => ({
   hash: freezeHash, from: recipient, to: manager, value: "100000000000000000",
   blockNumber: 100, blockHash, transactionIndex: 0,
   input: mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find((method) => method.name === "freezeBurn")!,
-    ["100000000000000000", "0x0000000000000000000000000000000000000000", "0", address]),
+    ["100000000000000000", "0x0000000000000000000000000000000000000000", "0", destination]),
   ...changes,
 });
 const legacyFreezeMethod: AbiItem = {
@@ -226,14 +226,14 @@ const legacyFreezeMethod: AbiItem = {
 const legacyFreeze = (values = ["100000000000000000", SYSX_ASSET_GUID, address]) => freeze({
   input: mockWeb3.eth.abi.encodeFunctionCall(legacyFreezeMethod, values),
 });
-const freezeReceipt = (changes: Record<string, unknown> = {}) => ({
+const freezeReceipt = (changes: Record<string, unknown> = {}, destination = address) => ({
   transactionHash: freezeHash, status: true, to: manager, blockNumber: 100,
   blockHash, transactionIndex: 0,
   logs: [{ address: manager, topics: [
     mockWeb3.eth.abi.encodeEventSignature(managerAbi.find((method) => method.name === "TokenFreeze")!),
     mockWeb3.eth.abi.encodeParameter("uint64", SYSX_ASSET_GUID),
     mockWeb3.eth.abi.encodeParameter("address", recipient),
-  ], data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], [amount, address]) }],
+  ], data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], [amount, destination]) }],
   ...changes,
 });
 const canonicalProof = (burn: UtxoTransaction): SPVProof => ({
@@ -384,6 +384,20 @@ describe("canonical transfer progress", () => {
       status: "confirm-freeze-burn-sys", logs: [log("freeze-burn-sys", { hash: freezeHash, fake: true })],
     }));
     expect(result.logs[0].payload.data).toEqual({ hash: freezeHash });
+    expect(mockWeb3.eth.getTransactionReceipt).not.toHaveBeenCalled();
+  });
+
+  it("accepts a pending commitment freeze for the saved recipient", async () => {
+    const commitment = "12".repeat(32);
+    const utils = jest.requireActual<any>("syscoinjs-lib").utils;
+    const address = utils.paymentAddressFromCommitment(commitment, utils.syscoinNetworks.mainnet);
+    const tx = freeze();
+    tx.input = mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find(v => v.name === "freezeBurnP2MR")!,
+      [tx.value, "0x0000000000000000000000000000000000000000", "0", "0x" + commitment]);
+    mockWeb3.eth.getTransaction.mockResolvedValue(tx);
+    const value = nevmTransfer({ utxoAddress: address, utxoXpub: address, paymentCommitment: commitment,
+      status: "confirm-freeze-burn-sys", logs: [log("freeze-burn-sys", { hash: freezeHash })] });
+    await expect(canonicalizeTransferProgress(value)).resolves.toEqual(value);
     expect(mockWeb3.eth.getTransactionReceipt).not.toHaveBeenCalled();
   });
 
@@ -628,12 +642,48 @@ describe("canonical transfer progress", () => {
     expect(mockFetchAccount).not.toHaveBeenCalled();
   });
 
+  it("rejects a payment account on the wrong network before backfilling history", async () => {
+    const payment = bitcoin.address.toBech32(Buffer.alloc(32, 17), 2, "tsys");
+    await expect(verifyTransferHistoryEvidence(transfer({ utxoXpub: payment, utxoAddress: payment })))
+      .rejects.toThrow("payment account for this network");
+    expect(mockFetchRawTx).not.toHaveBeenCalled();
+    expect(mockFetchHistoryAccount).not.toHaveBeenCalled();
+  });
+
   it("does not advance past the burn confirmation without a real confirmation", async () => {
     const burn = wireTransaction("burn-sysx-nevm");
     installUtxo(burn);
     await expect(canonicalizeTransferProgress(transfer({
       status: "generate-proofs", logs: [log("burn-sysx", { tx: burn.txid })],
     }))).rejects.toThrow("not confirmed on Syscoin");
+  });
+
+  it.each(["sys-to-nevm", "nevm-to-sys"])("attributes %s payment history to the exact address without an HD lookup", async (route) => {
+    const payment = bitcoin.address.toBech32(Buffer.alloc(32, 17), 2, "sys");
+    const addresses = { utxoAddress: payment, utxoXpub: payment };
+    const burn = wireTransaction("burn-sysx-nevm", { confirmations: 1, sourceAddress: payment });
+    const mint = wireTransaction("mint-sysx", { recipient: payment });
+    const convert = wireTransaction("burn-sysx-sys", { recipient: payment, sourceAddress: payment });
+    installUtxo(burn, mint, convert);
+    mockWeb3.eth.getTransaction.mockResolvedValue(freeze({}, payment));
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue(freezeReceipt({}, payment));
+    const value = route === "sys-to-nevm"
+      ? transfer({ ...addresses, status: "generate-proofs", logs: [log("burn-sysx", { tx: burn.txid })] })
+      : nevmTransfer({ ...addresses, status: "confirm-burn-sysx", logs: [
+        ...freezeLogs(), log("mint-sysx", { tx: mint.txid }, 3), log("burn-sysx", { tx: convert.txid }, 4),
+      ] });
+    const indexed = jest.fn();
+    await canonicalizeTransferProgress(value, undefined, indexed);
+    expect(indexed).toHaveBeenCalledWith({
+      sourceTransactionHash: route === "sys-to-nevm" ? burn.txid : freezeHash,
+      utxoAddresses: [payment], nevmAddress: recipient,
+      utxoAccountHash: createHash("sha256").update(payment).digest("hex"),
+    });
+    const source = route === "sys-to-nevm" ? burn : convert;
+    source.vin[0].addresses = [olderAddress];
+    await expect(canonicalizeTransferProgress(value)).rejects.toThrow("transfer account");
+    expect(mockFetchHistoryAccount).not.toHaveBeenCalled();
+    expect(mockFetchAccount).not.toHaveBeenCalled();
   });
 
   it("accepts a zero-conf SYSX mint linked to the confirmed freeze and refreshes its receipt", async () => {

@@ -29,3 +29,8 @@ export const firstConfiguredUtxoBlockbookUrl = (
 
   return undefined;
 };
+
+export const getUtxoBlockbookUrl = () =>
+  firstConfiguredUtxoBlockbookUrl(
+    process.env.UTXO_RPC_URL, process.env.UTXO_EXPLORER, process.env.NEXT_PUBLIC_BLOCKBOOK_API_URL
+  ) ?? MAINNET_BLOCKBOOK_URL;

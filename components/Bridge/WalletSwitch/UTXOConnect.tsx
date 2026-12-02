@@ -26,7 +26,7 @@ export type AssetType = "sys" | "sysx" | "none";
 
 type UTXOConnectProps = {
   transfer: ITransfer;
-  setUtxo: (utxo: { xpub: string; address: string }) => void;
+  setUtxo: (utxo: { xpub: string; address: string; paymentCommitment?: string }) => void;
   selectedAsset?: AssetType;
   setSelectedAsset?: (asset: AssetType) => void;
 };
@@ -182,6 +182,7 @@ const UTXOConnect: React.FC<UTXOConnectProps> = (props) => {
     isBitcoinBased,
     switchTo,
     connectedAccount,
+    paymentCommitment,
     xpubAddress,
     changeAccount,
     connectWallet,
@@ -191,7 +192,7 @@ const UTXOConnect: React.FC<UTXOConnectProps> = (props) => {
   const setTransferUtxo = () => {
     if (!connectedAccount || !xpubAddress) return;
     bindWallet();
-    setUtxo({ xpub: xpubAddress, address: connectedAccount });
+    setUtxo({ xpub: xpubAddress, address: connectedAccount, paymentCommitment });
   };
 
   const connect = () =>

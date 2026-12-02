@@ -70,6 +70,7 @@ declare module "syscoinjs-lib" {
     ): Promise<{ psbt; assets }>;
   }
   declare module utils {
+    export function paymentAddressFromCommitment(commitment: string, network: Network): string;
     export const BN: any;
     export const bitcoinjs: any;
     export function exportPsbtToJson(psbt: Psbt, assets): UTXOTransaction;

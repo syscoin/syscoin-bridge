@@ -8,6 +8,7 @@ import web3 from "utils/get-web3";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
+import { isP2mrPaymentAddress } from "utils/utxo-account";
 import { assertFreezeBurnMatchesTransfer } from "./sponsor-utxo-eligibility";
 import { TransferValidationError } from "./transfer-validation";
 
@@ -75,12 +76,14 @@ const derivedAddresses = (account?: UtxoAccount) => new Set(
   (account?.tokens ?? []).filter((token) => token.type === "XPUBAddress").map((token) => token.name)
 );
 
-export const getDerivedUtxoAddresses = async (xpub: string) =>
-  derivedAddresses(await fetchBackendAccount(blockbookUrl(), xpub, "details=tokens&tokens=used", true));
+export const getDerivedUtxoAddresses = async (account: string) =>
+  isP2mrPaymentAddress(account) ? new Set([account]) :
+    derivedAddresses(await fetchBackendAccount(blockbookUrl(), account, "details=tokens&tokens=used", true));
 
-export const getHistoryUtxoAddresses = async (xpub: string, tokens: "used" | "derived") => {
+export const getHistoryUtxoAddresses = async (account: string, tokens: "used" | "derived") => {
+  if (isP2mrPaymentAddress(account)) return new Set([account]);
   const response = await fetch(
-    `${blockbookUrl()}/api/v2/xpub/${encodeURIComponent(xpub)}?details=tokens&tokens=${tokens}`,
+    `${blockbookUrl()}/api/v2/xpub/${encodeURIComponent(account)}?details=tokens&tokens=${tokens}`,
     { signal: AbortSignal.timeout(2_000) }
   );
   return derivedAddresses(response.ok ? await response.json() as UtxoAccount : undefined);
@@ -105,6 +108,12 @@ export const assertAccountInputs = async (
   message = "Source transaction does not match the transfer account",
   lookupAccount: AccountAddressLookup = getDerivedUtxoAddresses
 ) => {
+  if (isP2mrPaymentAddress(transfer.utxoXpub)) {
+    requireEvidence(transfer.utxoXpub === transfer.utxoAddress && inputs.length > 0 &&
+      inputs.every((input) => input.addresses?.length === 1 && input.addresses[0] === transfer.utxoAddress),
+    message);
+    return;
+  }
   const addresses = new Set([transfer.utxoAddress]);
   const matches = () => inputs.length > 0 && inputs.every((input) =>
     input.addresses?.some((address) => addresses.has(address))

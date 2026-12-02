@@ -33,16 +33,16 @@ const normalizeBaseUnits = (value: string): string => {
   return baseUnits.toString();
 };
 
-const fetchUtxoBalanceBaseUnits = async (
-  xpub: string,
+export const fetchUtxoBalanceBaseUnits = async (
+  account: string,
   address?: string,
   assetGuid?: string
 ): Promise<string> => {
-  if (!xpub || isValidEthereumAddress(xpub)) return "0";
+  if (!account || isValidEthereumAddress(account)) return "0";
 
   const details = assetGuid && address ? "tokenBalances" : "basic";
   const url = buildApiUrl(
-    `/api/utxo/xpub/${encodeURIComponent(xpub)}?details=${details}`
+    `/api/utxo/xpub/${encodeURIComponent(account)}?details=${details}`
   );
   const response = await fetch(url);
   if (!response.ok) {
@@ -68,14 +68,14 @@ const fetchUtxoBalanceBaseUnits = async (
 };
 
 export const useUtxoBalance = (
-  xpub: string,
+  account: string,
   options: Options = { retry: true }
 ) => {
   const { address, assetGuid, retry } = options;
   const { data: constants } = useConstants();
   return useQuery(
-    ["utxo", "balance", xpub, address, assetGuid],
-    () => fetchUtxoBalanceBaseUnits(xpub, address, assetGuid),
+    ["utxo", "balance", account, address, assetGuid],
+    () => fetchUtxoBalanceBaseUnits(account, address, assetGuid),
     {
       retry,
       enabled: Boolean(constants),
@@ -85,14 +85,14 @@ export const useUtxoBalance = (
 };
 
 export const useUtxoBalanceBaseUnits = (
-  xpub: string,
+  account: string,
   options: Options = { retry: true }
 ) => {
   const { address, assetGuid, retry } = options;
   const { data: constants } = useConstants();
   return useQuery(
-    ["utxo", "balance", xpub, address, assetGuid],
-    () => fetchUtxoBalanceBaseUnits(xpub, address, assetGuid),
+    ["utxo", "balance", account, address, assetGuid],
+    () => fetchUtxoBalanceBaseUnits(account, address, assetGuid),
     {
       retry,
       enabled: Boolean(constants),

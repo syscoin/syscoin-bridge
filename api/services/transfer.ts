@@ -7,7 +7,8 @@ import {
 } from "@contexts/Transfer/types";
 import TransferModel from "models/transfer";
 import { verifyTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
-import { isValidUtxoAccount } from "utils/utxo-account";
+import { checkBridgeDepositAccount } from "./bridge-activation";
+import { isP2mrPaymentAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { createHash, timingSafeEqual } from "crypto";
 import { SponsorWalletService } from "./sponsor-wallet";
 import {
@@ -93,6 +94,7 @@ const toTransferUpdate = (transfer: ITransfer) => ({
   status: transfer.status,
   logs: transfer.logs,
   utxoAddress: transfer.utxoAddress,
+  paymentCommitment: transfer.paymentCommitment,
   utxoXpub: transfer.utxoXpub,
   nevmAddress: transfer.nevmAddress,
   amount: transfer.amount,
@@ -167,10 +169,12 @@ export class TransferService {
     if (typeof params.nevmAddress === "string") {
       queryConstraints.push({ "historyEvidence.nevmAddress": params.nevmAddress.toLowerCase() });
     }
-    if (typeof params.utxoAddress === "string") {
-      queryConstraints.push({ "historyEvidence.utxoAddresses": params.utxoAddress });
+    const paymentAccount = isP2mrPaymentAddress(params.utxoXpub) ? params.utxoXpub : undefined;
+    const address = paymentAccount ?? params.utxoAddress;
+    if (typeof address === "string") {
+      queryConstraints.push({ "historyEvidence.utxoAddresses": address });
     }
-    if (typeof params.utxoXpub === "string") {
+    if (!paymentAccount && typeof params.utxoXpub === "string") {
       const accountHash = createHash("sha256").update(params.utxoXpub).digest("hex");
       queryConstraints.push({ "historyEvidence.utxoAccountHash": accountHash });
     }
@@ -330,6 +334,8 @@ export class TransferService {
           "Transfer authorization is invalid or expired. Sign with the selected NEVM wallet. Smart wallets must be deployed."
         );
       }
+      // A challenge can straddle activation while the NEVM wallet is signing.
+      await checkBridgeDepositAccount(transfer);
       await creation.charge();
       const created = await TransferModel.create({
         ...toTransferUpdate(transfer),
@@ -357,10 +363,9 @@ export class TransferService {
       throw new TransferWriteConflictError();
     }
 
-    // Public responses never include the account xpub. Restore the stored
-    // account after authenticating the writer, and validate supplied values.
+    // Public responses omit the funding account. Restore it only for an authenticated writer.
     if (transfer.utxoXpub === undefined && existing.utxoXpub !== undefined) {
-      if (existing.utxoXpub && !isValidUtxoAccount(existing.utxoXpub)) {
+      if (existing.utxoXpub && !isValidUtxoAccount(existing.utxoXpub, undefined, transfer.utxoAddress)) {
         throw new TransferValidationError("Invalid stored UTXO account");
       }
       transfer = { ...transfer, utxoXpub: existing.utxoXpub };

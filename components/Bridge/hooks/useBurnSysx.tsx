@@ -5,7 +5,7 @@ import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import burnSysx from "@contexts/Transfer/functions/burnSysx";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { useFeatureFlags } from "./useFeatureFlags";
-import { requestSponsoredUtxo } from "./sponsored-utxo";
+import { getBurnSigningIntentOrConfirmedTxid, requestSponsoredUtxo } from "./sponsored-utxo";
 import { verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 export const useBurnSysx = (transfer: ITransfer) => {
@@ -18,7 +18,8 @@ export const useBurnSysx = (transfer: ITransfer) => {
   const { isEnabled } = useFeatureFlags();
   return useMutation(["burnSyx", transfer.id], {
     mutationFn: async () => {
-      const intent = await verifyTransferSigningIntent(transfer);
+      const intent = await getBurnSigningIntentOrConfirmedTxid(transfer);
+      if (typeof intent === "string") return intent;
       if (!intent.utxoXpub) {
         throw new Error("UTXO account information is missing");
       }
@@ -42,8 +43,10 @@ export const useBurnSysx = (transfer: ITransfer) => {
             throw new Error("A sponsored SYSX burn is already in progress");
           }
 
-          await verifyTransferSigningIntent(intent);
-          const signed = await signTransaction(prepared.psbt);
+          // Preparation may have used a legacy fee input just before activation.
+          const freshIntent = await verifyTransferSigningIntent(intent);
+          if (freshIntent.type === "sys-to-nevm" && freshIntent.bridgeRequiresP2MR) continue;
+          const signed = await signTransaction(prepared.psbt, intent.utxoXpub);
           const submitted = await requestSponsoredUtxo(
             transfer.id,
             "submit-burn",
@@ -71,7 +74,7 @@ export const useBurnSysx = (transfer: ITransfer) => {
       );
 
       await verifyTransferSigningIntent(intent);
-      const { tx, error } = await sendTransaction(psbt);
+      const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
 
       if (error) {
         throw new Error(error);

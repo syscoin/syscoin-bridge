@@ -44,6 +44,7 @@ import {
 import { TransferValidationError } from "../transfer-validation";
 import type { TransferHistoryEvidence } from "../transfer-progress";
 import { issueTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
+import bridgeStatus from "./fixtures/blockbook-bridge-status.json";
 
 const originalSecret = process.env.SECRET_COOKIE_PASSWORD;
 const origin = "https://bridge.example";
@@ -86,6 +87,7 @@ describe("TransferService write capabilities", () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     if (originalSecret === undefined) delete process.env.SECRET_COOKIE_PASSWORD;
     else process.env.SECRET_COOKIE_PASSWORD = originalSecret;
   });
@@ -228,6 +230,7 @@ describe("TransferService write capabilities", () => {
 
   it("binds an authorized new record to the signed capability and forces V2", async () => {
     findExisting(null);
+    jest.spyOn(global, "fetch").mockResolvedValue(Response.json(bridgeStatus));
     TransferModelMock.create.mockImplementation(async (value: any) => value);
     process.env.SECRET_COOKIE_PASSWORD = "transfer-creation-test-secret-at-least-32-characters";
     const candidate: ITransfer = {

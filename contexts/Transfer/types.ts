@@ -73,6 +73,8 @@ export interface ITransfer {
   createdAt: number;
   updatedAt?: number;
   utxoAddress?: string;
+  paymentCommitment?: string;
+  /** Pali funding identifier: an HD extended public key or this transfer's P2MR payment address. */
   utxoXpub?: string;
   nevmAddress?: string;
   version: "v1" | "v2";

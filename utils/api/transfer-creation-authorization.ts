@@ -47,6 +47,7 @@ const formatIntent = (
     `Initial step: ${transfer.status}`,
     `UTXO asset: ${transfer.utxoAssetType ?? "unspecified"}`,
     `Use SYSX: ${transfer.useSysx === true ? "yes" : "no"}`,
+    ...(transfer.paymentCommitment === undefined ? [] : [`Payment commitment: ${transfer.paymentCommitment}`]),
     `UTXO account commitment: ${digest(transfer.utxoXpub ?? "")}`,
     `Transfer credential commitment: ${digest(writeToken)}`,
     `Nonce: ${nonce}`,

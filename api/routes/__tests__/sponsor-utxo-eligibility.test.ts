@@ -5,6 +5,7 @@ import {
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import Web3 from "web3";
 import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
+import { utils as syscoinUtils } from "syscoinjs-lib";
 
 const mockWeb3 = {
   eth: {
@@ -95,6 +96,15 @@ describe("sponsored UTXO eligibility", () => {
     expect(() =>
       assertSponsoredUtxoTransfer({ ...transfer, version: "v1" })
     ).toThrow("only available for V2");
+  });
+
+  it("requires the saved payment address for sponsored burns and mints", async () => {
+    const payment = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 17), 2, "sys");
+    const mismatched = { ...transfer, utxoXpub: payment };
+    expect(() => assertSponsoredUtxoTransfer({ ...mismatched, utxoAddress: payment })).not.toThrow();
+    expect(() => assertSponsoredUtxoTransfer(mismatched)).toThrow("transfer address");
+    await expect(assertSponsoredMintEligible(mismatched)).rejects.toThrow("transfer address");
+    expect(mockWeb3.eth.getTransaction).not.toHaveBeenCalled();
   });
 
   it("accepts a matching confirmed freeze burn", async () => {

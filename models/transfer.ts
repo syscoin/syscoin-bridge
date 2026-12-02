@@ -47,6 +47,7 @@ const TransferSchema = new mongoose.Schema<Transfer>({
   updatedAt: {
     type: Number,
   },
+  paymentCommitment: String,
   utxoAddress: {
     type: String,
   },

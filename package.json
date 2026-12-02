@@ -17,6 +17,7 @@
     "@mui/lab": "^5.0.0-alpha.89",
     "@mui/material": "^5.7.0",
     "@mui/x-data-grid": "^5.11.1",
+    "@sidhujag/sysweb3-network": "^1.0.109",
     "@sidhujag/sysweb3-utils": "^1.1.280",
     "@sentry/nextjs": "^10.78.0",
     "bitcoin-proof": "^2.0.0",
@@ -29,7 +30,7 @@
     "react-dom": "18.2.0",
     "react-hook-form": "^7.31.3",
     "react-query": "^3.39.1",
-    "syscoinjs-lib": "^1.0.275",
+    "syscoinjs-lib": "git+https://github.com/syscoin/syscoinjs-lib.git#cbdc9d05b353d8bbf5246c2dcdfefa99838630af",
     "web3": "1.10.4"
   },
   "devDependencies": {

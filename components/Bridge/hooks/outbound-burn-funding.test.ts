@@ -1,0 +1,107 @@
+import { afterEach, describe, expect, it, jest } from "@jest/globals";
+import { ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { syscoin, utils as syscoinUtils, UTXOTransaction } from "syscoinjs-lib";
+import paymentFixture from "api/services/__tests__/fixtures/pali-p2mr-sponsored-burn.json";
+import { useBurnSysx as burnSysxHook } from "./useBurnSysx";
+
+const network = syscoinUtils.syscoinNetworks.testnet;
+const mockBuilder = new syscoin(null, "https://blockbook.example", network);
+const mockSend = jest.fn<(psbt: UTXOTransaction, account?: string) => Promise<{ tx: string }>>();
+const mockPartialSignature = jest.fn();
+jest.mock("../context/Syscoin", () => ({ useSyscoin: () => mockBuilder }));
+jest.mock("@contexts/PaliWallet/usePaliWallet", () => ({
+  usePaliWalletV2: () => ({
+    sendTransaction: mockSend, signTransaction: mockPartialSignature, supportsPartialUtxoSigning: true,
+  }),
+}));
+jest.mock("./useFeatureFlags", () => ({ useFeatureFlags: () => ({ isEnabled: () => true }) }));
+jest.mock("react-query", () => ({ useMutation: (_key: unknown, options: unknown) => options }));
+
+const account = paymentFixture.address;
+const transfer: ITransfer = {
+  id: "fixture-burn", type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX,
+  utxoAddress: account, utxoXpub: account, nevmAddress: "0x" + "11".repeat(20),
+  amount: "0.1", logs: [], createdAt: 1, version: "v2", agreedToTerms: true, utxoAssetType: "sysx",
+};
+const run = () => (burnSysxHook(transfer) as unknown as { mutationFn(): Promise<string> }).mutationFn();
+const script = syscoinUtils.bitcoinjs.address.toOutputScript(account, network);
+const parent = (tag: number, value: number) => {
+  const tx = new syscoinUtils.bitcoinjs.Transaction();
+  tx.addInput(Buffer.alloc(32, tag), 0);
+  tx.addOutput(script, BigInt(value));
+  return tx;
+};
+
+describe("user-paid outbound P2MR burn", () => {
+  afterEach(() => { jest.restoreAllMocks(); jest.clearAllMocks(); });
+
+  it.each([false, true])("builds all inputs from the payment account (fork during preparation=%s)", async (crossesFork) => {
+    const asset = parent(1, 546);
+    const fee = parent(2, 1_000_000);
+    const parents = new Map([[asset.getId(), asset], [fee.getId(), fee]]);
+    const intents: boolean[] = [];
+    const actions: string[] = [];
+    jest.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/signing-intent")) {
+        const active = !crossesFork || intents.length > 0;
+        intents.push(active);
+        return Response.json({ ...transfer, bridgeRequiresP2MR: active });
+      }
+      if (url.endsWith("/sponsored-utxo")) {
+        actions.push(JSON.parse(String(init?.body)).action);
+        if (crossesFork && actions.length === 1) {
+          return Response.json({ sponsored: true, status: "signature-required", psbt: { psbt: "pre-fork", assets: "[]" } });
+        }
+        return Response.json({ sponsored: false, reason: "P2MR fee sponsorship unavailable" });
+      }
+      if (url === `https://blockbook.example/api/v2/utxo/${account}`) {
+        return Response.json([
+          { txid: asset.getId(), vout: 0, value: "546", confirmations: 6, assetInfo: { assetGuid: "123456", value: "10000000" } },
+          { txid: fee.getId(), vout: 0, value: "1000000", confirmations: 6 },
+        ]);
+      }
+      const previous = parents.get(url.split("/").pop());
+      if (previous && url.startsWith("/api/utxo/tx/")) return Response.json({ hex: previous.toHex() });
+      throw new Error(`Unexpected fixture request ${url}`);
+    });
+    mockSend.mockResolvedValue({ tx: "user-burn" });
+    await expect(run()).resolves.toBe("user-burn");
+    expect(mockPartialSignature).not.toHaveBeenCalled();
+    expect(actions.every(action => action === "prepare-burn")).toBe(true);
+    expect(actions.length).toBe(crossesFork ? 2 : 1);
+    expect(intents[intents.length - 1]).toBe(true);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    const [envelope, selectedAccount] = mockSend.mock.calls[0];
+    expect(selectedAccount).toBe(account);
+    const { psbt } = syscoinUtils.importPsbtFromJson(envelope, network);
+    expect(psbt.version).toBe(141);
+    expect(psbt.txInputs).toHaveLength(2);
+    for (const [index, input] of psbt.txInputs.entries()) {
+      const previous = syscoinUtils.bitcoinjs.Transaction.fromBuffer(psbt.data.inputs[index].nonWitnessUtxo);
+      expect(previous.getHash()).toEqual(input.hash);
+      expect(previous.outs[input.index].script).toEqual(script);
+    }
+  });
+
+  it("surfaces a chain-status outage before any wallet prompt", async () => {
+    jest.spyOn(global, "fetch").mockResolvedValue(Response.json({ message: "Unable to verify current Syscoin bridge rules." }, { status: 503 }));
+    await expect(run()).rejects.toThrow("Unable to verify current Syscoin bridge rules");
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockPartialSignature).not.toHaveBeenCalled();
+  });
+
+  it("resumes a confirmed pre-fork sponsored burn whose hash the browser never saved", async () => {
+    const txid = "aa".repeat(32);
+    const requests = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(Response.json({ message: "New bridge deposits require a native P2MR account." }, { status: 422 }))
+      .mockImplementationOnce(async (_input, init) => {
+        expect(JSON.parse(String(init?.body))).toEqual({ action: "recover-burn" });
+        return Response.json({ sponsored: true, status: "success", txid });
+      });
+    await expect(run()).resolves.toBe(txid);
+    expect(requests).toHaveBeenCalledTimes(2);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockPartialSignature).not.toHaveBeenCalled();
+  });
+});

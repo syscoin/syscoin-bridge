@@ -1,5 +1,6 @@
 import type { PaliWalletNetworkType } from "./network-query-policy";
 import { getSyscoinChainId } from "utils/network-config";
+import { isP2mrPaymentAddress } from "utils/utxo-account";
 
 type PaliProvider = {
   isBitcoinBased: () => boolean;
@@ -19,6 +20,17 @@ type PaliAccountConnect = () => unknown | Promise<unknown>;
 
 type PaliUtxoAccount = {
   address?: unknown;
+  xpub?: unknown;
+};
+
+export const assertSelectedPaymentAccount = async (
+  expected: string | undefined, readAccount: () => Promise<PaliUtxoAccount | null>
+) => {
+  if (!isP2mrPaymentAddress(expected)) return;
+  const selected = await readAccount();
+  if (selected?.address !== expected || selected.xpub !== expected) {
+    throw new Error("Select this transfer's Syscoin payment address in Pali before signing.");
+  }
 };
 
 type UtxoSelectionSetter = (selection: {

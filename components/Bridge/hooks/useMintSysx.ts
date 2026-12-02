@@ -1,3 +1,4 @@
+import { paymentProofOptions } from "utils/bridge-payment";
 import { ITransfer } from "@contexts/Transfer/types";
 import { useMutation } from "react-query";
 import { utils } from "syscoinjs-lib";
@@ -36,6 +37,7 @@ export const useMintSysx = (transfer: ITransfer) => {
       const assetOpts = {
         web3url: constants?.rpc.nevm ?? "https://rpc.syscoin.org",
         ethtxid: transactionHash,
+        ...paymentProofOptions(intent),
       };
       const assetMap = null;
 
@@ -54,7 +56,7 @@ export const useMintSysx = (transfer: ITransfer) => {
 
       const psbt = await exportPsbtWithPrevouts(res.psbt, res.assets);
       await verifyTransferSigningIntent(intent);
-      const { tx, error } = await sendTransaction(psbt);
+      const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
 
       if (error) {
         throw new Error(error);

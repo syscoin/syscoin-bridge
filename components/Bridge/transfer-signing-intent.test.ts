@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { utils as syscoinUtils } from "syscoinjs-lib";
 
 const mockGetToken = jest.fn<(id: string) => string | undefined>();
 const mockSendTransaction = jest.fn<() => Promise<{ tx: string }>>();
@@ -121,6 +122,17 @@ describe("transfer signing intent", () => {
     expect(mockSendTransaction).not.toHaveBeenCalled();
   });
 
+  it("checks payment account agreement before asking Pali to sign a redacted transfer", async () => {
+    const payment = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 1), 2, "sys");
+    fetchMock.mockResolvedValue(response({ ...authorizedTransfer, utxoXpub: payment }));
+    await expect(runBurn()).rejects.toBeInstanceOf(TransferSigningIntentError);
+    expect(mockBuildBurn).not.toHaveBeenCalled();
+    expect(mockSendTransaction).not.toHaveBeenCalled();
+    const matching = { ...authorizedTransfer, utxoAddress: payment, utxoXpub: payment };
+    fetchMock.mockResolvedValue(response(matching));
+    await expect(verifyTransferSigningIntent({ ...publicTransfer, utxoAddress: payment })).resolves.toEqual(matching);
+  });
+
   it("rechecks the saved account and stage after building the transaction", async () => {
     fetchMock.mockResolvedValueOnce(response(authorizedTransfer));
     fetchMock.mockResolvedValueOnce(response({
@@ -196,6 +208,6 @@ describe("transfer signing intent", () => {
       authorizedTransfer.utxoXpub,
       authorizedTransfer.nevmAddress.slice(2)
     );
-    expect(mockSendTransaction).toHaveBeenCalledWith({ psbt: "prepared-burn" });
+    expect(mockSendTransaction).toHaveBeenCalledWith({ psbt: "prepared-burn" }, authorizedTransfer.utxoXpub);
   });
 });

@@ -31,6 +31,8 @@ export interface ISponsorWalletTransaction extends mongoose.Document {
     rawData: string;
     confirmedHash: string;
     nonce: number;
+    /** Set on new outbound UTXO burns before the first possible network send. */
+    broadcastAttempted?: boolean;
   };
 }
 

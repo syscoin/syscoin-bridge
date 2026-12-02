@@ -3,10 +3,8 @@ import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
 import { CheckCircleOutline } from "@mui/icons-material";
 import { Box, Button, Typography } from "@mui/material";
-import {
-  isValidEthereumAddress,
-  isValidSYSAddress,
-} from "@sidhujag/sysweb3-utils";
+import { isValidEthereumAddress } from "@sidhujag/sysweb3-utils";
+import { isP2mrPaymentAddress, matchesPaymentCommitment, isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { useFormContext } from "react-hook-form";
 import {
   useNevmBalanceBaseUnits,
@@ -17,10 +15,7 @@ import { useConstants } from "@contexts/useConstants";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { isPaliV2UtxoMode } from "@contexts/PaliWallet/network-query-policy";
-import {
-  getSyscoinChainId,
-  resolveSyscoinIsTestnet,
-} from "utils/network-config";
+import { resolveSyscoinIsTestnet } from "utils/network-config";
 import {
   getTransferableSyscoinBaseUnits,
   toSyscoinBaseUnits,
@@ -108,11 +103,11 @@ export const ConnectValidateStartTransferButton: React.FC<{
   const canSwitchToNevm = isPaliV2UtxoMode(version, isEVMInjected, isBitcoinBased);
   const isNevmWrongNetwork = Boolean(nevmAddress) && !isExpectedChain && !canSwitchToNevm;
 
+  const isTestnet = resolveSyscoinIsTestnet(constants);
   const isUtxoValid =
-    isValidSYSAddress(
-      utxoAddress,
-      getSyscoinChainId(resolveSyscoinIsTestnet(constants))
-    ) &&
+    (goesToNevm || !isP2mrPaymentAddress(utxoAddress) || matchesPaymentCommitment(utxoAddress, watch("paymentCommitment"))) &&
+    isValidSyscoinAddress(utxoAddress, isTestnet) &&
+    isValidUtxoAccount(utxoXpub, isTestnet, utxoAddress) &&
     !isUtxoNotEnoughGas &&
     !isSysxNotEnoughBalance &&
     utxoAssetType !== undefined;

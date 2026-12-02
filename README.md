@@ -289,3 +289,21 @@ So a production build will pick up `.env.local` if it exists in the project root
 - [Facebook](https://www.facebook.com/Syscoin/)
 - [Reddit](https://www.reddit.com/r/SysCoin/)
 - [LinkedIn](https://www.linkedin.com/company/syscoin/)
+
+
+### Coordinating the return-deposit cutoff
+
+For a configured Syscoin PQ activation height `A`, the vault owner must schedule
+`p2mrActivationBlock = A - nNEVMStartBlock + 1` before that NEVM execution block.
+At the cutoff the vault accepts the commitment selector and Core requires its
+receipt. The preceding execution block is the last eligible legacy deposit.
+Core checks a confirmed deposit at its inclusion height, so its existing claim
+can finish after the cutoff.
+
+Before either return-deposit signature, the bridge reads Core's next-block rules
+and the configured vault's cutoff. It requires matching schedules and synchronized
+next-block heights. A disabled Core fork and an unscheduled vault both use zero
+and allow legacy deposits. If Core has a configured fork and the vault remains
+unscheduled, direct legacy calls can still lock assets at or after the fork.
+Core rejects those receipts, and the bridge cannot redeem the deposit. Direct
+contract callers bypass the bridge's signing checks.

@@ -1,3 +1,5 @@
+import { assertReturnSigningVault, verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
+import { paymentProofOptions, returnFreezeMethod } from "utils/bridge-payment";
 import { Dispatch } from "react";
 import Web3 from "web3";
 import { Contract } from "web3-eth-contract";
@@ -9,6 +11,7 @@ import { syscoin, utils } from "syscoinjs-lib";
 import { SendUtxoTransaction } from "@contexts/ConnectedWallet/Provider";
 import burnSysx from "./burnSysx";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
+import { assertMatchingPaymentAddress } from "utils/utxo-account";
 import { toWei } from "web3-utils";
 import { captureException } from "@sentry/nextjs";
 import { useErc20ManagerContract } from "components/Bridge/hooks/useErc20ManagerContract";
@@ -24,8 +27,7 @@ const freezeAndBurn = (
   const amount = toWei(transfer.amount.toString(), "ether");
 
   return new Promise((resolve, reject) => {
-    contract.methods
-      .freezeBurnERC20(amount, SYSX_ASSET_GUID, transfer.utxoAddress)
+    returnFreezeMethod(contract, amount, transfer)
       .send({
         from: transfer.nevmAddress,
         gas: 400000,
@@ -140,6 +142,7 @@ const mintSysx = async (
   const assetOpts = {
     web3url: process.env.NEXT_PUBLIC_NEVM_RPC_URL || "https://rpc.syscoin.org",
     ethtxid: receipt.transactionHash,
+        ...paymentProofOptions(transfer),
   };
   // will be auto filled based on ethtxid eth-proof
   const assetMap = null;
@@ -149,7 +152,7 @@ const mintSysx = async (
     assetMap,
     utxoAddress: transfer.utxoAddress,
     feeRate,
-    xpub: transfer.utxoXpub,
+    fundingAccount: transfer.utxoXpub,
   });
   const res = await syscoinInstance.assetAllocationMint(
     assetOpts,
@@ -175,7 +178,7 @@ const mintSysx = async (
     res,
   });
   const transaction = await exportPsbtWithPrevouts(res.psbt, res.assets);
-  const mintSysxTransactionReceipt = await sendUtxoTransaction(transaction);
+  const mintSysxTransactionReceipt = await sendUtxoTransaction(transaction, transfer.utxoXpub);
   dispatch(
     addLog(
       ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX,
@@ -215,7 +218,7 @@ const burnSysxToSys = async (
     return Promise.reject(new Error("Unable to burn SYSX"));
   }
 
-  const burnSysxTransactionReceipt = await sendUtxoTransaction(transaction);
+  const burnSysxTransactionReceipt = await sendUtxoTransaction(transaction, transfer.utxoXpub);
   dispatch(
     addLog(
       ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX,
@@ -240,8 +243,11 @@ const runWithNevmToSysStateMachine = async (
   erc20Manager: ReturnType<typeof useErc20ManagerContract>,
   switchToUtxo?: () => Promise<string>
 ) => {
+  assertMatchingPaymentAddress(transfer.utxoXpub, transfer.utxoAddress);
   switch (transfer.status) {
     case "freeze-burn-sys": {
+      const intent = await verifyTransferSigningIntent(transfer);
+      assertReturnSigningVault(intent, erc20Manager.options.address, await web3.eth.getChainId());
       return freezeAndBurn(erc20Manager, transfer, dispatch);
     }
     case "confirm-freeze-burn-sys": {

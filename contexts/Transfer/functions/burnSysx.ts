@@ -8,7 +8,7 @@ export const burnSysx = async (
   amount: string,
   assetGuid = SYSX_ASSET_GUID,
   sysChangeAddress: string,
-  xpubAddress: string,
+  fundingAccount: string,
   ethAddressStripped: string
 ) => {
   const feeRate = new syscoinUtils.BN(10);
@@ -42,7 +42,7 @@ export const burnSysx = async (
     assetMap,
     sysChangeAddress,
     feeRate,
-    xpubAddress
+    fundingAccount
   );
   if (!res) {
     throw new Error("Unable to create the SYSX burn transaction", {

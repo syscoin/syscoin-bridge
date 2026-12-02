@@ -1,4 +1,5 @@
-import { ETH_TO_SYS_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { BridgeActivationError } from "api/services/bridge-activation";
 import SponsorWalletService, {
   SponsorNonceRecoveryError,
   SponsorUnavailableError,
@@ -19,7 +20,7 @@ import { applyApiCors } from "utils/api/cors";
 import { getTransferWriteTokens } from "utils/api/transfer-write-capability";
 
 type SponsoredUtxoRequest = {
-  action?: "mint" | "prepare-burn" | "submit-burn";
+  action?: "mint" | "prepare-burn" | "submit-burn" | "recover-burn";
   transaction?: UTXOTransaction;
 };
 
@@ -27,6 +28,7 @@ const transferService = new TransferService();
 const sponsorWalletService = new SponsorWalletService();
 
 const handler: NextApiHandler = async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   if (applyApiCors(req, res)) {
     return;
   }
@@ -38,7 +40,7 @@ const handler: NextApiHandler = async (req, res) => {
   if (!id || Array.isArray(id)) {
     return res.status(400).json({ message: "Missing id" });
   }
-  if (process.env.FOUNDATION_FUNDED !== "true") {
+  if (process.env.FOUNDATION_FUNDED !== "true" && req.body?.action !== "recover-burn") {
     return res.status(200).json({
       sponsored: false,
       reason: "Foundation funding is not available",
@@ -52,6 +54,16 @@ const handler: NextApiHandler = async (req, res) => {
       getTransferWriteTokens(req)
     );
     const { action, transaction } = req.body as SponsoredUtxoRequest;
+
+    if (action === "recover-burn") {
+      if (transfer.type !== "sys-to-nevm" || transfer.status !== SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX) {
+        throw new Error("Transfer is not at its outbound SYSX burn step");
+      }
+      const txid = await sponsorWalletService.getConfirmedOutboundBurn(transfer.id);
+      return res.status(200).json(txid
+        ? { sponsored: true, status: "success", txid }
+        : { sponsored: false, reason: "No confirmed sponsored burn is recorded for this transfer." });
+    }
 
     if (action === "mint") {
       if (transfer.status !== ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX) {
@@ -93,6 +105,9 @@ const handler: NextApiHandler = async (req, res) => {
 
     return res.status(400).json({ message: "Invalid sponsorship action" });
   } catch (error) {
+    if (error instanceof BridgeActivationError) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
     if (error instanceof TransferWriteUnauthorizedError) {
       return res.status(401).json({ message: error.message });
     }

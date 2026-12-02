@@ -1441,13 +1441,13 @@ describe("SponsorWalletService", () => {
           return transaction;
         });
 
-      await service.recoverUtxoSponsorBroadcast(transaction);
+      await service.recoverUtxoSponsorBroadcast(transaction, transfer);
 
       expect(order).toEqual(["lock", "broadcast", "spent", "commit"]);
       expect(lock).toHaveBeenCalledWith(transaction);
     });
 
-    it("recreates an expired sponsor lease before recovering a broadcast", async () => {
+    it("recreates an expired sponsor lease from the public address before recovering a broadcast", async () => {
       const service = new SponsorWalletService() as any;
       const transaction = {
         transferId: transfer.id,
@@ -1457,10 +1457,8 @@ describe("SponsorWalletService", () => {
       };
       const order: string[] = [];
 
-      jest.spyOn(service, "getUtxoSponsorConfig").mockReturnValue({
-        sponsorAddress: "sys1sponsor",
-        sponsorWif: "sponsor-wif",
-      });
+      const signer = jest.spyOn(service, "getUtxoSponsorConfig");
+      delete process.env.UTXO_SPONSOR_WIF;
       jest
         .spyOn(service, "markSponsorUtxoBroadcasting")
         .mockImplementationOnce(async () => {
@@ -1489,9 +1487,10 @@ describe("SponsorWalletService", () => {
         .spyOn(service, "commitUtxoSponsorTransaction")
         .mockResolvedValue(transaction);
 
-      await service.recoverUtxoSponsorBroadcast(transaction);
+      await service.recoverUtxoSponsorBroadcast(transaction, transfer);
 
       expect(order).toEqual(["missing", "reserve", "lock", "broadcast"]);
+      expect(signer).not.toHaveBeenCalled();
       expect(reserve).toHaveBeenCalledWith(
         "sys1sponsor",
         transaction,
@@ -1570,7 +1569,7 @@ describe("SponsorWalletService", () => {
       await expect(service.finishUtxoSponsorBroadcast({
         utxoReservationKey: "sponsor-txid:0",
         transaction: { hash: "burn-txid", rawData: "00" },
-      })).rejects.toThrow("response timed out");
+      }, transfer)).rejects.toThrow("response timed out");
       expect(release).not.toHaveBeenCalled();
       expect(SponsorWalletTransactionsMock.findOneAndUpdate).not.toHaveBeenCalled();
     });

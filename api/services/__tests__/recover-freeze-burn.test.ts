@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import Web3 from "web3";
+import { utils as syscoinUtils } from "syscoinjs-lib";
 import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
@@ -77,6 +78,22 @@ beforeEach(() => {
 });
 
 describe("capability-authorized existing freeze recovery", () => {
+  it("recovers the canonical commitment receipt into the exact native payment account", async () => {
+    const commitment = "12".repeat(32);
+    const address = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
+    Object.assign(stored, { paymentCommitment: commitment, utxoAddress: address, utxoXpub: address });
+    const tx = freeze();
+    tx.input = mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find(v => v.name === "freezeBurnP2MR")!,
+      [tx.value, "0x0000000000000000000000000000000000000000", "0", "0x" + commitment]);
+    const confirmed = receipt();
+    confirmed.logs[0].topics[0] = mockWeb3.eth.abi.encodeEventSignature(managerAbi.find(v => v.name === "TokenFreezeP2MR")!);
+    confirmed.logs[0].data = mockWeb3.eth.abi.encodeParameters(["uint256", "bytes32"], ["100000000", "0x" + commitment]);
+    mockWeb3.eth.getTransaction.mockResolvedValue(tx);
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue(confirmed);
+    const result = await new TransferService().recoverFreezeBurn(transfer.id, hash, token);
+    expect(result).toMatchObject({ status: "mint-sysx", paymentCommitment: commitment, utxoAddress: address, amount: "1" });
+  });
+
   it("records only verified canonical evidence and advances through the normal CAS writer", async () => {
     const result = await new TransferService().recoverFreezeBurn(transfer.id, hash.toUpperCase().replace("0X", "0x"), token);
     expect(result.status).toBe("mint-sysx");

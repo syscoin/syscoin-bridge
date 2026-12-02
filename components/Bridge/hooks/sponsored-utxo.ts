@@ -1,6 +1,8 @@
+import { ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import { UTXOTransaction } from "syscoinjs-lib";
 import { buildApiUrl } from "utils/api-base-url";
 import { getTransferWriteToken } from "utils/transfer-write-token";
+import { TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 export type SponsoredUtxoResponse =
   | {
@@ -13,7 +15,7 @@ export type SponsoredUtxoResponse =
 
 export const requestSponsoredUtxo = async (
   transferId: string,
-  action: "mint" | "prepare-burn" | "submit-burn",
+  action: "mint" | "prepare-burn" | "submit-burn" | "recover-burn",
   transaction?: UTXOTransaction
 ): Promise<SponsoredUtxoResponse> => {
   const writeToken = getTransferWriteToken(transferId);
@@ -36,3 +38,17 @@ export const requestSponsoredUtxo = async (
   }
   return body as SponsoredUtxoResponse;
 };
+
+export async function getBurnSigningIntentOrConfirmedTxid(transfer: ITransfer) {
+  try {
+    return await verifyTransferSigningIntent(transfer);
+  } catch (error) {
+    if (!(error instanceof TransferSigningIntentError && error.statusCode === 422 &&
+          transfer.type === "sys-to-nevm" && transfer.status === SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX)) throw error;
+    // A pre-fork sponsor may have broadcast successfully before the browser
+    // saved its hash. Recover that receipt without asking for another signature.
+    const recorded = await requestSponsoredUtxo(transfer.id, "recover-burn");
+    if (recorded.sponsored && recorded.txid && /^[a-f0-9]{64}$/.test(recorded.txid)) return recorded.txid;
+    throw error;
+  }
+}
