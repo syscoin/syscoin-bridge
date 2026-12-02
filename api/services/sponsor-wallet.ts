@@ -306,18 +306,31 @@ export class SponsorWalletService {
 
   public async sponsorUtxoMint(
     transfer: ITransfer,
-    sourceTxHash: string
+    transactionHash: string,
+    freezeLogIndex?: number,
+    firstFreezeLogIndex?: number
   ): Promise<SponsoredUtxoResult> {
     if (!transfer.utxoAddress) {
       throw new Error("Missing UTXO address");
     }
 
+    // Retain historical row keys for the first event; later deposits share the outer transaction.
+    const sourceTxHash = freezeLogIndex !== undefined && freezeLogIndex !== firstFreezeLogIndex
+      ? transactionHash + ":" + freezeLogIndex : transactionHash;
     const { sponsorAddress, sponsorWif } = this.getUtxoSponsorConfig();
     const existing = await this.getExistingUtxoSponsorship(
       transfer.id,
       UTXO_MINT_ACTION,
       sourceTxHash
     );
+    const checkSource = (row?: ISponsorWalletTransaction | null) => {
+      // Older first-event records may omit the key. Indexed deposits always have one.
+      if (row && (row.sourceTxHash || sourceTxHash !== transactionHash) &&
+          row.sourceTxHash?.toLowerCase() !== sourceTxHash.toLowerCase()) {
+        throw new SponsorNonceRecoveryError("Saved mint sponsorship belongs to a different vault freeze event");
+      }
+    };
+    checkSource(existing);
     if (existing?.transaction?.hash) {
       await this.recoverUtxoSponsorBroadcast(existing, transfer);
       return {
@@ -334,6 +347,7 @@ export class SponsorWalletService {
       sourceTxHash,
       existing
     );
+    checkSource(placeholder);
     if (placeholder.transaction?.hash) {
       await this.recoverUtxoSponsorBroadcast(placeholder, transfer);
       return {
@@ -351,9 +365,10 @@ export class SponsorWalletService {
       );
       const prepared = await this.prepareSponsoredMint(
         transfer,
-        sourceTxHash,
+        transactionHash,
         sponsorAddress,
-        reservation.utxo
+        reservation.utxo,
+        freezeLogIndex
       );
       const signed = await this.signPreparedUtxo(prepared.psbt, sponsorWif);
       const broadcasting = await this.beginUtxoSponsorBroadcast(
@@ -736,7 +751,8 @@ export class SponsorWalletService {
     transfer: ITransfer,
     sourceTxHash: string,
     sponsorAddress: string,
-    sponsorUtxo: SponsorUtxo
+    sponsorUtxo: SponsorUtxo,
+    freezeLogIndex?: number
   ) {
     const syscoinInstance = new syscoin(
       null,
@@ -752,7 +768,7 @@ export class SponsorWalletService {
             process.env.NEXT_PUBLIC_NEVM_RPC_URL ??
             "https://rpc.syscoin.org",
           ethtxid: sourceTxHash,
-        ...paymentProofOptions(transfer),
+          ...paymentProofOptions(transfer, freezeLogIndex),
         },
         { rbf: true },
         null,

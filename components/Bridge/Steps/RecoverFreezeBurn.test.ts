@@ -4,14 +4,15 @@ import { join } from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-let hash = "", mutation: any, options: any;
+let stateReads = 0;
+let hash = "", index = "", mutation: any, options: any;
 const recover = jest.fn<any>(), mutate = jest.fn<any>(), cache = jest.fn<any>();
 const compiled = ts.transpileModule(readFileSync(join(__dirname, "RecoverFreezeBurn.tsx"), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
 }).outputText;
 const componentExports: any = {};
 new Function("require", "exports", compiled)((name: string) => {
-  if (name === "react") return { ...React, useState: () => [hash, jest.fn()] };
+  if (name === "react") return { ...React, useState: () => [stateReads++ % 2 === 0 ? hash : index, jest.fn()] };
   if (name === "react-query") return {
     useQueryClient: () => ({ setQueryData: cache }),
     useMutation: (key: unknown, fn: any, opts: any) => {
@@ -29,20 +30,20 @@ new Function("require", "exports", compiled)((name: string) => {
   };
   return require(name);
 }, componentExports);
-beforeEach(() => { jest.clearAllMocks(); hash = ""; });
+beforeEach(() => { jest.clearAllMocks(); hash = ""; index = ""; stateReads = 0; });
 describe("user existing-hash recovery control", () => {
   it("shows an explicitly non-signing path and disables invalid hashes", () => {
     const element = componentExports.default({ transferId: "transfer-1" });
-    expect(renderToStaticMarkup(element)).toContain("does not sign or send another transaction");
-    expect(element.props.children[2].props.disabled).toBe(true);
+    expect(renderToStaticMarkup(element)).toContain("Recover a confirmed freeze");
+    expect(element.props.children[3].props.disabled).toBe(true);
     expect(recover).not.toHaveBeenCalled();
   });
   it("submits only recovery and caches the returned transfer identity", async () => {
     hash = ` 0x${"a".repeat(64)} `;
     const element = componentExports.default({ transferId: "transfer-1" });
-    expect(element.props.children[2].props.disabled).toBe(false);
-    element.props.children[2].props.onClick(); expect(mutate).toHaveBeenCalledTimes(1);
-    await mutation(); expect(recover).toHaveBeenCalledWith("transfer-1", hash.trim());
+    expect(element.props.children[3].props.disabled).toBe(false);
+    element.props.children[3].props.onClick(); expect(mutate).toHaveBeenCalledTimes(1);
+    await mutation(); expect(recover).toHaveBeenCalledWith("transfer-1", hash.trim(), undefined);
     const result = { id: "transfer-1", status: "mint-sysx" }; options.onSuccess(result);
     expect(cache).toHaveBeenCalledWith(["transfer", "transfer-1"], result);
   });

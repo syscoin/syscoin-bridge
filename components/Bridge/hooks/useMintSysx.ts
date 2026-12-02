@@ -24,6 +24,9 @@ export const useMintSysx = (transfer: ITransfer) => {
     ["mintSysx", transfer.id],
     async ({ transactionHash, funding }: { transactionHash: string; funding: "sponsor" | "wallet" }) => {
       const intent = await verifyTransferSigningIntent(transfer);
+      if (intent.mintSource && intent.mintSource.transactionHash !== transactionHash.toLowerCase()) {
+        throw new Error("Mint source changed. Refresh the transfer.");
+      }
       if (funding === "sponsor") {
         const sponsored = await requestSponsoredUtxo(transfer.id, "mint");
         if (!sponsored.sponsored) throw new MintSponsorUnavailable(sponsored.reason);
@@ -39,7 +42,7 @@ export const useMintSysx = (transfer: ITransfer) => {
       const assetOpts = {
         web3url: constants?.rpc.nevm ?? "https://rpc.syscoin.org",
         ethtxid: transactionHash,
-        ...paymentProofOptions(intent),
+        ...paymentProofOptions(intent, intent.mintSource?.receiptLogIndex),
       };
       const assetMap = null;
 

@@ -22,6 +22,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
 
   const {
     mutate: freezeAndBurn,
+    pendingHash,
     isLoading: isSigning,
     isError: isSignError,
     error: signError,
@@ -58,7 +59,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
   if (isSigning) {
     return (
       <Alert severity="info">
-        Confirm the transaction in your NEVM wallet.
+        {pendingHash ? "Checking the submitted burn." : "Confirm the transaction in your NEVM wallet."}
       </Alert>
     );
   }
@@ -86,8 +87,9 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
         {transfer.amount} SYS
       </Typography>
       <Button color="primary" variant="contained" disabled={isRecovering} onClick={sign}>
-        Confirm
+        {pendingHash ? "Resume submitted burn" : "Confirm"}
       </Button>
+      {pendingHash && <Typography variant="body2" sx={{ mb: 1, overflowWrap: "anywhere" }}>Submitted burn: {pendingHash}</Typography>}
       <RecoverFreezeBurn transferId={transfer.id} />
     </Box>
   );

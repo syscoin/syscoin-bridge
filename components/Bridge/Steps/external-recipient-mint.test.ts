@@ -47,7 +47,7 @@ describe("external recipient SYSX mint", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSelected = undefined; mockError = undefined; mockEnabled = true;
-    jest.mocked(verifyTransferSigningIntent).mockResolvedValue(mockTransfer as any);
+    jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...mockTransfer, mintSource: { transactionHash: mockSource, receiptLogIndex: 5 } } as any);
   });
 
   it.each(["absent", "different", "recipient"])("exposes and executes a sponsored mint with %s Pali", async selected => {
@@ -80,7 +80,7 @@ describe("external recipient SYSX mint", () => {
     mockExport.mockResolvedValue({ psbt: "prepared-mint" });
     mockSend.mockResolvedValue({ tx: mockTxid });
     await expect(run("wallet")).resolves.toBe(mockTxid);
-    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ ethtxid: mockSource, expectedPayment:
+    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ ethtxid: mockSource, receiptLogIndex: 5, expectedPayment:
       expect.objectContaining({ commitment: mockCommitment, destination: mockAccount, amount: "100000000", freezer: mockTransfer.nevmAddress }) }),
       expect.anything(), null, mockAccount, expect.anything(), mockAccount);
     expect(mockSend).toHaveBeenCalledWith({ psbt: "prepared-mint" }, mockAccount);

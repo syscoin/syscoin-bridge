@@ -1,3 +1,4 @@
+import { freezeSubmissionHash, readPendingFreezeBurn, submitFreezeBurn } from '../pending-freeze-burn';
 import { ITransfer } from "@contexts/Transfer/types";
 import { useWeb3 } from "../context/Web";
 import { useMutation } from "react-query";
@@ -11,54 +12,57 @@ import { returnFreezeMethod } from "utils/bridge-payment";
 export const useFreezeAndBurn = (transfer: ITransfer) => {
   const erc20ManagerContract = useErc20ManagerContract();
   const web3 = useWeb3();
-  return useMutation(["freezeAndBurn", transfer.id], {
+  const mutation = useMutation(["freezeAndBurn", transfer.id], {
     mutationFn: async () => {
       const intent = await verifyTransferSigningIntent(transfer);
-      const amount = toWei(intent.amount.trim(), "ether");
+      return submitFreezeBurn(intent, async () => {
+        const amount = toWei(intent.amount.trim(), "ether");
 
-      const method = returnFreezeMethod(erc20ManagerContract, amount, intent);
+        const method = returnFreezeMethod(erc20ManagerContract, amount, intent);
 
-      const gasPrice = await web3.eth.getGasPrice();
+        const gasPrice = await web3.eth.getGasPrice();
 
-      const gas = await method
-        .estimateGas({
-          value: amount,
-        })
-        .catch((error: Error) => {
-          console.error("Estimate gas error", error);
-          return DEFAULT_GAS_LIMIT;
-        });
-
-      const checked = await verifyTransferSigningIntent(intent);
-      assertReturnSigningVault(checked, erc20ManagerContract.options.address, await web3.eth.getChainId());
-      return new Promise<string>((resolve, reject) => {
-        method
-          .send({
-            from: intent.nevmAddress,
-            gas,
+        const gas = await method
+          .estimateGas({
             value: amount,
-            gasPrice,
           })
-          .once("transactionHash", (hash: string | any) => {
-            // Handle both string and object formats
-            const txHash = typeof hash === "string" ? hash : hash?.hash;
-            
-            if (!txHash) {
-              reject("The freeze-and-burn transaction did not return a hash");
-              console.error("freeze and burn failed", hash);
-            } else {
-              resolve(txHash);
-            }
-          })
-          .on("error", (error: { message: string }) => {
-            if (/might still be mined/.test(error.message)) {
-              resolve("");
-            } else {
-              console.error(error);
-              reject(error.message);
-            }
+          .catch((error: Error) => {
+            console.error("Estimate gas error", error);
+            return DEFAULT_GAS_LIMIT;
           });
+
+        const checked = await verifyTransferSigningIntent(intent);
+        assertReturnSigningVault(checked, erc20ManagerContract.options.address, await web3.eth.getChainId());
+        return new Promise<string>((resolve, reject) => {
+          method
+            .send({
+              from: intent.nevmAddress,
+              gas,
+              value: amount,
+              gasPrice,
+            })
+            .once("transactionHash", (hash: string | any) => {
+              // Handle both string and object formats
+              const txHash = intent.paymentCommitment ? freezeSubmissionHash(hash) : typeof hash === "string" ? hash : hash?.hash;
+
+              if (!txHash) {
+                reject("The freeze-and-burn transaction did not return a hash");
+                console.error("freeze and burn failed", hash);
+              } else {
+                resolve(txHash);
+              }
+            })
+            .on("error", (error: { message: string }) => {
+              if (!intent.paymentCommitment && /might still be mined/.test(error.message)) {
+                resolve("");
+              } else {
+                console.error(error);
+                reject(error.message);
+              }
+            });
+        });
       });
     },
   });
+  return { ...mutation, pendingHash: transfer.paymentCommitment ? readPendingFreezeBurn(transfer.id) : undefined };
 };

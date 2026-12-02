@@ -8262,9 +8262,9 @@ swarm-js@^0.1.40:
     tar "^4.0.2"
     xhr-request "^1.0.1"
 
-"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#cbdc9d05b353d8bbf5246c2dcdfefa99838630af":
+"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#72ead55b9208c9d761b08aa3e9a31ebf84c8e8e3":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#cbdc9d05b353d8bbf5246c2dcdfefa99838630af"
+  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#72ead55b9208c9d761b08aa3e9a31ebf84c8e8e3"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     axios "^1.18.1"
@@ -8278,12 +8278,12 @@ swarm-js@^0.1.40:
     eth-object "https://github.com/syscoin/eth-object.git"
     eth-proof "^2.1.6"
     ethers "^6.17.0"
-    syscointx-js "git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6"
+    syscointx-js "git+https://github.com/syscoin/syscointx-js.git#ba69708dcf7ddd32dcf6713f36ab4ed0ca75c021"
     varuint-bitcoin "^2.0.0"
 
-"syscointx-js@git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6":
+"syscointx-js@git+https://github.com/syscoin/syscointx-js.git#ba69708dcf7ddd32dcf6713f36ab4ed0ca75c021":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6"
+  resolved "git+https://github.com/syscoin/syscointx-js.git#ba69708dcf7ddd32dcf6713f36ab4ed0ca75c021"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     bitcoin-ops "^1.4.1"

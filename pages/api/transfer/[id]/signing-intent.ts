@@ -5,6 +5,7 @@ import {
 } from "api/services/transfer";
 import { TransferValidationError } from "api/services/transfer-validation";
 import { BridgeActivationError, checkBridgeDepositAccount, isBridgeDepositSigningStep } from "api/services/bridge-activation";
+import { assertFreezeBurnMatchesTransfer } from "api/services/sponsor-utxo-eligibility";
 import type { TransferSigningIntent } from "components/Bridge/transfer-signing-intent";
 import { isP2mrPaymentAddress, matchesPaymentCommitment } from "utils/utxo-account";
 import { checkReturnDepositFormat } from "api/services/vault-activation";
@@ -54,6 +55,16 @@ const handler: NextApiHandler = async (req, res) => {
     }
     const returnVault = rules && type === "nevm-to-sys"
       ? await checkReturnDepositFormat(rules, isP2mrPaymentAddress(utxoAddress)) : undefined;
+    let mintSource;
+    if (type === "nevm-to-sys" && status === "mint-sysx" && paymentCommitment) {
+      try {
+        const freeze = await assertFreezeBurnMatchesTransfer(transfer);
+        if (freeze.freezeLogIndex === undefined) throw new Error("Missing canonical freeze event selection");
+        mintSource = { transactionHash: freeze.transactionHash, receiptLogIndex: freeze.freezeLogIndex };
+      } catch (error) {
+        throw new BridgeActivationError(503, error instanceof Error ? error.message : "Unable to verify the selected freeze event");
+      }
+    }
     const intent: TransferSigningIntent = {
       id: transfer.id,
       amount,
@@ -66,6 +77,7 @@ const handler: NextApiHandler = async (req, res) => {
       utxoAssetType,
       utxoXpub,
       ...(returnVault && { returnVault }),
+      ...(mintSource && { mintSource }),
       ...(rules && { bridgeRequiresP2MR: rules.bridgeRequiresP2MR }),
     };
     return res.status(200).json(intent);

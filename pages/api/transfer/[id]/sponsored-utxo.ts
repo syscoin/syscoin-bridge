@@ -76,13 +76,13 @@ const handler: NextApiHandler = async (req, res) => {
       if (transfer.status !== ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX) {
         throw new Error("Transfer is not ready to mint SYSX");
       }
-      const { transactionHash } = await assertSponsoredMintEligible(transfer);
+      const { transactionHash, freezeLogIndex, firstFreezeLogIndex } = await assertSponsoredMintEligible(transfer);
       return res
         .status(200)
         .json(
           await sponsorWalletService.sponsorUtxoMint(
             transfer,
-            transactionHash
+            transactionHash, freezeLogIndex, firstFreezeLogIndex
           )
         );
     }

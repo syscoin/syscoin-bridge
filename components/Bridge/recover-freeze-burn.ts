@@ -1,7 +1,7 @@
 import isTransfer from "utils/isTransfer";
 import { getTransferWriteToken } from "utils/transfer-write-token";
 
-export const recoverExistingFreezeBurn = async (id: string, txHash: string) => {
+export const recoverExistingFreezeBurn = async (id: string, txHash: string, freezeLogIndex?: number) => {
   if (!/^[a-z0-9_-]+$/i.test(id) || !/^0x[0-9a-f]{64}$/i.test(txHash)) {
     throw new Error("Enter a valid transaction hash");
   }
@@ -9,7 +9,7 @@ export const recoverExistingFreezeBurn = async (id: string, txHash: string) => {
   const response = await fetch(`/api/transfer/${encodeURIComponent(id)}/recover-freeze-burn`, {
     method: "POST", credentials: "same-origin",
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ txHash }),
+    body: JSON.stringify({ txHash, freezeLogIndex }),
   });
   const value = await response.json();
   if (!response.ok || !isTransfer(value) || value.id !== id) {
