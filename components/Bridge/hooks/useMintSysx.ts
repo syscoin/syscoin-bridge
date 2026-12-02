@@ -5,28 +5,30 @@ import { utils } from "syscoinjs-lib";
 import { useSyscoin } from "../context/Syscoin";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { useConstants } from "@contexts/useConstants";
-import { useFeatureFlags } from "./useFeatureFlags";
 import { requestSponsoredUtxo } from "./sponsored-utxo";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import { verifyTransferSigningIntent } from "../transfer-signing-intent";
 
+export class MintSponsorUnavailable extends Error {
+  constructor(reason: string) {
+    super(reason);
+    Object.setPrototypeOf(this, MintSponsorUnavailable.prototype);
+  }
+}
+
 export const useMintSysx = (transfer: ITransfer) => {
   const syscoinInstance = useSyscoin();
   const { constants } = useConstants();
-  const { isEnabled } = useFeatureFlags();
   const { sendTransaction } = usePaliWalletV2();
   return useMutation(
     ["mintSysx", transfer.id],
-    async (transactionHash: string) => {
+    async ({ transactionHash, funding }: { transactionHash: string; funding: "sponsor" | "wallet" }) => {
       const intent = await verifyTransferSigningIntent(transfer);
-      if (isEnabled("foundationFundingAvailable")) {
+      if (funding === "sponsor") {
         const sponsored = await requestSponsoredUtxo(transfer.id, "mint");
-        if (sponsored.sponsored) {
-          if (!sponsored.txid) {
-            throw new Error("A sponsored SYSX mint is already in progress");
-          }
-          return sponsored.txid;
-        }
+        if (!sponsored.sponsored) throw new MintSponsorUnavailable(sponsored.reason);
+        if (!sponsored.txid) throw new Error("A sponsored SYSX mint is already in progress");
+        return sponsored.txid;
       }
 
       if (!intent.utxoXpub) {

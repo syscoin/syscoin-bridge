@@ -36,7 +36,7 @@ const UTXOStepWrapper: React.FC<UTXOStepWrapperProps> = ({ children }) => {
   if (
     !isValidSyscoinAddress(connectedAccount, resolveSyscoinIsTestnet(constants)) ||
     (isP2mrPaymentAddress(xpubAddress) && xpubAddress !== transfer.utxoAddress) ||
-    (isP2mrPaymentAddress(transfer.utxoXpub) && xpubAddress !== transfer.utxoXpub)
+    (isP2mrPaymentAddress(transfer.utxoXpub) && (xpubAddress !== transfer.utxoXpub || connectedAccount !== transfer.utxoAddress))
   ) {
     return (
       <>

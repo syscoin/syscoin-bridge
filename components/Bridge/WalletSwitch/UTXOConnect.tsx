@@ -61,8 +61,7 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
 
   const utxoSponsorshipAvailable =
     isEnabled("foundationFundingAvailable") &&
-    supportsPartialUtxoSigning &&
-    (transfer.type === "nevm-to-sys" || transfer.utxoAssetType === "sysx");
+    (transfer.type === "nevm-to-sys" || (supportsPartialUtxoSigning && transfer.utxoAssetType === "sysx"));
   const faucetLink =
     balance.isFetched &&
     gasBalance < minAmount &&

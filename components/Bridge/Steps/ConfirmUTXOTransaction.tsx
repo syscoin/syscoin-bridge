@@ -3,7 +3,6 @@ import { useTransfer } from "../context/TransferContext";
 import { useUtxoTransaction } from "components/Bridge/hooks/useUtxoTransaction";
 import { ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 import React, { useEffect } from "react";
-import UTXOStepWrapper from "../UTXOStepWrapper";
 import { useConstants } from "@contexts/useConstants";
 
 type Props = {
@@ -78,10 +77,4 @@ const BridgeStepConfirmUTXOTransaction: React.FC<Props> = ({
   );
 };
 
-const Wrapped: React.FC<Props> = (props) => (
-  <UTXOStepWrapper>
-    <BridgeStepConfirmUTXOTransaction {...props} />
-  </UTXOStepWrapper>
-);
-
-export default Wrapped;
+export default BridgeStepConfirmUTXOTransaction;

@@ -70,8 +70,7 @@ export const ConnectValidateStartTransferButton: React.FC<{
   const proofSponsored = goesToNevm && canSponsorProof(amount);
   const utxoSponsorshipAvailable =
     isEnabled("foundationFundingAvailable") &&
-    supportsPartialUtxoSigning &&
-    (transfer.type === "nevm-to-sys" || useSysx);
+    (transfer.type === "nevm-to-sys" || (supportsPartialUtxoSigning && useSysx));
 
   const needsNevmGas = !proofSponsored && Boolean(nevmAddress);
   const hasNevmBalance = nevmBalance.data !== undefined;
