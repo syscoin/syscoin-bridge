@@ -31,6 +31,7 @@
     "react-hook-form": "^7.31.3",
     "react-query": "^3.39.1",
     "syscoinjs-lib": "git+https://github.com/syscoin/syscoinjs-lib.git#cbdc9d05b353d8bbf5246c2dcdfefa99838630af",
+    "syscointx-js": "git+https://github.com/syscoin/syscointx-js.git#56d9469cbd48d18cc9d44d496fb76774f1a2cae6",
     "web3": "1.10.4"
   },
   "devDependencies": {
