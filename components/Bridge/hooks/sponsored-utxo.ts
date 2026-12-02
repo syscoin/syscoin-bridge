@@ -11,11 +11,11 @@ export type SponsoredUtxoResponse =
       txid?: string;
       psbt?: UTXOTransaction;
     }
-  | { sponsored: false; reason: string; userFundingAuthorized?: boolean };
+  | { sponsored: false; reason: string; userFundingAuthorized?: boolean; psbt?: UTXOTransaction; txid?: string };
 
 export const requestSponsoredUtxo = async (
   transferId: string,
-  action: "mint" | "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn",
+  action: "mint" | "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn" | "prepare-wallet-burn",
   transaction?: UTXOTransaction
 ): Promise<SponsoredUtxoResponse> => {
   const writeToken = getTransferWriteToken(transferId);

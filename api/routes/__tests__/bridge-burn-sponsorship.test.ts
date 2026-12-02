@@ -27,7 +27,7 @@ const legacy = { ...outbound, utxoAddress: "tsys1qlegacy", utxoXpub: "tpub-legac
 const signed = { psbt: paymentFixture.psbt, assets: "[]" };
 const knownHash = "aa".repeat(32);
 const methods = SponsorWalletService.prototype as any;
-const call = async (action: "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn") => {
+const call = async (action: "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn" | "prepare-wallet-burn") => {
   const res = { status: jest.fn(), json: jest.fn(), setHeader: jest.fn() };
   res.status.mockReturnValue(res);
   await handler({
@@ -126,7 +126,7 @@ describe("outbound bridge fee sponsorship at activation", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each(["recover-burn", "user-fund-burn", "prepare-burn", "submit-burn"] as const)(
+  it.each(["recover-burn", "user-fund-burn", "prepare-wallet-burn", "prepare-burn", "submit-burn"] as const)(
     "requires the transfer capability before recovering or authorizing wallet funding (%s)", async action => {
       process.env.FOUNDATION_FUNDED = "false";
       jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockRejectedValue(new TransferWriteUnauthorizedError());
@@ -254,7 +254,7 @@ describe("outbound bridge fee sponsorship at activation", () => {
     return { ...pendingBurn(), transaction: { rawData: tx.toHex(), hash: tx.getId(), broadcastAttempted: true } };
   };
 
-  it.each(["user-fund-burn", "prepare-burn", "submit-burn"] as const)(
+  it.each(["user-fund-burn", "prepare-wallet-burn", "prepare-burn", "submit-burn"] as const)(
     "recovers the original signed P2MR burn with funding disabled for %s", async action => {
       process.env.FOUNDATION_FUNDED = "false";
       const row = await savedPaymentBurn();
@@ -301,8 +301,9 @@ describe("outbound bridge fee sponsorship at activation", () => {
   it("fences a fresh outbound burn to wallet funding and keeps that choice after re-enabling sponsorship", async () => {
     process.env.FOUNDATION_FUNDED = "false";
     const insert = jest.spyOn(SponsorWalletTransactions, "create").mockResolvedValue({} as never);
-    const funded = await call("user-fund-burn");
-    expect(insert).toHaveBeenCalledWith({ transferId: outbound.id, action: "burn-sysx", status: "user-funded" });
+    jest.spyOn(methods, "prepareWalletBurn").mockResolvedValue({ sponsored: false, userFundingAuthorized: true, psbt: signed });
+    const funded = await call("prepare-wallet-burn");
+    expect(insert).toHaveBeenCalledWith({ transferId: outbound.id, action: "burn-sysx", status: "user-funded", walletBurnVersion: 1 });
     expect(funded.json).toHaveBeenCalledWith(expect.objectContaining({ sponsored: false, userFundingAuthorized: true }));
     process.env.FOUNDATION_FUNDED = "true";
     jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValue({ status: "user-funded", transaction: {} });
@@ -312,20 +313,27 @@ describe("outbound bridge fee sponsorship at activation", () => {
     expect(methods.getUtxoSponsorConfig).not.toHaveBeenCalled();
   });
 
+  it("holds old clients and wallet-funded rows without a durable transaction for recovery", async () => {
+    process.env.FOUNDATION_FUNDED = "false";
+    expect((await call("user-fund-burn")).json).toHaveBeenCalledWith(expect.objectContaining({ sponsored: false }));
+    jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValue({ status: "user-funded", transaction: {} });
+    expect((await call("prepare-wallet-burn")).status).toHaveBeenCalledWith(503);
+  });
+
   it("withholds wallet funding when a sponsor worker wins the reservation or submission race", async () => {
     jest.spyOn(SponsorWalletTransactions, "create").mockRejectedValue({ code: 11000 });
-    expect((await call("user-fund-burn")).status).toHaveBeenCalledWith(409);
+    expect((await call("prepare-wallet-burn")).status).toHaveBeenCalledWith(409);
     jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValue({
       _id: "row", status: "pending", reservationPhase: "reserved", transaction: { rawData: JSON.stringify(signed) },
     });
     const change = jest.spyOn(SponsorWalletTransactions, "updateOne").mockResolvedValue({ matchedCount: 0 } as any);
-    expect((await call("user-fund-burn")).status).toHaveBeenCalledWith(409);
+    expect((await call("prepare-wallet-burn")).status).toHaveBeenCalledWith(409);
     expect(change.mock.calls[0][0]).toEqual(expect.objectContaining({
       "transaction.hash": { $exists: false }, "transaction.broadcastAttempted": { $exists: false },
       $or: expect.arrayContaining([{ status: "pending", reservationPhase: "reserved" }]),
     }));
     expect(change.mock.calls[0][1]).toEqual({
-      $set: { status: "user-funded" }, $unset: { reservationOwner: "", reservationExpiresAt: "", reservationPhase: "" },
+      $set: { status: "user-funded", walletBurnVersion: 1 }, $unset: { reservationOwner: "", reservationExpiresAt: "", reservationPhase: "" },
     });
   });
 

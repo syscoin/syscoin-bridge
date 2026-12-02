@@ -15,6 +15,8 @@ export interface ISponsorWalletTransaction extends mongoose.Document {
   action: SponsorWalletTransactionAction;
   sourceTxHash?: string;
   sponsorProtocolVersion?: number;
+  walletBurnVersion?: number;
+  walletBurnPsbt?: string;
   walletId: string;
   status: SponsorWalletTransactionStatus;
   reservationOwner?: string;
@@ -54,6 +56,8 @@ const SponsorWalletTransactionSchema =
       sponsorProtocolVersion: {
         type: Number,
       },
+      walletBurnVersion: Number,
+      walletBurnPsbt: String,
       walletId: {
         type: String,
       },

@@ -24,6 +24,7 @@ jest.mock("./context/Syscoin", () => ({ useSyscoin: () => "syscoin" }));
 jest.mock("./hooks/useFeatureFlags", () => ({
   useFeatureFlags: () => ({ isEnabled: () => false }),
 }));
+jest.mock("utils/wallet-burn-intent", () => ({ assertWalletBurnIntent: jest.fn() }));
 jest.mock("react-query", () => ({
   useMutation: (_key: unknown, options: unknown) => options,
 }));
@@ -133,9 +134,9 @@ describe("transfer signing intent", () => {
     await expect(verifyTransferSigningIntent({ ...publicTransfer, utxoAddress: payment })).resolves.toEqual(matching);
   });
 
-  it("rechecks the saved account and stage after building the transaction", async () => {
+  it("rechecks the saved account and stage after receiving the prepared transaction", async () => {
     fetchMock.mockResolvedValueOnce(response(authorizedTransfer));
-    fetchMock.mockResolvedValueOnce(response({ sponsored: false, userFundingAuthorized: true }));
+    fetchMock.mockResolvedValueOnce(response({ sponsored: false, userFundingAuthorized: true, psbt: { psbt: "prepared-burn", assets: "[]" } }));
     fetchMock.mockResolvedValueOnce(response({
       ...authorizedTransfer,
       utxoXpub: "different-account",
@@ -143,7 +144,7 @@ describe("transfer signing intent", () => {
 
     await expect(runBurn()).rejects.toThrow("Transfer details changed");
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(mockBuildBurn).toHaveBeenCalledTimes(1);
+    expect(mockBuildBurn).not.toHaveBeenCalled();
     expect(mockSendTransaction).not.toHaveBeenCalled();
   });
 
@@ -197,20 +198,14 @@ describe("transfer signing intent", () => {
     expect(mockSendTransaction).not.toHaveBeenCalled();
   });
 
-  it("uses the authorized recipient and private account for an unchanged transfer", async () => {
+  it("opens the prepared outbound burn with the authorized private account", async () => {
+    const psbt = { psbt: "prepared-burn", assets: "[]" };
     fetchMock.mockResolvedValueOnce(response(authorizedTransfer))
-      .mockResolvedValueOnce(response({ sponsored: false, userFundingAuthorized: true }))
+      .mockResolvedValueOnce(response({ sponsored: false, userFundingAuthorized: true, psbt }))
       .mockResolvedValueOnce(response(authorizedTransfer));
 
     await expect(runBurn()).resolves.toBe("transaction-id");
-    expect(mockBuildBurn).toHaveBeenCalledWith(
-      "syscoin",
-      authorizedTransfer.amount,
-      expect.any(String),
-      authorizedTransfer.utxoAddress,
-      authorizedTransfer.utxoXpub,
-      authorizedTransfer.nevmAddress.slice(2)
-    );
-    expect(mockSendTransaction).toHaveBeenCalledWith({ psbt: "prepared-burn" }, authorizedTransfer.utxoXpub);
+    expect(mockBuildBurn).not.toHaveBeenCalled();
+    expect(mockSendTransaction).toHaveBeenCalledWith(psbt, authorizedTransfer.utxoXpub);
   });
 });

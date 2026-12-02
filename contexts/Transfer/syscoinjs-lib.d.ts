@@ -30,6 +30,7 @@ declare module "syscoinjs-lib" {
   class syscoin {
     constructor(p1, blockbookAPIURL: string, network: Network): syscoin;
     readonly blockbookURL: string;
+    readonly network: Network;
     createTransaction(
       txOpts,
       changeAddress,

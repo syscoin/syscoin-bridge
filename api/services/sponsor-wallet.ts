@@ -1,3 +1,5 @@
+import burnSysx from "@contexts/Transfer/functions/burnSysx";
+import { findWalletBurnSpend } from "./wallet-burn-spend";
 import { paymentProofOptions } from "utils/bridge-payment";
 import { ITransfer } from "@contexts/Transfer/types";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
@@ -580,7 +582,7 @@ export class SponsorWalletService {
     if (transfer.type === "sys-to-nevm") await checkBridgeDepositAccount(transfer);
   }
 
-  public async selectUserFundedOutboundBurn(transfer: ITransfer) {
+  public async selectUserFundedOutboundBurn(transfer: ITransfer, prepareWallet = false) {
     const existing = await this.getExistingUtxoSponsorship(transfer.id, UTXO_BURN_ACTION);
     const hash = existing?.transaction?.hash;
     if (hash) {
@@ -602,13 +604,18 @@ export class SponsorWalletService {
       return { sponsored: true, status: existing.status === "success" ? "success" : "pending", txid: hash };
     }
 
+    if (!prepareWallet) return { sponsored: false, reason: "Refresh the bridge to prepare a wallet-funded burn." };
     await this.checkOutboundBurnAccount(transfer);
-    const authorization = { sponsored: false, userFundingAuthorized: true, reason: "This outbound burn uses wallet funding" };
-    if (existing?.status === "user-funded") return authorization;
+    if (existing?.status === "user-funded") {
+      if (existing.walletBurnVersion !== 1) {
+        throw new SponsorNonceRecoveryError("This transfer predates wallet burn tracking. Recover its existing wallet transaction hash.");
+      }
+      return this.prepareWalletBurn(transfer, existing.walletBurnPsbt);
+    }
     if (!existing) {
       // The unique (transferId, action) index arbitrates with a concurrent sponsor preparation.
       try {
-        await SponsorWalletTransactions.create({ transferId: transfer.id, action: UTXO_BURN_ACTION, status: "user-funded" });
+        await SponsorWalletTransactions.create({ transferId: transfer.id, action: UTXO_BURN_ACTION, status: "user-funded", walletBurnVersion: 1 });
       } catch (error) {
         if (isDuplicateKeyError(error)) throw new SponsorshipInProgressError();
         throw error;
@@ -625,18 +632,49 @@ export class SponsorWalletService {
           { status: "failed", reservationPhase: { $exists: false } },
         ],
       }, {
-        $set: { status: "user-funded" },
+        $set: { status: "user-funded", walletBurnVersion: 1 },
         $unset: { reservationOwner: "", reservationExpiresAt: "", reservationPhase: "" },
       });
       if (result.matchedCount !== 1) throw new SponsorshipInProgressError();
     }
-    return authorization;
+    return this.prepareWalletBurn(transfer);
+  }
+
+  private async prepareWalletBurn(transfer: ITransfer, stored?: string) {
+    const authorized = { sponsored: false, userFundingAuthorized: true, reason: "This outbound burn uses wallet funding" };
+    const filter = { transferId: transfer.id, action: UTXO_BURN_ACTION, status: "user-funded", walletBurnVersion: 1 };
+    const blockbook = getUtxoBlockbookUrl();
+    const network = getUtxoNetwork();
+    if (stored) {
+      const psbt = JSON.parse(stored) as UTXOTransaction;
+      const spend = await findWalletBurnSpend(blockbook, syscoinUtils.importPsbtFromJson(psbt, network).psbt)
+        .catch(() => { throw new SponsorNonceRecoveryError("Unable to verify the existing wallet burn. Please retry."); });
+      if (spend?.txid) return { ...authorized, txid: spend.txid };
+      if (!spend?.conflict) return { ...authorized, psbt };
+      // Only a confirmed competing spend invalidates the old input set. A stale
+      // reader cannot clear another worker's replacement preparation.
+      const released = await SponsorWalletTransactions.updateOne({ ...filter, walletBurnPsbt: stored }, { $unset: { walletBurnPsbt: "" } });
+      if (released.matchedCount !== 1) throw new SponsorshipInProgressError();
+    }
+    const walletPsbt = await burnSysx(new syscoin(null, blockbook, network), transfer.amount, SYSX_ASSET_GUID,
+      transfer.utxoAddress!, transfer.utxoXpub!, transfer.nevmAddress!.replace(/^0x/i, ""),
+      txid => syscoinUtils.fetchBackendRawTx(blockbook, txid));
+    const encoded = JSON.stringify(walletPsbt);
+    const persisted = await SponsorWalletTransactions.updateOne({ ...filter, walletBurnPsbt: { $exists: false } },
+      { $set: { walletBurnPsbt: encoded } }, { writeConcern: { w: "majority", j: true } });
+    if (persisted.matchedCount !== 1) throw new SponsorshipInProgressError();
+    return { ...authorized, psbt: walletPsbt };
   }
 
   public async getConfirmedOutboundBurn(transferId: string): Promise<string | undefined> {
     const existing = await this.getExistingUtxoSponsorship(transferId, UTXO_BURN_ACTION);
     const hash = existing?.transaction?.hash;
     if (hash && /^[a-f0-9]{64}$/.test(hash) && await this.isConfirmedUtxoTransaction(hash)) return hash;
+    if (existing?.status === "user-funded" && existing.walletBurnPsbt) {
+      const psbt = syscoinUtils.importPsbtFromJson(JSON.parse(existing.walletBurnPsbt), getUtxoNetwork()).psbt;
+      const spend = await findWalletBurnSpend(getUtxoBlockbookUrl(), psbt);
+      if (spend?.txid && await this.isConfirmedUtxoTransaction(spend.txid)) return spend.txid;
+    }
   }
 
   private async isConfirmedUtxoTransaction(hash: string) {
@@ -685,6 +723,8 @@ export class SponsorWalletService {
     action: SponsorWalletTransactionAction,
     sourceTxHash?: string
   ) {
+    // A previous worker can lose the acknowledgement of its prepared PSBT.
+    // Only hand a saved transaction to the wallet once its record is durable.
     return SponsorWalletTransactions.findOne({
       action,
       $or: [
@@ -693,7 +733,7 @@ export class SponsorWalletService {
           ? [{ sourceTxHash: sourceTxHash.toLowerCase() }]
           : []),
       ],
-    });
+    }, null, { readConcern: { level: "majority" }, readPreference: "primary" });
   }
 
   private async claimUtxoSponsorPlaceholder(

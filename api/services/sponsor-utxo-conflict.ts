@@ -1,6 +1,6 @@
 import { utils as syscoinUtils } from "syscoinjs-lib";
 
-const CONFLICT_CONFIRMATIONS = 6;
+export const CONFLICT_CONFIRMATIONS = 6;
 const MAX_CONFLICT_USER_INPUTS = 24;
 
 type BlockbookTransaction = {

@@ -20,7 +20,7 @@ import { applyApiCors } from "utils/api/cors";
 import { getTransferWriteTokens } from "utils/api/transfer-write-capability";
 
 type SponsoredUtxoRequest = {
-  action?: "mint" | "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn";
+  action?: "mint" | "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn" | "prepare-wallet-burn";
   transaction?: UTXOTransaction;
 };
 
@@ -51,12 +51,12 @@ const handler: NextApiHandler = async (req, res) => {
       id,
       getTransferWriteTokens(req)
     );
-    if (action === "user-fund-burn" || (!fundingEnabled && transfer.type === "sys-to-nevm" &&
+    if (action === "user-fund-burn" || action === "prepare-wallet-burn" || (!fundingEnabled && transfer.type === "sys-to-nevm" &&
         (action === "prepare-burn" || action === "submit-burn"))) {
       if (transfer.type !== "sys-to-nevm" || transfer.status !== SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX) {
         throw new Error("Transfer is not at its outbound SYSX burn step");
       }
-      return res.status(200).json(await sponsorWalletService.selectUserFundedOutboundBurn(transfer));
+      return res.status(200).json(await sponsorWalletService.selectUserFundedOutboundBurn(transfer, action === "prepare-wallet-burn"));
     }
 
     if (action === "recover-burn") {

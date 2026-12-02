@@ -6,6 +6,7 @@ import burnSysx from "@contexts/Transfer/functions/burnSysx";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { useFeatureFlags } from "./useFeatureFlags";
 import { getBurnSigningIntentOrConfirmedTxid, requestSponsoredUtxo } from "./sponsored-utxo";
+import { assertWalletBurnIntent } from "utils/wallet-burn-intent";
 import { verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 export const useBurnSysx = (transfer: ITransfer) => {
@@ -61,26 +62,22 @@ export const useBurnSysx = (transfer: ITransfer) => {
         }
       }
 
+      let psbt;
       if (intent.type === "sys-to-nevm") {
-        const funding = await requestSponsoredUtxo(transfer.id, "user-fund-burn");
-        if (funding.sponsored && funding.txid && /^[a-f0-9]{64}$/.test(funding.txid)) return funding.txid;
-        if (funding.sponsored !== false || funding.userFundingAuthorized !== true) {
+        const funding = await requestSponsoredUtxo(transfer.id, "prepare-wallet-burn");
+        if ((funding.sponsored === true || (funding.sponsored === false && funding.userFundingAuthorized === true)) &&
+            typeof funding.txid === "string" && /^[a-f0-9]{64}$/.test(funding.txid)) return funding.txid;
+        if (funding.sponsored !== false || funding.userFundingAuthorized !== true || !funding.psbt) {
           throw new Error("Unable to verify wallet funding for this outbound burn. Please retry.");
         }
+        psbt = funding.psbt;
+      } else {
+        psbt = await burnSysx(syscoinInstance, intent.amount, SYSX_ASSET_GUID,
+          intent.utxoAddress, intent.utxoXpub, "");
       }
 
-      const psbt = await burnSysx(
-        syscoinInstance,
-        intent.amount,
-        SYSX_ASSET_GUID,
-        intent.utxoAddress,
-        intent.utxoXpub,
-        intent.type === "sys-to-nevm"
-          ? intent.nevmAddress.replace(/^0x/i, "")
-          : ""
-      );
-
       await verifyTransferSigningIntent(intent);
+      if (intent.type === "sys-to-nevm") assertWalletBurnIntent(psbt, intent, syscoinInstance.network);
       const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
 
       if (error) {
