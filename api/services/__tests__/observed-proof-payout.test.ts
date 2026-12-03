@@ -240,6 +240,40 @@ describe("observing a proof already paid on NEVM", () => {
     }
   });
 
+  it("retains the original relay hash when a competing payout disappears and discovery is offline", async () => {
+    const txRow = row("competing-relays");
+    const otherHash = `0x${"f".repeat(64)}`;
+    const otherBlock = `0x${"e".repeat(64)}`;
+    const competingEvent = { ...event, transactionHash: otherHash, blockHash: otherBlock, blockNumber: 108 };
+    const competingReceipt = { ...receipt, ...competingEvent, logs: [competingEvent] };
+    const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
+    try {
+      headers(101);
+      await reconcileObservedPayouts([txRow], mockEth as any);
+      headers(107, otherBlock);
+      expect((await reconcileObservedPayouts([txRow], mockEth as any)).size).toBe(0);
+
+      mockEth.getPastLogs.mockResolvedValue([competingEvent]);
+      mockEth.getTransaction.mockResolvedValue({ ...tx, hash: otherHash, blockHash: otherBlock });
+      mockEth.getTransactionReceipt.mockImplementation(async (id: string) => id === otherHash ? competingReceipt : null);
+      const competing = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(competing.get(txRow.id)).toMatchObject({ transactionHash: otherHash, finalized: false });
+      expect(save).not.toHaveBeenCalled();
+
+      const winnerEvent = { ...event, blockNumber: 109 };
+      headers(109);
+      mockEth.getPastLogs.mockRejectedValue(new Error("discovery offline"));
+      mockEth.getTransactionReceipt.mockImplementation(async (id: string) => id === hash
+        ? { ...receipt, blockNumber: 109, logs: [winnerEvent] } : null);
+      const recovered = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(recovered.get(txRow.id)).toMatchObject({ transactionHash: hash, blockNumber: 109, finalized: true });
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(save.mock.calls[0][1]).toMatchObject({ $set: { "historyEvidence.payoutTransactionHash": hash } });
+    } finally {
+      save.mockRestore();
+    }
+  });
+
   it("accepts a re-included payout only at its new canonical finalized placement", async () => {
     const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
     try {

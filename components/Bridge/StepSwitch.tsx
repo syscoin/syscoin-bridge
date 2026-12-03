@@ -15,7 +15,7 @@ import BridgeStepGenerateProofs from "./Steps/GenerateProofs";
 import BridgeStepMintSysx from "./Steps/MintSysx";
 import BridgeStepSubmitProofs from "./Steps/SubmitProofs";
 import RecoverFreezeBurn from "./Steps/RecoverFreezeBurn";
-import { isObservedPayoutFinalizing } from "utils/transfer-progress";
+import { isObservedPayoutFinalizing, passivelyCheckingPayout } from "utils/transfer-progress";
 import { TRANSFER_VIEW_ONLY_MESSAGE } from "utils/transfer-access";
 import { Alert } from "@mui/material";
 import { useTransfer } from "./context/TransferContext";
@@ -28,9 +28,12 @@ type BridgeStepSwitchProps = {
 const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
   onConnectValidateDraftChange,
 }) => {
-  const { transfer } = useTransfer();
+  const { transfer, watchingPayout } = useTransfer();
   if (isObservedPayoutFinalizing(transfer)) {
     return <Alert severity="info">Payout included on NEVM. Waiting for finality.</Alert>;
+  }
+  if (passivelyCheckingPayout(transfer, watchingPayout)) {
+    return <Alert severity="info">Checking NEVM for the payout.</Alert>;
   }
   if (transfer.viewOnly && transfer.status !== COMMON_STATUS.COMPLETED) {
     return <Alert severity="info">{TRANSFER_VIEW_ONLY_MESSAGE}</Alert>;

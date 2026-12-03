@@ -98,7 +98,7 @@ function eligible(row: Transfer) {
 }
 
 export async function findObservedProofPayouts(
-  rows: Transfer[], providedRpc?: Web3["eth"], previous?: ReadonlyMap<string, ObservedPayout>
+  rows: Transfer[], providedRpc?: Web3["eth"], previous?: ReadonlyMap<string, ObservedPayout[]>
 ) {
   const found = new Map<string, ObservedPayout>();
   const pending = rows.filter(eligible);
@@ -127,10 +127,8 @@ export async function findObservedProofPayouts(
       if (!/^0x[0-9a-f]{64}$/i.test(log.transactionHash) || seen.has(log.transactionHash) ||
         !Number.isSafeInteger(log.blockNumber) || log.blockNumber <= from || log.blockNumber > head) continue;
       const matches = targets.filter((target) => {
-        const prior = previous?.get(target.id);
-        // Direct receipt reads already cover this hash. A stale index entry
-        // for a disproved payout must leave room for its replacement.
-        if (prior?.orphaned && prior.transactionHash === log.transactionHash.toLowerCase()) return false;
+        // Known candidates are checked directly. Leave discovery available for other relay hashes.
+        if (previous?.get(target.id)?.some((payout) => payout.transactionHash === log.transactionHash.toLowerCase())) return false;
         return !found.has(target.id) &&
           web3.eth.abi.encodeParameter("address", target.recipient) === log.topics?.[2]?.toLowerCase() &&
           web3.eth.abi.encodeParameter("uint256", target.amount) === log.data?.toLowerCase();
@@ -215,7 +213,7 @@ async function recheckObservedPayout(node: Web3["eth"], payout: ObservedPayout, 
 
 // A public read may record only an authoritative payout for the saved burn.
 // Compare the stored version so a concurrent save cannot be overwritten.
-const recentLookups = new Map<string, { expires: number; lookup: Promise<Map<string, ObservedPayout>> }>();
+const recentLookups = new Map<string, { expires: number; lookup: Promise<Map<string, ObservedPayout[]>> }>();
 
 export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth"]) {
   const pending = rows.filter(eligible);
@@ -229,39 +227,46 @@ export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth
     const previous = recent?.lookup;
     const lookup = Promise.resolve(previous).then(async (prior) => {
       const fresh = await findObservedProofPayouts(pending, rpc, prior);
-      return new Map([...(prior ? Array.from(prior) : []), ...Array.from(fresh)]);
+      const candidates = new Map(prior);
+      fresh.forEach((payout, id) => {
+        candidates.set(id, [payout, ...(prior?.get(id) ?? [])].slice(0, MAX_CANDIDATES));
+      });
+      return candidates;
     });
     recent = { expires: Date.now() + 15_000, lookup };
     recentLookups.set(key, recent);
   }
   const hints = await recent.lookup;
-  const observed = new Map(hints);
+  const observed = new Map<string, ObservedPayout>();
   const node = rpc ?? observationRpc(AbortSignal.timeout(5_000));
   const placementReads = new Map<string, ReturnType<typeof recheckObservedPayout>>();
   await Promise.all(pending.map(async (row) => {
-    const payout = observed.get(row.id);
-    if (!payout) return;
-
-    const placementKey = JSON.stringify([payout.transactionHash, payout.blockHash, row.nevmAddress, row.amount]);
-    let check = placementReads.get(placementKey);
-    if (!check) {
-      check = recheckObservedPayout(node, payout, row);
-      placementReads.set(placementKey, check);
+    const candidates = hints.get(row.id);
+    if (!candidates) return;
+    let winner: ObservedPayout | undefined;
+    for (let index = 0; index < candidates.length; index++) {
+      const candidate = candidates[index];
+      const placementKey = JSON.stringify([candidate.transactionHash, candidate.blockHash, candidate.orphaned === true, row.nevmAddress, row.amount]);
+      let check = placementReads.get(placementKey);
+      if (!check) {
+        check = recheckObservedPayout(node, candidate, row);
+        placementReads.set(placementKey, check);
+      }
+      const placed = await check;
+      if (!placed) {
+        if (!candidate.orphaned) recent.expires = 0;
+        candidates[index] = { ...candidate, orphaned: true };
+        continue;
+      }
+      candidates[index] = placed;
+      if (placed.finalized) {
+        winner = placed;
+        observed.set(row.id, placed);
+        break;
+      }
+      if (!observed.has(row.id)) observed.set(row.id, placed);
     }
-    const placed = await check;
-    if (!placed) {
-      observed.delete(row.id);
-      // Keep the hash for direct receipt reads even if the index can no longer
-      // find its eventual re-inclusion. Also search for a different winning relay.
-      hints.set(row.id, { ...payout, orphaned: true });
-      if (!payout.orphaned) recent.expires = 0;
-      return;
-    }
-    observed.set(row.id, placed);
-    if (!placed.finalized) {
-      hints.set(row.id, placed);
-      return;
-    }
+    if (!winner) return;
     const recorded = row.logs.some((log) =>
       log.status === SYS_TO_ETH_TRANSFER_STATUS.SUBMIT_PROOFS && typeof log.payload?.data?.hash === "string");
     const now = Date.now();
@@ -272,8 +277,8 @@ export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth
         "historyEvidence.nevmAddress": row.historyEvidence!.nevmAddress,
       }, {
         $set: { status: COMMON_STATUS.COMPLETED, progressStatus: COMMON_STATUS.COMPLETED, updatedAt: now,
-          "historyEvidence.payoutTransactionHash": payout.transactionHash },
-        $inc: { __v: 1 }, ...(!recorded && { $push: { logs: proofSubmission(payout.transactionHash, now) } }),
+          "historyEvidence.payoutTransactionHash": winner.transactionHash },
+        $inc: { __v: 1 }, ...(!recorded && { $push: { logs: proofSubmission(winner.transactionHash, now) } }),
       });
       // The observation describes this read's snapshot. A concurrent save is
       // re-read with its own version and source binding.

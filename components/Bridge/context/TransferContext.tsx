@@ -1,4 +1,4 @@
-import { isObservedPayoutFinalizing, PAYOUT_FINALITY_POLL_MS } from "utils/transfer-progress";
+import { isWatchingPayout, ObservedPayoutWatch, observedPayoutPollInterval, passivelyCheckingPayout } from "utils/transfer-progress";
 import { TransferAccessError } from "utils/transfer-access";
 import { COMMON_STATUS, ITransfer } from "@contexts/Transfer/types";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
@@ -28,6 +28,7 @@ export interface ITransferContext {
   transfer: ITransfer;
   saveTransfer: UseMutateFunction<ITransfer, unknown, ITransfer, unknown>;
   isSaving: boolean;
+  watchingPayout: boolean;
 }
 
 export const TransferContext = createContext<ITransferContext>(
@@ -52,6 +53,7 @@ export const TransferContextProvider: React.FC<
 > = ({ children, transfer: initialData }) => {
   const [isRetryingSave, setIsRetryingSave] = useState(false);
   const creation = useRef<PendingCreation>();
+  const payoutWatch = useRef<ObservedPayoutWatch>({ ids: new Set() });
   const { expectedChainId } = useNEVM();
   const { version, isEVMInjected, isBitcoinBased, switchTo } = usePaliWalletV2();
   const queryClient = useQueryClient();
@@ -65,7 +67,8 @@ export const TransferContextProvider: React.FC<
       queryFn: () =>
         readTransferDetail(initialData.id, getTransferWriteToken(initialData.id)),
       initialData,
-      refetchInterval: (detail) => isObservedPayoutFinalizing(detail) ? PAYOUT_FINALITY_POLL_MS : false,
+      refetchInterval: (detail, query) => observedPayoutPollInterval(payoutWatch.current, query,
+        detail && !(query.state.error instanceof TransferReadError && query.state.error.status === 404) ? [detail] : []),
       enabled:
         initialData.status !== "initialize" && initialData.id !== undefined,
       retry: (failureCount, error) =>
@@ -185,12 +188,13 @@ export const TransferContextProvider: React.FC<
     );
   }
 
+  const watchingPayout = isWatchingPayout(transfer, payoutWatch.current.ids);
   return (
     <TransferContext.Provider
-      value={{ transfer: transfer ?? initialData, saveTransfer, isSaving }}
+      value={{ transfer: transfer ?? initialData, saveTransfer, isSaving, watchingPayout }}
     >
       {transfer?.status !== COMMON_STATUS.COMPLETED && !transfer?.viewOnly &&
-      !isObservedPayoutFinalizing(transfer) &&
+      !passivelyCheckingPayout(transfer, watchingPayout) &&
       (isSaving || isSaveError || isRetryingSave) &&
       unsavedTransfer &&
       initialData.status !== COMMON_STATUS.INITIALIZE ? (

@@ -24,6 +24,8 @@ let refetchInterval: (detail?: unknown) => number | false;
 let saveTransfer: (transfer: unknown) => Promise<unknown>;
 let cachedTransfer: unknown;
 const creationCache = { current: undefined as unknown };
+const payoutWatch = { current: { query: undefined as object | undefined, ids: new Set<string>() } };
+let detailQuery: { state: { error?: unknown } };
 const persisted = { id: "transfer-1", status: "finalizing", logs: [] };
 const pending = { ...persisted, status: "completed", logs: [{ transactionHash: "confirmed" }] };
 const newTransfer = { ...persisted, status: "initialize" };
@@ -56,7 +58,7 @@ const compiled = ts.transpileModule(source, {
 const componentExports: Record<string, any> = {};
 const testRequire = (name: string): unknown => {
   if (name === "react") return {
-    ...React, useState: () => [retrying, mockSetRetrying], useRef: () => creationCache,
+    ...React, useState: () => [retrying, mockSetRetrying], useRef: (initial: unknown) => initial ? payoutWatch : creationCache,
     useEffect: (effect: () => void) => effect(),
   };
   if (name === "../pending-native-conversion") return { clearPendingNativeConversion: mockClearPending };
@@ -70,9 +72,9 @@ const testRequire = (name: string): unknown => {
     requestTransferCreationAuthorization: mockAuthorizeCreation,
   };
   if (name === "react-query") return {
-    useQuery: (_key: unknown, options: { queryFn: typeof loadTransfer; refetchInterval: typeof refetchInterval }) => {
+    useQuery: (_key: unknown, options: { queryFn: typeof loadTransfer; refetchInterval: (detail: unknown, query: typeof detailQuery) => number | false }) => {
       loadTransfer = options.queryFn;
-      refetchInterval = options.refetchInterval;
+      refetchInterval = (detail) => options.refetchInterval(detail, detailQuery);
       return { data: cachedTransfer, error: transferReadError, refetch: mockRefetch };
     },
     useQueryClient: () => ({ setQueryData: mockSetQueryData }),
@@ -105,6 +107,8 @@ describe("transfer save recovery", () => {
     retrying = false;
     transferReadError = undefined;
     creationCache.current = undefined;
+    payoutWatch.current = { query: undefined, ids: new Set() };
+    detailQuery = { state: {} };
     cachedTransfer = persisted;
     mockGetWriteToken.mockReset();
     mockCreateWriteToken.mockReturnValue("new-capability");
@@ -306,6 +310,36 @@ describe("transfer save recovery", () => {
     expect(refetchInterval({ ...observed, status: "completed" })).toBe(false);
     expect(refetchInterval(persisted)).toBe(false);
     expect(refetchInterval()).toBe(false);
+  });
+
+  it.each([true, false])("follows an orphaned payout until its replacement finalizes (viewOnly=%s)", (viewOnly) => {
+    const included = { ...persisted, type: "sys-to-nevm", viewOnly, payoutTransactionHash: `0x${"a".repeat(64)}` };
+    const orphaned = { ...included, status: "submit-proofs", payoutTransactionHash: undefined };
+    const replacement = { ...included, payoutTransactionHash: `0x${"b".repeat(64)}` };
+    renderProvider();
+    expect(refetchInterval(orphaned)).toBe(false);
+    for (const detail of [included, orphaned, replacement]) {
+      cachedTransfer = detail;
+      expect(refetchInterval(detail)).toBe(30_000);
+      const { value } = renderProvider().props;
+      expect(value.watchingPayout).toBe(true);
+      expect(value.transfer.payoutTransactionHash).toBe(detail.payoutTransactionHash);
+    }
+    cachedTransfer = { ...replacement, status: "completed" };
+    expect(refetchInterval(cachedTransfer)).toBe(false);
+    expect(renderProvider().props.value.watchingPayout).toBe(false);
+    expect(mockSave).not.toHaveBeenCalled();
+  });
+
+  it("ends payout tracking when the detail is removed or a different transfer opens", () => {
+    const included = { ...persisted, type: "sys-to-nevm", payoutTransactionHash: `0x${"a".repeat(64)}` };
+    renderProvider();
+    expect(refetchInterval(included)).toBe(30_000);
+    detailQuery = { state: {} };
+    expect(refetchInterval({ ...included, payoutTransactionHash: undefined })).toBe(false);
+    expect(refetchInterval(included)).toBe(30_000);
+    detailQuery.state.error = new (require("utils/transfer-detail").TransferReadError)(404);
+    expect(refetchInterval(included)).toBe(false);
   });
 
   it("renders the existing persisted step normally", () => {

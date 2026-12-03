@@ -4,6 +4,36 @@ export const PAYOUT_FINALITY_POLL_MS = 30_000;
 export const isObservedPayoutFinalizing = (transfer?: Pick<ITransfer, "type" | "status" | "payoutTransactionHash">) =>
   transfer?.type === "sys-to-nevm" && transfer.status === COMMON_STATUS.FINALIZING && Boolean(transfer.payoutTransactionHash);
 
+type PayoutRow = Pick<ITransfer, "id" | "type" | "status" | "payoutTransactionHash">;
+export type ObservedPayoutWatch = { query?: object; ids: Set<string> };
+
+export const isWatchingPayout = (row: PayoutRow | undefined, watched: ReadonlySet<string>) =>
+  isObservedPayoutFinalizing(row) || Boolean(row?.type === "sys-to-nevm" && watched.has(row.id) &&
+    ["submit-proofs", "switch", "finalizing", "error"].includes(row.status));
+
+export const passivelyCheckingPayout = (transfer: ITransfer | undefined, watching: boolean) => {
+  if (isObservedPayoutFinalizing(transfer)) return true;
+  if (!transfer || !watching) return false;
+  if (transfer.viewOnly) return true;
+  if (transfer.status === "submit-proofs") return false;
+  const hasSubmittedProof = transfer.status === "finalizing" && transfer.logs?.some((log) =>
+    log.status === "submit-proofs" && /^0x[\da-f]{64}$/i.test(log.payload?.data?.hash));
+  return !hasSubmittedProof;
+};
+
+export const observedPayoutPollInterval = (
+  watch: ObservedPayoutWatch, query: object, rows: readonly PayoutRow[]
+) => {
+  if (watch.query !== query) {
+    watch.query = query;
+    watch.ids.clear();
+  }
+  // Keep only visible, unresolved transfers. An orphan clears its hash but can
+  // still be paid by a replacement relay while this page is open.
+  watch.ids = new Set(rows.filter((row) => isWatchingPayout(row, watch.ids)).map((row) => row.id));
+  return watch.ids.size ? PAYOUT_FINALITY_POLL_MS : false;
+};
+
 export const isErrorLog = (log: ITransferLog) =>
   Object.keys(log.payload.data).length === 1 && "error" in log.payload.data;
 export const getTransferSourceAsset = (

@@ -87,12 +87,14 @@ describe("persisted error recovery routing", () => {
   const recover = () => null;
   const steps = new Map<string, () => null>();
   let transfer: any;
+  let watchingPayout: boolean;
+  beforeEach(() => { watchingPayout = false; });
   const code = ts.transpileModule(readFileSync(join(__dirname, "../StepSwitch.tsx"), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
   const switchExports: any = {};
   new Function("require", "exports", code)((name: string) => {
-    if (name === "./context/TransferContext") return { useTransfer: () => ({ transfer }) };
+    if (name === "./context/TransferContext") return { useTransfer: () => ({ transfer, watchingPayout }) };
     if (name === "./Steps/RecoverFreezeBurn") return { __esModule: true, default: recover };
     if (name.startsWith("./Steps/")) {
       if (!steps.has(name)) steps.set(name, () => null);
@@ -116,6 +118,28 @@ describe("persisted error recovery routing", () => {
   it("preserves the wallet's confirmation screen for an ordinary proof submission", () => {
     transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing", logs: [] };
     expect(switchExports.default({}).type).toBe(steps.get("./Steps/ConfirmNEVMTransaction"));
+  });
+
+  it("keeps read-only orphans passive and retains the submitted proof's explicit wallet action for its owner", () => {
+    watchingPayout = true;
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "submit-proofs", viewOnly: true, logs: [] };
+    const html = renderToStaticMarkup(switchExports.default({}));
+    expect(html).toContain("Checking NEVM for the payout");
+    expect(html).not.toContain("<button");
+    transfer = { ...transfer, viewOnly: false };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/SubmitProofs"));
+    transfer = { ...transfer, status: "finalizing" };
+    expect(renderToStaticMarkup(switchExports.default({}))).toContain("Checking NEVM for the payout");
+  });
+
+  it("continues the original browser's own receipt monitor after an observed relay is orphaned", () => {
+    watchingPayout = true;
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing", logs: [
+      { status: "submit-proofs", payload: { data: { hash: `0x${"b".repeat(64)}` } } },
+    ] };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/ConfirmNEVMTransaction"));
+    transfer.viewOnly = true;
+    expect(renderToStaticMarkup(switchExports.default({}))).toContain("Checking NEVM for the payout");
   });
 
   it("offers only recovery, not new signing, for a persisted NEVM error", () => {
