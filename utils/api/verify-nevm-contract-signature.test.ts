@@ -40,7 +40,7 @@ describe("NEVM contract wallet verification", () => {
     await expect(verifyNevmContractSignature(address, message, signature, "0x39")).resolves.toBe(true);
     const digest = hashPersonalMessage(Buffer.from(message)).toString("hex");
     expect(mockCall).toHaveBeenCalledWith({
-      to: address, data: expect.stringMatching(new RegExp(`^0x1626ba7e${digest}`)), gas: 250_000,
+      to: address, data: expect.stringMatching(new RegExp(`^0x1626ba7e${digest}`)), gas: 257_840,
     }, "latest");
   });
 
@@ -55,7 +55,7 @@ describe("NEVM contract wallet verification", () => {
     await expect(verifyNevmContractSignature(address, message, signature, "0x39")).resolves.toBe(false);
   });
 
-  describe("empty transfer creation signatures", () => {
+  describe("transfer creation signatures", () => {
     const originalSecret = process.env.SECRET_COOKIE_PASSWORD;
     const originalChainId = process.env.CHAIN_ID;
     const origin = "https://bridge.example";
@@ -95,13 +95,40 @@ describe("NEVM contract wallet verification", () => {
       const digest = hashPersonalMessage(Buffer.from(intent.message)).toString("hex");
       const offset = "40".padStart(64, "0");
       expect(mockCall).toHaveBeenCalledWith({
-        to: address, data: `0x1626ba7e${digest}${offset}${"0".repeat(64)}`, gas: 250_000,
+        to: address, data: `0x1626ba7e${digest}${offset}${"0".repeat(64)}`, gas: 254_000,
       }, "latest");
 
       mockCall.mockClear();
       mockGetChainId.mockResolvedValue(5700);
       await expect(authorize(intent.challenge, "0x")).resolves.toBe(false);
       expect(mockCall).not.toHaveBeenCalled();
+    });
+
+    it("forwards the complete ECDSA-plus-SLH envelope for contract authorization", async () => {
+      const Web3 = jest.requireActual<typeof import("web3").default>("web3");
+      const abi = new Web3().eth.abi;
+      const children = abi.encodeParameter("bytes[]", ["0x" + "11".repeat(65), "0x" + "22".repeat(3856)]);
+      const envelope = address + children.slice(2);
+      expect((envelope.length - 2) / 2).toBe(4180);
+
+      const intent = issueTransferCreationAuthorization(transfer, origin, token);
+      const digest = "0x" + hashPersonalMessage(Buffer.from(intent.message)).toString("hex");
+      mockCall.mockResolvedValueOnce("0x1626ba7e").mockResolvedValueOnce("0xffffffff");
+      await expect(authorize(intent.challenge, envelope)).resolves.toBe(true);
+      expect(mockCall).toHaveBeenCalledWith(expect.objectContaining({
+        to: address, data: "0x1626ba7e" + abi.encodeParameters(["bytes32", "bytes"], [digest, envelope]).slice(2),
+        gas: 421_680,
+      }), "latest");
+      await expect(authorize(intent.challenge, envelope)).resolves.toBe(false);
+      expect(charge).toHaveBeenCalledTimes(2);
+    });
+
+    it("admits a 64 KiB envelope with a bounded RPC gas allowance", async () => {
+      const { challenge } = issueTransferCreationAuthorization(transfer, origin, token);
+      mockCall.mockResolvedValue("0x1626ba7e");
+      await expect(authorize(challenge, "0x" + "aa".repeat(65536))).resolves.toBe(true);
+      expect(mockCall).toHaveBeenCalledWith(expect.objectContaining({ gas: 2_875_440 }), "latest");
+      expect(charge).toHaveBeenCalledTimes(1);
     });
 
     it.each([["EOA", "0x"], ["unapproved contract", "0xffffffff"]])(
@@ -113,7 +140,7 @@ describe("NEVM contract wallet verification", () => {
       }
     );
 
-    it.each([["missing", ""], ["unprefixed", "00"], ["odd-length", "0x0"], ["non-hex", "0xzz"], ["oversized", "0x" + "aa".repeat(4097)]])("rejects %s bytes before contract verification", async (_kind, value) => {
+    it.each([["missing", ""], ["unprefixed", "00"], ["odd-length", "0x0"], ["non-hex", "0xzz"], ["oversized", "0x" + "aa".repeat(65537)]])("rejects %s bytes before contract verification", async (_kind, value) => {
       const { challenge } = issueTransferCreationAuthorization(transfer, origin, token);
       await expect(authorize(challenge, value)).resolves.toBe(false);
       expect(charge).not.toHaveBeenCalled();

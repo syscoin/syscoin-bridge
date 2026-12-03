@@ -20,10 +20,13 @@ const verifyNevmContractSignature = async (
     if (normalizeEvmChainId(await eth.getChainId()) !== chainId) return false;
     const hash = `0x${hashPersonalMessage(Buffer.from(message, "utf8")).toString("hex")}`;
     const args = eth.abi.encodeParameters(["bytes32", "bytes"], [hash, signature]);
+    const data = `0x1626ba7e${args.slice(2)}`;
+    // Budget for wallet validation and up to 40 gas per calldata byte on forks with a calldata floor.
+    const gas = 250_000 + 40 * ((data.length - 2) / 2);
     const result = await eth.call({
       to: address,
-      data: `0x1626ba7e${args.slice(2)}`,
-      gas: 250_000,
+      data,
+      gas,
     }, "latest");
     return /^0x1626ba7e(?:0{56})?$/i.test(result);
   } catch {

@@ -7,7 +7,8 @@ import { verifySignature } from "./verify-signature";
 import verifyNevmContractSignature from "./verify-nevm-contract-signature";
 
 const TTL_MS = 5 * 60 * 1000;
-const MAX_SIGNATURE_BYTES = 4096;
+// ERC-1271 envelopes can combine multiple proofs. The wallet contract validates their encoding.
+const MAX_SIGNATURE_BYTES = 64 * 1024;
 const creationToken = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
