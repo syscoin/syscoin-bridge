@@ -16,9 +16,12 @@ export const useUtxoTransaction = (
         constants!.rpc.utxo,
         transactionId!
       );
-      if (transaction?.txid === transactionId && transaction.confirmations >= confirmations) {
-        const live = await getLiveUtxoTransaction(constants!.rpc.utxo, transactionId!, AbortSignal.timeout(5_000));
-        if (live && live.confirmations >= confirmations) return { ...transaction, confirmations: live.confirmations };
+      if (!transaction || transaction.txid !== transactionId) {
+        throw new Error("Transaction is not yet confirmed");
+      }
+      const live = await getLiveUtxoTransaction(constants!.rpc.utxo, transactionId!, AbortSignal.timeout(5_000));
+      if (live && live.confirmations >= confirmations) {
+        return { ...transaction, hex: live.hex, confirmations: live.confirmations };
       }
       throw new Error("Transaction is not yet confirmed");
     },
