@@ -24,6 +24,7 @@ export { verifiedTransferProgressStatus } from "utils/transfer-progress";
 
 export interface TransferHistoryEvidence {
   sourceTransactionHash: string;
+  payoutTransactionHash?: string;
   nevmAddress: string;
   utxoAddresses: string[];
   utxoAccountHash?: string;

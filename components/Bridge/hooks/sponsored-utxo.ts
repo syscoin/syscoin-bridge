@@ -1,3 +1,4 @@
+import { TransferAccessError } from "utils/transfer-access";
 import { UTXOTransaction } from "syscoinjs-lib";
 import { buildApiUrl } from "utils/api-base-url";
 import { getTransferWriteToken } from "utils/transfer-write-token";
@@ -30,6 +31,7 @@ export const requestSponsoredUtxo = async (
       body: JSON.stringify({ action, transaction }),
     }
   );
+  if (response.status === 401) throw new TransferAccessError(transferId);
   const body = await response.json();
   if (!response.ok) {
     throw new Error(body.message ?? "UTXO sponsorship request failed");

@@ -27,6 +27,7 @@ const BridgeCompleteSysToNevm: React.FC<Props> = ({ transfer }) => {
     (log) =>
       log?.status === "submit-proofs" && log.payload?.data?.hash !== undefined
   );
+  const payoutHash = transfer.payoutTransactionHash ?? submitProofsTx?.payload.data.hash;
   return (
     <Box>
       <Alert severity="success" sx={{ mb: 3 }}>
@@ -61,10 +62,10 @@ const BridgeCompleteSysToNevm: React.FC<Props> = ({ transfer }) => {
       <Box>
         <Typography variant="body2">Proof-submission transaction:</Typography>
         <Link
-          href={`${NEVM_TX_BLOCKCHAIN_URL}${submitProofsTx?.payload.data.hash}`}
+          href={`${NEVM_TX_BLOCKCHAIN_URL}${payoutHash}`}
           target="_blank"
         >
-          {submitProofsTx?.payload.data.hash}
+          {payoutHash}
         </Link>
       </Box>
     </Box>

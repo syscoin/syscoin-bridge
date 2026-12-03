@@ -81,6 +81,10 @@ export interface ITransfer {
   utxoAssetType?: "sys" | "sysx";
   /** Computed response-only recovery availability; never accepted as write authority. */
   freezeRecoveryAllowed?: boolean;
+  /** Capability of the current detail request. */
+  viewOnly?: boolean;
   /** Computed from verified source-chain evidence. */
   historyPublic?: boolean;
+  /** Receipt of the server-verified NEVM payout, including a replacement relay. */
+  payoutTransactionHash?: string;
 }

@@ -1,3 +1,4 @@
+import { TransferAccessError } from "utils/transfer-access";
 import { COMMON_STATUS, ITransfer } from "@contexts/Transfer/types";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { isPaliV2UtxoMode } from "@contexts/PaliWallet/network-query-policy";
@@ -147,6 +148,7 @@ export const TransferContextProvider: React.FC<
         // a fresh one. Transport failures retain the current authorization.
         creation.current = undefined;
       }
+      if (!creating && res.status === 401) throw new TransferAccessError(initialData.id);
       const jsonData = await res.json().catch(() => null);
       if (res.ok && isTransfer(jsonData) && jsonData.id === initialData.id) {
         if (pendingCreation && creation.current === pendingCreation) creation.current = undefined;
@@ -169,7 +171,7 @@ export const TransferContextProvider: React.FC<
   );
 
   if (
-    !transfer?.status &&
+    initialData.status !== COMMON_STATUS.INITIALIZE &&
     transferError instanceof TransferReadError &&
     transferError.status === 404
   ) {
@@ -185,7 +187,7 @@ export const TransferContextProvider: React.FC<
     <TransferContext.Provider
       value={{ transfer: transfer ?? initialData, saveTransfer, isSaving }}
     >
-      {(isSaving || isSaveError || isRetryingSave) &&
+      {!transfer?.viewOnly && (isSaving || isSaveError || isRetryingSave) &&
       unsavedTransfer &&
       initialData.status !== COMMON_STATUS.INITIALIZE ? (
         <Alert

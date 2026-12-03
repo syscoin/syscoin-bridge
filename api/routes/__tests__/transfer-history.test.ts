@@ -30,7 +30,7 @@ describe("transfer history", () => {
       (() => ({ toArray: async () => Array.from({ length: 51 }, (_, i) => ({
         id: String(i), type: "nevm-to-sys", utxoXpub: account,
         status: "error", progressStatus: "mint-sysx",
-        writeTokenHash: "hidden", logs: [{ payload: { data: { error: account } } }],
+        writeTokenHash: "hidden", logs: [{ status: "mint-sysx" }],
         historyEvidence: { nevmAddress: nevm, utxoAddresses: [utxo],
           sourceTransactionHash: `0x${"b".repeat(64)}`, utxoAccountHash: accountHash(account) },
       })) })) as any
@@ -45,9 +45,13 @@ describe("transfer history", () => {
         { "historyEvidence.utxoAccountHash": accountHash(account) }], version: "v2" },
       expect.objectContaining({
         limit: 51, skip: 50, maxTimeMS: 2500,
-        projection: expect.objectContaining({ logs: 0, utxoXpub: 0 }),
+        projection: expect.objectContaining({ "logs.payload.data.nevm_blockhash": 1 }),
       })
     );
+    const projection = fetched.mock.calls[0][1]!.projection!;
+    for (const hidden of ["logs", "logs.payload", "logs.payload.data", "utxoXpub", "writeTokenHash"]) {
+      expect(projection).not.toHaveProperty(hidden);
+    }
     const rows = res.json.mock.calls[0][0] as Record<string, unknown>[];
     expect(rows).toHaveLength(50);
     expect(rows[0]).toEqual(expect.objectContaining({ id: "0", status: "mint-sysx", logs: [], historyPublic: true }));

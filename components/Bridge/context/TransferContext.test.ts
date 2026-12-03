@@ -134,9 +134,9 @@ describe("transfer save recovery", () => {
     });
   });
 
-  it("explains unavailable direct links without showing the transfer step", async () => {
+  it.each([undefined, persisted])("hides transfer actions if the detail read returns 404, including a cached private record", async (cache) => {
     const stub = { id: persisted.id } as typeof persisted;
-    cachedTransfer = stub;
+    cachedTransfer = cache ?? stub;
     jest.spyOn(global, "fetch").mockResolvedValue(new Response(null, { status: 404 }));
     renderProvider(stub);
 
@@ -239,13 +239,36 @@ describe("transfer save recovery", () => {
     expect(mockAuthorizeCreation).not.toHaveBeenCalled();
   });
 
-  it.each([400, 401, 403, 409])("immediately reports a terminal %i without resaving", async (status) => {
+  it.each([400, 403, 409])("immediately reports a terminal %i without resaving", async (status) => {
     const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ message: "Cannot save transfer" }), { status })
     );
     renderProvider();
     await expect(saveTransfer(pending)).rejects.toThrow("Cannot save transfer");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles a denied progress save as loss of access and removes Retry from a read-only transfer", async () => {
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    renderProvider();
+    await expect(saveTransfer(pending)).rejects.toMatchObject({
+      name: "TransferAccessError", transferId: persisted.id,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    cachedTransfer = { ...persisted, viewOnly: true };
+    mutation = { isError: true, error: new Error("Unauthorized"), variables: pending };
+    expect(renderToStaticMarkup(renderProvider())).not.toContain("Retry");
+  });
+
+  it("leaves an expired creation challenge retryable with a fresh signature", async () => {
+    cachedTransfer = newTransfer;
+    jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: "Challenge expired" }), { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(createdTransfer)));
+    renderProvider(newTransfer);
+    await expect(saveTransfer(createdTransfer)).rejects.toThrow("Challenge expired");
+    await expect(saveTransfer(createdTransfer)).resolves.toEqual(createdTransfer);
+    expect(mockAuthorizeCreation).toHaveBeenCalledTimes(2);
   });
 
   it("respects an advertised cooldown beyond the automatic retry window", async () => {

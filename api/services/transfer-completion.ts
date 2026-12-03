@@ -123,46 +123,45 @@ export const assertAccountSysxInputs = async (
 ) =>
   assertAccountInputs(transfer, sysxInputs(burn), "SYSX source burn does not match the transfer account", lookupAccount);
 
-const assertSysToNevmCompleted = async (transfer: ITransfer, amount: string) => {
-  const hash = transactionHash(transfer, "submit-proofs", "hash");
+export const relaySourceBurn = (transaction: { to: string | null; input: string }) => {
+  const relay = relayAbi.find((item) => item.name === "relayTx")!;
+  requireEvidence(sameAddress(transaction.to, RELAY_CONTRACT_ADDRESS) &&
+    transaction.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(relay).toLowerCase(),
+  "Proof submission does not call the bridge relay");
+  const decoded = web3.eth.abi.decodeParameters(relay.inputs!, transaction.input.slice(10));
+  return syscoinTxIdFromWitnessStrippedHex(decoded._txBytes);
+};
+
+export const unfreezeEvent = SyscoinERC20ManagerABI.find((item) => item.name === "TokenUnfreeze")!;
+
+export const payoutMatches = (
+  log: { address: string; topics: string[]; data: string }, recipient: string, amount: string
+) => {
+  if (!sameAddress(log.address, ERC20_MANAGER_CONTRACT_ADDRESS) || log.topics.length !== 3 ||
+    log.topics[0] !== web3.eth.abi.encodeEventSignature(unfreezeEvent)) return false;
+  const event = web3.eth.abi.decodeLog(unfreezeEvent.inputs!, log.data, log.topics.slice(1));
+  return event.assetGuid === SYSX_ASSET_GUID && sameAddress(event.recipient, recipient) && event.value === amount;
+};
+
+export const successfulRelayReceipt = (
+  receipt: { status: unknown; blockNumber: number; to: string; transactionHash: string } | null, hash: string
+) => Boolean(receipt && successful(receipt.status) && receipt.blockNumber != null &&
+  sameAddress(receipt.to, RELAY_CONTRACT_ADDRESS) && sameAddress(receipt.transactionHash, hash));
+
+const assertSysToNevmCompleted = async (transfer: ITransfer, amount: string, observedHash?: string) => {
+  const hash = observedHash ?? transactionHash(transfer, "submit-proofs", "hash");
   const burnHash = transactionHash(transfer, "burn-sysx", "tx");
   const [receipt, transaction, burn] = await Promise.all([
     web3.eth.getTransactionReceipt(hash),
     web3.eth.getTransaction(hash),
     fetchUtxoTransaction(burnHash, "SPTAssetAllocationBurnToNEVM"),
   ]);
-  requireEvidence(
-    receipt && successful(receipt.status) && receipt.blockNumber != null &&
-      sameAddress(receipt.to, RELAY_CONTRACT_ADDRESS) &&
-      transaction && sameAddress(transaction.to, RELAY_CONTRACT_ADDRESS),
-    "Proof submission is not a successful bridge transaction"
-  );
-
-  const relay = relayAbi.find((item) => item.name === "relayTx")!;
-  requireEvidence(
-    transaction.input.slice(0, 10).toLowerCase() ===
-      web3.eth.abi.encodeFunctionSignature(relay).toLowerCase(),
-    "Proof submission does not call the bridge relay"
-  );
-  const decoded = web3.eth.abi.decodeParameters(relay.inputs!, transaction.input.slice(10));
-  requireEvidence(
-    syscoinTxIdFromWitnessStrippedHex(decoded._txBytes) === burnHash,
-    "Proof submission does not match the source burn"
-  );
+  requireEvidence(successfulRelayReceipt(receipt, hash) && transaction && sameAddress(transaction.to, RELAY_CONTRACT_ADDRESS),
+    "Proof submission is not a successful bridge transaction");
+  requireEvidence(relaySourceBurn(transaction) === burnHash, "Proof submission does not match the source burn");
   await assertAccountSysxInputs(transfer, burn);
-
-  const unfreeze = SyscoinERC20ManagerABI.find((item) => item.name === "TokenUnfreeze")!;
-  const signature = web3.eth.abi.encodeEventSignature(unfreeze);
-  const matchingEvent = receipt.logs.some((log) => {
-    if (!sameAddress(log.address, ERC20_MANAGER_CONTRACT_ADDRESS) ||
-      log.topics.length !== 3 || log.topics[0] !== signature) {
-      return false;
-    }
-    const event = web3.eth.abi.decodeLog(unfreeze.inputs!, log.data, log.topics.slice(1));
-    return event.assetGuid === SYSX_ASSET_GUID &&
-      sameAddress(event.recipient, transfer.nevmAddress) && event.value === amount;
-  });
-  requireEvidence(matchingEvent, "Bridge payout does not match the transfer recipient and amount");
+  requireEvidence(receipt.logs.some((log) => payoutMatches(log, transfer.nevmAddress!, amount)),
+    "Bridge payout does not match the transfer recipient and amount");
 };
 
 // Syscoin mint proofs contain the RLP transaction index, not the NEVM txid.
@@ -210,12 +209,12 @@ const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => 
 };
 
 /** Client logs identify transactions only; completion is checked against the chains. */
-export const assertTransferCompleted = async (transfer: ITransfer): Promise<void> => {
+export const assertTransferCompleted = async (transfer: ITransfer, observedHash?: string): Promise<void> => {
   if (transfer.status !== "completed") return;
   try {
     const amount = toSyscoinBaseUnits(transfer.amount);
     if (transfer.type === "sys-to-nevm") {
-      await assertSysToNevmCompleted(transfer, amount);
+      await assertSysToNevmCompleted(transfer, amount, observedHash);
     } else {
       await assertNevmToSysCompleted(transfer, amount);
     }
