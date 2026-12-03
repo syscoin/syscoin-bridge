@@ -19,7 +19,9 @@ const mockTransfer = { id: "external-mint", type: "nevm-to-sys", amount: "1", st
   utxoAddress: mockAccount, utxoXpub: mockAccount, paymentCommitment: mockCommitment, nevmAddress: "0x" + "33".repeat(20),
   logs: [{ status: "confirm-freeze-burn-sys", payload: { data: { transactionHash: mockSource } } }] } as ITransfer;
 let mockSelected: string | undefined, mockEnabled = true, mockError: unknown;
-const mockMint = jest.fn<any>(), mockSend = jest.fn<any>(), mockMutate = jest.fn<any>();
+const mockMint = jest.fn<any>(), mockSend = jest.fn<any>();
+const mockMutate = jest.fn<(submission: { funding: "wallet" | "sponsor" | "recovery"; transactionHash: string; txid?: string },
+  callbacks: { onSuccess: (txid: string) => void }) => void>();
 const mockSave = jest.fn<any>(), mockLookup = jest.fn<any>(), mockExport = jest.fn<any>();
 jest.mock("../context/TransferContext", () => ({ useTransfer: () => ({ transfer: mockTransfer, saveTransfer: mockSave }) }));
 jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({ constants: { isTestnet: false, rpc: { nevm: "https://example.test" }, explorer: { utxo: "https://example.test" } } }) }));
@@ -39,9 +41,9 @@ jest.mock("react-query", () => ({ useMutation: (_key: unknown, fn: any) => ({
 
 const props = { successStatus: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_MINT_SYSX };
 const renderMint = () => renderToStaticMarkup(React.createElement(Mint, props));
-const run = (funding: "sponsor" | "wallet") => (mintMutationHook(mockTransfer) as unknown as {
-  execute(input: { funding: string; transactionHash: string }): Promise<string>;
-}).execute({ funding, transactionHash: mockSource });
+const run = (funding: "sponsor" | "wallet" | "recovery", txid?: string) => (mintMutationHook(mockTransfer) as unknown as {
+  execute(input: { funding: string; transactionHash: string; txid?: string }): Promise<string>;
+}).execute({ funding, transactionHash: mockSource, txid });
 
 describe("external recipient SYSX mint", () => {
   beforeEach(() => {
@@ -108,6 +110,39 @@ describe("external recipient SYSX mint", () => {
       expect(mockMint).not.toHaveBeenCalled();
       expect(mockSend).not.toHaveBeenCalled();
     } finally { mockTransfer.paymentCommitment = original; }
+  });
+
+  it("recovers a confirmed payment-commitment mint by wallet txid with sponsorship disabled", async () => {
+    mockEnabled = false;
+    expect(renderMint()).toContain("Recover an already confirmed mint");
+    const screen = Mint(props) as React.ReactElement<any>;
+    const details = React.Children.toArray(screen.props.children).find(child =>
+      React.isValidElement(child) && child.type === "details") as React.ReactElement<any>;
+    const form = React.Children.toArray(details.props.children).find(child =>
+      React.isValidElement(child) && child.type === "form") as React.ReactElement<any>;
+    const formData = new FormData();
+    const txid = "ab".repeat(32);
+    formData.set("mintTxid", txid.toUpperCase());
+    const formReader = jest.spyOn(globalThis, "FormData").mockImplementation(() => formData);
+    try {
+      form.props.onSubmit({ preventDefault: jest.fn(), currentTarget: {} });
+    } finally {
+      formReader.mockRestore();
+    }
+    const [submission, callbacks] = mockMutate.mock.calls[0];
+    expect(submission).toEqual({ funding: "recovery", transactionHash: mockSource, txid });
+    jest.mocked(requestSponsoredUtxo).mockResolvedValueOnce({ sponsored: false, reason: "Mint already confirmed", txid });
+    callbacks.onSuccess(await run(submission.funding, submission.txid));
+    expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({
+      status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_MINT_SYSX,
+      logs: expect.arrayContaining([expect.objectContaining({ payload: expect.objectContaining({ data: { tx: txid } }) })]),
+    }));
+    expect(requestSponsoredUtxo).toHaveBeenCalledWith(mockTransfer.id, "recover-mint", undefined, txid);
+    jest.mocked(requestSponsoredUtxo).mockResolvedValueOnce({ sponsored: false, reason: "No confirmed mint was found for this transfer." });
+    await expect(run("recovery", mockTxid)).rejects.toThrow("No confirmed mint was found");
+    expect(verifyTransferSigningIntent).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it("keeps the self-funded path behind the wallet gate when sponsorship is disabled", () => {

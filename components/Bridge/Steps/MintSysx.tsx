@@ -77,7 +77,8 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
   };
 
   if (isSigning) {
-    return <Alert severity="info">Submitting the SYSX mint...</Alert>;
+    return <Alert severity="info">{lastSubmission?.funding === "recovery"
+      ? "Checking the confirmed SYSX mint..." : "Submitting the SYSX mint..."}</Alert>;
   }
 
   const walletAction = (
@@ -102,21 +103,19 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
           Unable to mint SYSX: {isError(signError) ? signError.message : String(signError)}
         </Alert>
       )}
-      {!transfer.paymentCommitment && (
-        <details>
-          <summary>Recover an already confirmed mint</summary>
-          <form onSubmit={event => {
-            event.preventDefault();
-            const txid = String(new FormData(event.currentTarget).get("mintTxid") ?? "").trim().toLowerCase();
-            submit("recovery", txid || undefined);
-          }}>
-            <label>Syscoin transaction ID (optional for sponsored mints)
-              <input name="mintTxid" pattern="[0-9a-fA-F]{64}" maxLength={64} />
-            </label>
-            <Button type="submit">Check confirmed mint</Button>
-          </form>
-        </details>
-      )}
+      <details>
+        <summary>Recover an already confirmed mint</summary>
+        <form onSubmit={event => {
+          event.preventDefault();
+          const txid = String(new FormData(event.currentTarget).get("mintTxid") ?? "").trim().toLowerCase();
+          submit("recovery", txid || undefined);
+        }}>
+          <label>Syscoin transaction ID (optional for sponsored mints)
+            <input name="mintTxid" pattern="[0-9a-fA-F]{64}" maxLength={64} />
+          </label>
+          <Button type="submit">Check confirmed mint</Button>
+        </form>
+      </details>
       {sponsorEnabled && sponsorAction}
       {(!sponsorEnabled || signError instanceof MintSponsorUnavailable || lastSubmission?.funding === "wallet") && walletAction}
     </Box>
