@@ -178,6 +178,11 @@ export const getVerifiedFreezeBurnReceipt = async (
   const nevmAddress = normalizeAddress(transfer.nevmAddress!);
   const amountWei = toWei(transfer.amount.toString(), "ether");
   const direct = transaction.to?.toLowerCase() === managerAddress;
+  // A successful creation has no outer recipient. Its P2MR payout is bound by the vault event below.
+  const contractCreation = payment && transaction.to === null && receipt.to === null &&
+    typeof receipt.contractAddress === "string" && /^0x[0-9a-f]{40}$/i.test(receipt.contractAddress);
+  const matchingRecipient = typeof transaction.to === "string" && /^0x[0-9a-f]{40}$/i.test(transaction.to) &&
+    typeof receipt.to === "string" && normalizeAddress(receipt.to) === normalizeAddress(transaction.to);
   if (
     transaction.hash?.toLowerCase() !== transactionHash ||
     receipt.transactionHash?.toLowerCase() !== transactionHash ||
@@ -187,11 +192,9 @@ export const getVerifiedFreezeBurnReceipt = async (
     transaction.blockNumber !== receipt.blockNumber ||
     !Number.isSafeInteger(receipt.transactionIndex) || receipt.transactionIndex < 0 ||
     transaction.transactionIndex !== receipt.transactionIndex ||
-    !transaction.to ||
+    (!contractCreation && !matchingRecipient) ||
     (!direct && !payment) || (direct && (normalizeAddress(transaction.from) !== nevmAddress || transaction.value !== amountWei)) ||
-    !isSuccessfulReceiptStatus(receipt.status) ||
-    !receipt.to ||
-    normalizeAddress(receipt.to) !== normalizeAddress(transaction.to)
+    !isSuccessfulReceiptStatus(receipt.status)
   ) {
     throw new Error("Freeze and burn transaction does not match this transfer");
   }

@@ -83,3 +83,25 @@ describe("Pali SLH withdrawals in a shared EntryPoint transaction", () => {
     await expect(getVerifiedFreezeBurnReceipt(transfer, op)).rejects.toThrow("post-activation");
   });
 });
+
+describe("P2MR deposits during contract creation", () => {
+  it("recovers the vault event and records it as the transfer source", async () => {
+    mockRpc.eth.getTransaction.mockResolvedValue({ ...tx, to: null });
+    mockRpc.eth.getTransactionReceipt.mockResolvedValue({
+      ...receipt, to: null, contractAddress: bundle.account, logs: [receipt.logs[3]],
+    });
+    const submitted = await canonicalizeTransferProgress({
+      ...transfer, status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_FREEZE_BURN_SYS,
+      logs: [{ status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS, date: 1,
+        payload: { message: "Freeze", data: { hash: txHash } } }],
+    });
+    expect(submitted.logs[0].payload.data).toEqual({ hash: txHash, freezeLogIndex: 0 });
+  });
+
+  it("requires matching creation metadata from the transaction and receipt", async () => {
+    mockRpc.eth.getTransaction.mockResolvedValue({ ...tx, to: null });
+    await expect(getVerifiedFreezeBurnReceipt(transfer, txHash)).rejects.toThrow("does not match");
+    mockRpc.eth.getTransactionReceipt.mockResolvedValue({ ...receipt, to: null, contractAddress: null });
+    await expect(getVerifiedFreezeBurnReceipt(transfer, txHash)).rejects.toThrow("does not match");
+  });
+});
