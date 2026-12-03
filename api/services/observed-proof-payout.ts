@@ -11,7 +11,7 @@ import { payoutMatches, relaySourceBurn, successfulRelayReceipt, unfreezeEvent }
 const LOG_WINDOW = 2048;
 const MAX_CANDIDATES = 8;
 type Candidate = { transactionHash: string; blockNumber: number; blockHash?: string; data: string; topics: string[] };
-type ObservedPayout = { transactionHash: string; blockNumber: number; blockHash: string; finalized?: boolean };
+type ObservedPayout = { transactionHash: string; blockNumber: number; blockHash: string; finalized?: boolean; orphaned?: boolean };
 
 // All reads for a page share a deadline, including reading the response bodies.
 function observationRpc(signal: AbortSignal) {
@@ -97,7 +97,9 @@ function eligible(row: Transfer) {
     row.historyEvidence!.nevmAddress.toLowerCase() === row.nevmAddress?.toLowerCase();
 }
 
-export async function findObservedProofPayouts(rows: Transfer[], providedRpc?: Web3["eth"]) {
+export async function findObservedProofPayouts(
+  rows: Transfer[], providedRpc?: Web3["eth"], previous?: ReadonlyMap<string, ObservedPayout>
+) {
   const found = new Map<string, ObservedPayout>();
   const pending = rows.filter(eligible);
   if (!pending.length || !ERC20_MANAGER_CONTRACT_ADDRESS) return found;
@@ -124,9 +126,15 @@ export async function findObservedProofPayouts(rows: Transfer[], providedRpc?: W
       if (checked >= MAX_CANDIDATES) break;
       if (!/^0x[0-9a-f]{64}$/i.test(log.transactionHash) || seen.has(log.transactionHash) ||
         !Number.isSafeInteger(log.blockNumber) || log.blockNumber <= from || log.blockNumber > head) continue;
-      const matches = targets.filter((target) => !found.has(target.id) &&
-        web3.eth.abi.encodeParameter("address", target.recipient) === log.topics?.[2]?.toLowerCase() &&
-        web3.eth.abi.encodeParameter("uint256", target.amount) === log.data?.toLowerCase());
+      const matches = targets.filter((target) => {
+        const prior = previous?.get(target.id);
+        // Direct receipt reads already cover this hash. A stale index entry
+        // for a disproved payout must leave room for its replacement.
+        if (prior?.orphaned && prior.transactionHash === log.transactionHash.toLowerCase()) return false;
+        return !found.has(target.id) &&
+          web3.eth.abi.encodeParameter("address", target.recipient) === log.topics?.[2]?.toLowerCase() &&
+          web3.eth.abi.encodeParameter("uint256", target.amount) === log.data?.toLowerCase();
+      });
       if (!matches.length) continue;
       checked++;
       seen.add(log.transactionHash);
@@ -173,17 +181,36 @@ export function applyObservedPayout(transfer: ITransfer, payout: ObservedPayout 
 async function recheckObservedPayout(node: Web3["eth"], payout: ObservedPayout, row: Transfer) {
   // A cached or orphaned tip receipt cannot checkpoint completion. The same
   // relay transaction can be re-included in a different canonical block.
-  const receipt = await node.getTransactionReceipt(payout.transactionHash).then((current) => {
-    if (!current || !successfulRelayReceipt(current, payout.transactionHash) ||
-      !/^0x[a-f0-9]{64}$/i.test(current.blockHash) || !Number.isSafeInteger(current.blockNumber) ||
-      !current.logs.some((entry) => payoutMatches(entry, row.nevmAddress!, toSyscoinBaseUnits(row.amount)))) return null;
-    return current;
-  }).catch(() => null);
-  const placed = receipt ? { transactionHash: payout.transactionHash, blockHash: receipt.blockHash,
-    blockNumber: receipt.blockNumber } : payout;
-  const finality = await getNevmPayoutFinality(node, placed);
+  const current = await node.getTransactionReceipt(payout.transactionHash).catch(() => null);
+  let payoutLog;
+  if (current?.transactionHash?.toLowerCase() === payout.transactionHash &&
+    /^0x[a-f0-9]{64}$/i.test(current.blockHash) && Number.isSafeInteger(current.blockNumber)) {
+    try {
+      if (successfulRelayReceipt(current, payout.transactionHash)) {
+        payoutLog = current.logs.find((entry) => payoutMatches(entry, row.nevmAddress!, toSyscoinBaseUnits(row.amount)));
+      }
+    } catch { /* Malformed receipt data cannot establish a payout. */ }
+    if (current.status === false) {
+      const canonical = await node.getBlock(current.blockNumber).catch(() => null);
+      if (canonical?.number === current.blockNumber && canonical.hash?.toLowerCase() === current.blockHash.toLowerCase()) {
+        return undefined;
+      }
+    }
+  }
+  if (!payoutLog && payout.orphaned) return undefined;
+
+  const placed = payoutLog && current ? { transactionHash: payout.transactionHash, blockHash: current.blockHash,
+    blockNumber: current.blockNumber } : payout;
+  const finality = await getNevmPayoutFinality(node, placed, payoutLog);
   if (finality === "orphaned") return undefined;
-  return { ...placed, finalized: Boolean(receipt && finality === "finalized") };
+  if (payout.orphaned && placed.blockHash === payout.blockHash && finality !== "finalized") {
+    // A stale receipt cannot restore a disproved placement during a header outage.
+    const canonical = await node.getBlock(placed.blockNumber).catch(() => null);
+    if (canonical?.number !== placed.blockNumber || canonical.hash?.toLowerCase() !== placed.blockHash.toLowerCase()) {
+      return undefined;
+    }
+  }
+  return { ...placed, finalized: finality === "finalized" };
 }
 
 // A public read may record only an authoritative payout for the saved burn.
@@ -200,8 +227,10 @@ export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth
     // Previously observed hashes remain discovery hints during provider outages.
     // Every positive still goes through a fresh receipt and placement check below.
     const previous = recent?.lookup;
-    const lookup = findObservedProofPayouts(pending, rpc).then(async (fresh) =>
-      new Map([...(previous ? Array.from(await previous) : []), ...Array.from(fresh)]));
+    const lookup = Promise.resolve(previous).then(async (prior) => {
+      const fresh = await findObservedProofPayouts(pending, rpc, prior);
+      return new Map([...(prior ? Array.from(prior) : []), ...Array.from(fresh)]);
+    });
     recent = { expires: Date.now() + 15_000, lookup };
     recentLookups.set(key, recent);
   }
@@ -222,8 +251,10 @@ export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth
     const placed = await check;
     if (!placed) {
       observed.delete(row.id);
-      hints.delete(row.id);
-      recent.expires = 0;
+      // Keep the hash for direct receipt reads even if the index can no longer
+      // find its eventual re-inclusion. Also search for a different winning relay.
+      hints.set(row.id, { ...payout, orphaned: true });
+      if (!payout.orphaned) recent.expires = 0;
       return;
     }
     observed.set(row.id, placed);

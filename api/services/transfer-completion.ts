@@ -1,5 +1,4 @@
 import { ERC20_MANAGER_CONTRACT_ADDRESS, RELAY_CONTRACT_ADDRESS } from "@constants";
-import SyscoinERC20ManagerABI from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import relayAbi from "@contexts/Transfer/relay-abi";
 import { ITransfer } from "@contexts/Transfer/types";
@@ -7,6 +6,7 @@ import { utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getNevmPayoutFinality } from "utils/nevm-payout-finality";
+import { isSysxPayoutLog } from "utils/sysx-payout-log";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { assertFreezeBurnMatchesTransfer } from "./sponsor-utxo-eligibility";
@@ -133,16 +133,11 @@ export const relaySourceBurn = (transaction: { to: string | null; input: string 
   return syscoinTxIdFromWitnessStrippedHex(decoded._txBytes);
 };
 
-export const unfreezeEvent = SyscoinERC20ManagerABI.find((item) => item.name === "TokenUnfreeze")!;
+export { unfreezeEvent } from "utils/sysx-payout-log";
 
 export const payoutMatches = (
   log: { address: string; topics: string[]; data: string }, recipient: string, amount: string
-) => {
-  if (!sameAddress(log.address, ERC20_MANAGER_CONTRACT_ADDRESS) || log.topics.length !== 3 ||
-    log.topics[0] !== web3.eth.abi.encodeEventSignature(unfreezeEvent)) return false;
-  const event = web3.eth.abi.decodeLog(unfreezeEvent.inputs!, log.data, log.topics.slice(1));
-  return event.assetGuid === SYSX_ASSET_GUID && sameAddress(event.recipient, recipient) && event.value === amount;
-};
+) => isSysxPayoutLog(web3.eth.abi, log, ERC20_MANAGER_CONTRACT_ADDRESS, recipient, amount);
 
 export const successfulRelayReceipt = (
   receipt: { status: unknown; blockNumber: number; to: string; transactionHash: string } | null, hash: string
@@ -161,9 +156,9 @@ const assertSysToNevmCompleted = async (transfer: ITransfer, amount: string, obs
     "Proof submission is not a successful bridge transaction");
   requireEvidence(relaySourceBurn(transaction) === burnHash, "Proof submission does not match the source burn");
   await assertAccountSysxInputs(transfer, burn);
-  requireEvidence(receipt.logs.some((log) => payoutMatches(log, transfer.nevmAddress!, amount)),
-    "Bridge payout does not match the transfer recipient and amount");
-  const finality = await getNevmPayoutFinality(web3.eth, receipt);
+  const payoutLog = receipt.logs.find((log) => payoutMatches(log, transfer.nevmAddress!, amount));
+  requireEvidence(payoutLog, "Bridge payout does not match the transfer recipient and amount");
+  const finality = await getNevmPayoutFinality(web3.eth, receipt, payoutLog);
   if (finality === "confirming") {
     throw new TransferValidationError("Waiting for NEVM to finalize the payout.", 503);
   }

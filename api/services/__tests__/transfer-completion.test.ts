@@ -9,6 +9,7 @@ const mockWeb3 = {
   eth: {
     abi: new Web3().eth.abi,
     getBlock: jest.fn<any>(),
+    getPastLogs: jest.fn<any>(),
     getTransaction: jest.fn<any>(),
     getTransactionReceipt: jest.fn<any>(),
   },
@@ -65,6 +66,7 @@ const transfer = (type: ITransfer["type"] = "sys-to-nevm"): ITransfer => ({
 const unfreeze = SyscoinERC20ManagerABI.find((item) => item.name === "TokenUnfreeze")!;
 const unfreezeLog = (amount = "10000000", to = recipient, assetGuid = "123456") => ({
   address: manager,
+  transactionHash: nevmHash, blockHash, blockNumber: 100, logIndex: 0, removed: false,
   topics: [
     mockWeb3.eth.abi.encodeEventSignature(unfreeze),
     mockWeb3.eth.abi.encodeParameter("uint64", assetGuid),
@@ -200,6 +202,15 @@ describe("canonical transfer completion", () => {
     mockWeb3.eth.getBlock.mockImplementation(async (tag: string | number) => tag === "finalized"
       ? { number: 103, hash: `0x${"e".repeat(64)}` } : { number: 100, hash: `0x${"a".repeat(64)}` });
     await expect(assertTransferCompleted(transfer())).rejects.toThrow("canonical NEVM chain");
+  });
+
+  it("requires the specific relay payout in the finalized chain when RPC reads disagree", async () => {
+    mockWeb3.eth.getBlock.mockImplementation(async (tag: string | number) => tag === "finalized"
+      ? { number: 103, hash: `0x${"e".repeat(64)}` } : { number: 100, hash: blockHash });
+    mockWeb3.eth.getPastLogs.mockResolvedValue([{ ...unfreezeLog(), blockHash: `0x${"a".repeat(64)}` }]);
+    await expect(assertTransferCompleted(transfer())).rejects.toMatchObject({ status: 503 });
+    mockWeb3.eth.getPastLogs.mockResolvedValue([unfreezeLog()]);
+    await expect(assertTransferCompleted(transfer())).resolves.toBeUndefined();
   });
 
   it("accepts self-funded SYSX from another server-verified xpub address", async () => {

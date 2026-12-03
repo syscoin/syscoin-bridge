@@ -30,7 +30,11 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
 
   const { data, isFetched } = useNevmTransaction(sourceTxHash, {
     refetch: true,
-    requireFinalizedPayout: successStatus === COMMON_STATUS.COMPLETED,
+    finalizedPayout: successStatus === COMMON_STATUS.COMPLETED ? {
+      manager: constants?.contracts.ecr20ManagerContract.address,
+      recipient: transfer.nevmAddress,
+      amount: transfer.amount,
+    } : undefined,
   });
 
   useEffect(() => {
