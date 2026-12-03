@@ -4,14 +4,20 @@ import { COMMON_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/
 import TransferModel, { type Transfer } from "models/transfer";
 import web3 from "utils/get-web3";
 import Web3 from "web3";
-import { getNevmPayoutFinality } from "utils/nevm-payout-finality";
+import { getNevmPayoutPlacement, isPayoutLogInReceipt } from "utils/nevm-payout-finality";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { payoutMatches, relaySourceBurn, successfulRelayReceipt, unfreezeEvent } from "./transfer-completion";
 
 const LOG_WINDOW = 2048;
 const MAX_CANDIDATES = 8;
 type Candidate = { transactionHash: string; blockNumber: number; blockHash?: string; data: string; topics: string[] };
-type ObservedPayout = { transactionHash: string; blockNumber: number; blockHash: string; finalized?: boolean; orphaned?: boolean };
+type PayoutLocation = { transactionHash: string; blockNumber: number; blockHash: string };
+type PayoutCandidate = PayoutLocation & {
+  state: "unverified" | "included" | "finalized" | "invalidated" | "conflicting";
+  conflictingHeight?: number;
+};
+type ObservedPayout = PayoutLocation & { finalized: boolean };
+type PayoutTarget = { id: string; burn: string; recipient: string; amount: string };
 
 // All reads for a page share a deadline, including reading the response bodies.
 function observationRpc(signal: AbortSignal) {
@@ -89,7 +95,7 @@ async function payoutCandidates(rpc: Web3["eth"], from: number, head: number, re
   });
 }
 
-function eligible(row: Transfer) {
+export function canObserveProofPayout(row: Transfer) {
   const stage = row.status === "error" ? row.progressStatus : row.status;
   return row.type === "sys-to-nevm" && ["submit-proofs", "switch", "finalizing"].includes(stage ?? "") &&
     /^[a-f0-9]{64}$/i.test(row.historyEvidence?.sourceTransactionHash ?? "") &&
@@ -97,28 +103,69 @@ function eligible(row: Transfer) {
     row.historyEvidence!.nevmAddress.toLowerCase() === row.nevmAddress?.toLowerCase();
 }
 
-export async function findObservedProofPayouts(
-  rows: Transfer[], providedRpc?: Web3["eth"], previous?: ReadonlyMap<string, ObservedPayout[]>
+async function verifyCandidate(
+  rpc: Web3["eth"], found: Map<string, PayoutCandidate>, hash: string, targets: PayoutTarget[], indexedLog?: Candidate
 ) {
-  const found = new Map<string, ObservedPayout>();
-  const pending = rows.filter(eligible);
+  try {
+    const tx = await rpc.getTransaction(hash);
+    if (!tx || tx.hash?.toLowerCase() !== hash || !/^0x[a-f0-9]{64}$/i.test(tx.blockHash ?? "")) return;
+    const burn = relaySourceBurn(tx);
+    if (!targets.some((target) => target.burn === burn)) return;
+    const receipt = await rpc.getTransactionReceipt(hash);
+    if (!successfulRelayReceipt(receipt, hash) || tx.blockHash !== receipt.blockHash ||
+      (tx.blockNumber != null && tx.blockNumber !== receipt.blockNumber) ||
+      (indexedLog && (indexedLog.blockNumber !== receipt.blockNumber ||
+        (indexedLog.blockHash && indexedLog.blockHash !== receipt.blockHash)))) return;
+    for (const target of targets) {
+      if (target.burn === burn && receipt.logs.some((entry) => isPayoutLogInReceipt(receipt, entry) &&
+        payoutMatches(entry, target.recipient, target.amount))) {
+        found.set(target.id, { transactionHash: hash, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash, state: "unverified" });
+      }
+    }
+  } catch {
+    // Neither a saved submission hash nor an indexed log proves a payout by itself.
+  }
+}
+
+export async function findObservedProofPayouts(
+  rows: Transfer[], providedRpc?: Web3["eth"], previous?: ReadonlyMap<string, PayoutCandidate[]>
+) {
+  const found = new Map<string, PayoutCandidate>();
+  const pending = rows.filter(canObserveProofPayout);
   if (!pending.length || !ERC20_MANAGER_CONTRACT_ADDRESS) return found;
   try {
-    const anchors = Array.from(new Set(pending.flatMap((row) => {
+    const signal = AbortSignal.timeout(5_000);
+    const rpc = providedRpc ?? observationRpc(signal);
+    const targets = pending.map((row) => ({
+      id: row.id, burn: row.historyEvidence!.sourceTransactionHash.toLowerCase(),
+      recipient: row.historyEvidence!.nevmAddress.toLowerCase(), amount: toSyscoinBaseUnits(row.amount),
+    }));
+    // Check one saved relay hash per row, coalescing identical hashes across the page.
+    // This works even when the proof header, log index or explorer is unavailable.
+    const submitted = new Map<string, PayoutTarget[]>();
+    pending.forEach((row, index) => {
+      const hash = row.logs.find((log) => log.status === "submit-proofs" &&
+        typeof log.payload?.data?.hash === "string" && /^0x[a-f0-9]{64}$/i.test(log.payload.data.hash))?.payload.data.hash.toLowerCase();
+      if (hash && !previous?.get(row.id)?.some((candidate) => candidate.transactionHash === hash)) {
+        submitted.set(hash, [...(submitted.get(hash) ?? []), targets[index]]);
+      }
+    });
+    const hashes = Array.from(submitted.entries());
+    for (let index = 0; index < hashes.length; index += MAX_CANDIDATES) {
+      await Promise.all(hashes.slice(index, index + MAX_CANDIDATES).map(([hash, matches]) =>
+        verifyCandidate(rpc, found, hash, matches)));
+    }
+    const unresolved = pending.filter((row) => !found.has(row.id));
+    const anchors = Array.from(new Set(unresolved.flatMap((row) => {
       const proof = row.logs.find((log) => log.status === "generate-proofs" &&
         /^[a-f0-9]{64}$/i.test(log.payload?.data?.nevm_blockhash));
       return proof ? [`0x${proof.payload.data.nevm_blockhash.toLowerCase()}`] : [];
     })));
     if (!anchors.length) return found;
-    const signal = AbortSignal.timeout(5_000);
-    const rpc = providedRpc ?? observationRpc(signal);
     const [from, head] = await Promise.all([earliestProofBlock(anchors, rpc, signal), rpc.getBlockNumber()]);
     if (from == null || !Number.isSafeInteger(from) || !Number.isSafeInteger(head) || head <= from) return found;
-    const targets = pending.map((row) => ({
-      id: row.id, burn: row.historyEvidence!.sourceTransactionHash.toLowerCase(),
-      recipient: row.historyEvidence!.nevmAddress.toLowerCase(), amount: toSyscoinBaseUnits(row.amount),
-    }));
-    const recipients = Array.from(new Set(targets.map((target) => target.recipient)));
+    const remainingTargets = targets.filter((target) => !found.has(target.id));
+    const recipients = Array.from(new Set(remainingTargets.map((target) => target.recipient)));
     const logs = await payoutCandidates(rpc, from + 1, head, recipients);
     let checked = 0;
     const seen = new Set<string>();
@@ -126,7 +173,7 @@ export async function findObservedProofPayouts(
       if (checked >= MAX_CANDIDATES) break;
       if (!/^0x[0-9a-f]{64}$/i.test(log.transactionHash) || seen.has(log.transactionHash) ||
         !Number.isSafeInteger(log.blockNumber) || log.blockNumber <= from || log.blockNumber > head) continue;
-      const matches = targets.filter((target) => {
+      const matches = remainingTargets.filter((target) => {
         // Known candidates are checked directly. Leave discovery available for other relay hashes.
         if (previous?.get(target.id)?.some((payout) => payout.transactionHash === log.transactionHash.toLowerCase())) return false;
         return !found.has(target.id) &&
@@ -136,23 +183,7 @@ export async function findObservedProofPayouts(
       if (!matches.length) continue;
       checked++;
       seen.add(log.transactionHash);
-      try {
-        const hash = log.transactionHash.toLowerCase();
-        const tx = await rpc.getTransaction(hash);
-        if (!tx || tx.hash?.toLowerCase() !== hash || !/^0x[a-f0-9]{64}$/i.test(tx.blockHash ?? "")) continue;
-        const burn = relaySourceBurn(tx);
-        if (!matches.some((match) => match.burn === burn)) continue;
-        const receipt = await rpc.getTransactionReceipt(hash);
-        if (!successfulRelayReceipt(receipt, hash) || receipt.blockNumber !== log.blockNumber ||
-          tx.blockHash !== receipt.blockHash || (log.blockHash && log.blockHash !== receipt.blockHash)) continue;
-        for (const match of matches) {
-          if (burn === match.burn && receipt.logs.some((entry) => payoutMatches(entry, match.recipient, match.amount))) {
-            found.set(match.id, { transactionHash: hash, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash });
-          }
-        }
-      } catch {
-        // An unrelated candidate or missing receipt cannot establish this payout.
-      }
+      await verifyCandidate(rpc, found, log.transactionHash.toLowerCase(), matches, log);
     }
   } catch {
     // The saved transfer remains available during an index or RPC outage.
@@ -176,47 +207,72 @@ export function applyObservedPayout(transfer: ITransfer, payout: ObservedPayout 
     known ? transfer.logs : [...transfer.logs, proofSubmission(payout.transactionHash, Date.now())] };
 }
 
-async function recheckObservedPayout(node: Web3["eth"], payout: ObservedPayout, row: Transfer) {
-  // A cached or orphaned tip receipt cannot checkpoint completion. The same
-  // relay transaction can be re-included in a different canonical block.
-  const current = await node.getTransactionReceipt(payout.transactionHash).catch(() => null);
+async function recheckObservedPayout(node: Web3["eth"], candidate: PayoutCandidate, row: Transfer): Promise<PayoutCandidate> {
+  const current = await node.getTransactionReceipt(candidate.transactionHash).catch(() => null);
+  // A temporary outage can preserve an earlier verified inclusion. A durable
+  // completion always requires rechecking the actual payout and its finality.
+  const lastState = candidate.state === "finalized" ? "included" : candidate.state;
+  if (!current) {
+    if (candidate.conflictingHeight !== undefined && candidate.blockNumber <= candidate.conflictingHeight) {
+      return { ...candidate, state: "conflicting" };
+    }
+    const placement = await getNevmPayoutPlacement(node, candidate);
+    return { ...candidate, state: placement === "orphaned" ? "invalidated" : lastState };
+  }
   let payoutLog;
-  if (current?.transactionHash?.toLowerCase() === payout.transactionHash &&
-    /^0x[a-f0-9]{64}$/i.test(current.blockHash) && Number.isSafeInteger(current.blockNumber)) {
-    try {
-      if (successfulRelayReceipt(current, payout.transactionHash)) {
-        payoutLog = current.logs.find((entry) => payoutMatches(entry, row.nevmAddress!, toSyscoinBaseUnits(row.amount)));
-      }
-    } catch { /* Malformed receipt data cannot establish a payout. */ }
-    if (current.status === false) {
-      const canonical = await node.getBlock(current.blockNumber).catch(() => null);
-      if (canonical?.number === current.blockNumber && canonical.hash?.toLowerCase() === current.blockHash.toLowerCase()) {
-        return undefined;
-      }
+  try {
+    if (successfulRelayReceipt(current, candidate.transactionHash)) {
+      payoutLog = current.logs.find((entry) => isPayoutLogInReceipt(current, entry) &&
+        payoutMatches(entry, row.nevmAddress!, toSyscoinBaseUnits(row.amount)));
     }
-  }
-  if (!payoutLog && payout.orphaned) return undefined;
+  } catch { /* Malformed receipt data cannot establish a payout. */ }
+  if (!payoutLog) return { ...candidate, state: lastState === "conflicting" ? "conflicting" : "invalidated" };
 
-  const placed = payoutLog && current ? { transactionHash: payout.transactionHash, blockHash: current.blockHash,
-    blockNumber: current.blockNumber } : payout;
-  const finality = await getNevmPayoutFinality(node, placed, payoutLog);
-  if (finality === "orphaned") return undefined;
-  if (payout.orphaned && placed.blockHash === payout.blockHash && finality !== "finalized") {
-    // A stale receipt cannot restore a disproved placement during a header outage.
-    const canonical = await node.getBlock(placed.blockNumber).catch(() => null);
-    if (canonical?.number !== placed.blockNumber || canonical.hash?.toLowerCase() !== placed.blockHash.toLowerCase()) {
-      return undefined;
-    }
+  const placed = { ...candidate, blockNumber: current.blockNumber, blockHash: current.blockHash };
+  const placement = await getNevmPayoutPlacement(node, placed, payoutLog);
+  const sameBlock = current.blockNumber === candidate.blockNumber && current.blockHash.toLowerCase() === candidate.blockHash.toLowerCase();
+  // A different provisional receipt cannot erase finalized evidence against an
+  // earlier height. Only exact finalized proof can establish a payout at or below it.
+  if (placement === "conflicting") {
+    return { ...placed, conflictingHeight: Math.max(candidate.conflictingHeight ?? -1, placed.blockNumber), state: "conflicting" };
   }
-  return { ...placed, finalized: finality === "finalized" };
+  if (candidate.conflictingHeight !== undefined && placed.blockNumber <= candidate.conflictingHeight && placement !== "finalized") {
+    return { ...placed, state: "conflicting" };
+  }
+  if (placement === "orphaned") return { ...placed, state: "invalidated" };
+  if (placement === "unknown") {
+    return { ...placed, state: sameBlock ? lastState : "unverified" };
+  }
+  return { ...placed, state: placement };
 }
 
 // A public read may record only an authoritative payout for the saved burn.
 // Compare the stored version so a concurrent save cannot be overwritten.
-const recentLookups = new Map<string, { expires: number; lookup: Promise<Map<string, ObservedPayout[]>> }>();
+const recentLookups = new Map<string, { expires: number; lookup: Promise<Map<string, PayoutCandidate[]>> }>();
+// A detail request and a history page can see the same transfer. Share its
+// latest placement so an outage in one view cannot revive an orphan seen by the other.
+type PlacementCheck = { latest: PayoutCandidate; checking?: Promise<PayoutCandidate> };
+const recentPlacements = new Map<string, PlacementCheck>();
+
+function checkCandidate(node: Web3["eth"], candidate: PayoutCandidate, row: Transfer) {
+  const key = JSON.stringify([row.id, row.historyEvidence!.sourceTransactionHash, row.nevmAddress, row.amount, candidate.transactionHash]);
+  const previous = recentPlacements.get(key);
+  const shared: PlacementCheck = previous ?? { latest: { ...candidate, state: "unverified" } };
+  if (!previous) {
+    if (recentPlacements.size >= 1024) recentPlacements.delete(recentPlacements.keys().next().value!);
+    recentPlacements.set(key, shared);
+  }
+  if (!shared.checking) {
+    shared.checking = recheckObservedPayout(node, shared.latest, row).then((checked) => {
+      shared.latest = checked;
+      return checked;
+    }).finally(() => { shared.checking = undefined; });
+  }
+  return shared.checking;
+}
 
 export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth"]) {
-  const pending = rows.filter(eligible);
+  const pending = rows.filter(canObserveProofPayout);
   if (!pending.length) return new Map<string, ObservedPayout>();
   const key = JSON.stringify(pending.map((row) => [row.id, row.__v, row.historyEvidence!.sourceTransactionHash]));
   let recent = recentLookups.get(key);
@@ -239,32 +295,24 @@ export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth
   const hints = await recent.lookup;
   const observed = new Map<string, ObservedPayout>();
   const node = rpc ?? observationRpc(AbortSignal.timeout(5_000));
-  const placementReads = new Map<string, ReturnType<typeof recheckObservedPayout>>();
   await Promise.all(pending.map(async (row) => {
     const candidates = hints.get(row.id);
     if (!candidates) return;
     let winner: ObservedPayout | undefined;
     for (let index = 0; index < candidates.length; index++) {
       const candidate = candidates[index];
-      const placementKey = JSON.stringify([candidate.transactionHash, candidate.blockHash, candidate.orphaned === true, row.nevmAddress, row.amount]);
-      let check = placementReads.get(placementKey);
-      if (!check) {
-        check = recheckObservedPayout(node, candidate, row);
-        placementReads.set(placementKey, check);
-      }
-      const placed = await check;
-      if (!placed) {
-        if (!candidate.orphaned) recent.expires = 0;
-        candidates[index] = { ...candidate, orphaned: true };
-        continue;
-      }
+      const placed = await checkCandidate(node, candidate, row);
       candidates[index] = placed;
-      if (placed.finalized) {
-        winner = placed;
-        observed.set(row.id, placed);
+      if ((placed.state === "invalidated" || placed.state === "conflicting") && placed.state !== candidate.state) recent.expires = 0;
+      if (placed.state !== "finalized" && placed.state !== "included") continue;
+      const verified = { transactionHash: placed.transactionHash, blockNumber: placed.blockNumber, blockHash: placed.blockHash,
+        finalized: placed.state === "finalized" };
+      if (verified.finalized) {
+        winner = verified;
+        observed.set(row.id, verified);
         break;
       }
-      if (!observed.has(row.id)) observed.set(row.id, placed);
+      if (!observed.has(row.id)) observed.set(row.id, verified);
     }
     if (!winner) return;
     const recorded = row.logs.some((log) =>

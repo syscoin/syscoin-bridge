@@ -17,7 +17,7 @@ import {
   assertValidTransferPayload,
   TransferValidationError,
 } from "./transfer-validation";
-import { applyObservedPayout, reconcileObservedPayouts } from "./observed-proof-payout";
+import { applyObservedPayout, canObserveProofPayout, reconcileObservedPayouts } from "./observed-proof-payout";
 import { assertTransferCompleted } from "./transfer-completion";
 import {
   canonicalizeTransferProgress,
@@ -118,6 +118,8 @@ const projectTransfer = (transfer: unknown, options: {
     typeof transfer.toObject === "function"
       ? transfer.toObject()
       : { ...(transfer as Record<string, unknown>) };
+  delete source.payoutLookupAvailable;
+  if (canObserveProofPayout(source)) source.payoutLookupAvailable = true;
   const logs: ITransferLog[] = !options.summary && Array.isArray(source.logs) ? source.logs : [];
   source.logs = logs;
   // Only persisted server data may supply the hidden progress checkpoint.

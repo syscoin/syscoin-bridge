@@ -1,13 +1,12 @@
 import { ERC20_MANAGER_CONTRACT_ADDRESS, RELAY_CONTRACT_ADDRESS } from "@constants";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
-import relayAbi from "@contexts/Transfer/relay-abi";
 import { ITransfer } from "@contexts/Transfer/types";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getNevmPayoutFinality } from "utils/nevm-payout-finality";
 import { isSysxPayoutLog } from "utils/sysx-payout-log";
-import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
+import { decodeRelaySourceBurn } from "utils/relay-source-burn";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { assertFreezeBurnMatchesTransfer } from "./sponsor-utxo-eligibility";
 import { TransferValidationError, transferVerificationError } from "./transfer-validation";
@@ -125,12 +124,9 @@ export const assertAccountSysxInputs = async (
   assertAccountInputs(transfer, sysxInputs(burn), "SYSX source burn does not match the transfer account", lookupAccount);
 
 export const relaySourceBurn = (transaction: { to: string | null; input: string }) => {
-  const relay = relayAbi.find((item) => item.name === "relayTx")!;
-  requireEvidence(sameAddress(transaction.to, RELAY_CONTRACT_ADDRESS) &&
-    transaction.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(relay).toLowerCase(),
-  "Proof submission does not call the bridge relay");
-  const decoded = web3.eth.abi.decodeParameters(relay.inputs!, transaction.input.slice(10));
-  return syscoinTxIdFromWitnessStrippedHex(decoded._txBytes);
+  const burn = decodeRelaySourceBurn(web3.eth.abi, transaction, RELAY_CONTRACT_ADDRESS);
+  if (!burn) throw new TransferValidationError("Proof submission does not call the bridge relay");
+  return burn;
 };
 
 export { unfreezeEvent } from "utils/sysx-payout-log";

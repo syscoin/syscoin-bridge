@@ -102,7 +102,8 @@ describe("wallet transfer history", () => {
     expect(grid.props.loading).toBeFalsy();
     expect(refetchInterval(queryResult.data)).toBe(30_000);
     expect(refetchInterval({ transfers: [{ ...observed, status: "completed" }] })).toBe(false);
-    expect(refetchInterval({ transfers: [{ ...observed, payoutTransactionHash: undefined }] })).toBe(false);
+    expect(refetchInterval({ transfers: [{ ...observed, payoutTransactionHash: undefined }] })).toBe(30_000);
+    expect(refetchInterval({ transfers: [{ ...observed, type: "nevm-to-sys", payoutTransactionHash: undefined }] })).toBe(false);
     expect(refetchInterval()).toBe(false);
     queryResult.error = new Error("Refresh unavailable");
     expect(renderGrid().props.children[2].props.rows).toEqual([observed]);
@@ -115,6 +116,8 @@ describe("wallet transfer history", () => {
     const replacement = { ...included, payoutTransactionHash: `0x${"b".repeat(64)}` };
     renderGrid();
     expect(refetchInterval({ transfers: [row, unrelated] })).toBe(false);
+    expect(refetchInterval({ transfers: [{ ...row, payoutLookupAvailable: true }] })).toBe(30_000);
+    expect(payoutWatch.current.ids.size).toBe(0);
     for (const visible of [included, row, replacement]) {
       expect(refetchInterval({ transfers: [visible, unrelated] })).toBe(30_000);
       expect(Array.from(payoutWatch.current.ids)).toEqual([row.id]);

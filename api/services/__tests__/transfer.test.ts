@@ -153,6 +153,16 @@ describe("TransferService write capabilities", () => {
     expect(await new TransferService().getTransfer(transfer.id)).not.toHaveProperty("payoutTransactionHash");
   });
 
+  it("allows payout polling only for the eligible stage of a verified Syscoin burn", async () => {
+    const service = new TransferService();
+    const pending = { ...transfer, type: "sys-to-nevm", status: "error", progressStatus: "submit-proofs",
+      historyEvidence: { ...historyEvidence, sourceTransactionHash: "a".repeat(64) } };
+    findExisting(pending);
+    expect((await service.getTransfer(transfer.id)).payoutLookupAvailable).toBe(true);
+    findExisting({ ...pending, progressStatus: "burn-sys", payoutLookupAvailable: true });
+    expect(await service.getTransfer(transfer.id)).not.toHaveProperty("payoutLookupAvailable");
+  });
+
   it("uses the proven UTXO address in public transfer details", async () => {
     const claimedAddress = "unverified-address";
     findExisting({ ...transfer, utxoAddress: claimedAddress, historyEvidence });

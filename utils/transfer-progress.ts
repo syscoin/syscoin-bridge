@@ -1,10 +1,12 @@
 import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer, ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 
 export const PAYOUT_FINALITY_POLL_MS = 30_000;
+export const isNevmPayoutSubmitted = (row?: Pick<ITransfer, "type" | "status">) =>
+  row?.type === "sys-to-nevm" && row.status === COMMON_STATUS.FINALIZING;
 export const isObservedPayoutFinalizing = (transfer?: Pick<ITransfer, "type" | "status" | "payoutTransactionHash">) =>
-  transfer?.type === "sys-to-nevm" && transfer.status === COMMON_STATUS.FINALIZING && Boolean(transfer.payoutTransactionHash);
+  isNevmPayoutSubmitted(transfer) && Boolean(transfer?.payoutTransactionHash);
 
-type PayoutRow = Pick<ITransfer, "id" | "type" | "status" | "payoutTransactionHash">;
+type PayoutRow = Pick<ITransfer, "id" | "type" | "status" | "payoutTransactionHash" | "payoutLookupAvailable">;
 export type ObservedPayoutWatch = { query?: object; ids: Set<string> };
 
 export const isWatchingPayout = (row: PayoutRow | undefined, watched: ReadonlySet<string>) =>
@@ -13,12 +15,10 @@ export const isWatchingPayout = (row: PayoutRow | undefined, watched: ReadonlySe
 
 export const passivelyCheckingPayout = (transfer: ITransfer | undefined, watching: boolean) => {
   if (isObservedPayoutFinalizing(transfer)) return true;
-  if (!transfer || !watching) return false;
-  if (transfer.viewOnly) return true;
-  if (transfer.status === "submit-proofs") return false;
-  const hasSubmittedProof = transfer.status === "finalizing" && transfer.logs?.some((log) =>
-    log.status === "submit-proofs" && /^0x[\da-f]{64}$/i.test(log.payload?.data?.hash));
-  return !hasSubmittedProof;
+  if (transfer?.viewOnly && isNevmPayoutSubmitted(transfer)) return true;
+  // After the server withdraws a payout, keep using its fresh observations.
+  // The owner can still explicitly submit a proof if that step becomes actionable.
+  return Boolean(transfer && watching && (transfer.viewOnly || transfer.status !== "submit-proofs"));
 };
 
 export const observedPayoutPollInterval = (
@@ -31,7 +31,9 @@ export const observedPayoutPollInterval = (
   // Keep only visible, unresolved transfers. An orphan clears its hash but can
   // still be paid by a replacement relay while this page is open.
   watch.ids = new Set(rows.filter((row) => isWatchingPayout(row, watch.ids)).map((row) => row.id));
-  return watch.ids.size ? PAYOUT_FINALITY_POLL_MS : false;
+  const awaitingPayout = rows.some((row) => isNevmPayoutSubmitted(row) ||
+    (row.payoutLookupAvailable && row.status !== COMMON_STATUS.COMPLETED));
+  return watch.ids.size || awaitingPayout ? PAYOUT_FINALITY_POLL_MS : false;
 };
 
 export const isErrorLog = (log: ITransferLog) =>

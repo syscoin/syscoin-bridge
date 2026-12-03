@@ -318,6 +318,7 @@ describe("transfer save recovery", () => {
     const replacement = { ...included, payoutTransactionHash: `0x${"b".repeat(64)}` };
     renderProvider();
     expect(refetchInterval(orphaned)).toBe(false);
+    expect(refetchInterval({ ...orphaned, payoutLookupAvailable: true })).toBe(30_000);
     for (const detail of [included, orphaned, replacement]) {
       cachedTransfer = detail;
       expect(refetchInterval(detail)).toBe(30_000);
@@ -336,7 +337,8 @@ describe("transfer save recovery", () => {
     renderProvider();
     expect(refetchInterval(included)).toBe(30_000);
     detailQuery = { state: {} };
-    expect(refetchInterval({ ...included, payoutTransactionHash: undefined })).toBe(false);
+    expect(refetchInterval({ ...included, status: "submit-proofs", payoutTransactionHash: undefined })).toBe(false);
+    expect(refetchInterval({ ...included, payoutTransactionHash: undefined })).toBe(30_000);
     expect(refetchInterval(included)).toBe(30_000);
     detailQuery.state.error = new (require("utils/transfer-detail").TransferReadError)(404);
     expect(refetchInterval(included)).toBe(false);

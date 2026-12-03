@@ -76,10 +76,12 @@ describe("observing a proof already paid on NEVM", () => {
       address: manager, fromBlock: 101, toBlock: 120, topics: [event.topics[0], event.topics[1], [event.topics[2]]],
     });
     expect(mockEth.getTransaction).toHaveBeenCalledTimes(1);
-    const detail = applyObservedPayout(first, observed.get(first.id));
+    headers(101);
+    const included = (await reconcileObservedPayouts([first, other], mockEth as any)).get(first.id);
+    const detail = applyObservedPayout(first, included);
     expect(detail).toMatchObject({ status: "finalizing", payoutTransactionHash: hash });
     expect(detail.logs).toEqual(first.logs);
-    expect(applyObservedPayout({ ...first, logs: [] }, observed.get(first.id), true))
+    expect(applyObservedPayout({ ...first, logs: [] }, included, true))
       .toMatchObject({ status: "finalizing", payoutTransactionHash: hash, logs: [] });
   });
 
@@ -148,6 +150,104 @@ describe("observing a proof already paid on NEVM", () => {
     }
   });
 
+  it("verifies a saved relay hash for both history and detail without a proof anchor or historical index", async () => {
+    const submission = { status: "submit-proofs", payload: { data: { hash } } };
+    const pending = { ...row("saved-relay"), status: "finalizing", logs: [submission] } as Transfer;
+    const other = { ...row("unrelated-saved-relay", "0".repeat(64)), logs: [submission] } as Transfer;
+    const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
+    try {
+      headers(101);
+      mockEth.getPastLogs.mockRejectedValue(new Error("historical index unavailable"));
+      mockEth.getBlockNumber.mockRejectedValue(new Error("head unavailable"));
+      const page = await reconcileObservedPayouts([pending, other], mockEth as any);
+      expect(applyObservedPayout({ ...pending, logs: [] }, page.get(pending.id), true))
+        .toMatchObject({ status: "finalizing", payoutTransactionHash: hash, logs: [] });
+      expect(page.has(other.id)).toBe(false);
+      expect(mockEth.getTransaction).toHaveBeenCalledTimes(1);
+      expect(mockEth.getBlockNumber).not.toHaveBeenCalled();
+      expect(mockEth.getPastLogs).not.toHaveBeenCalled();
+      const detail = await reconcileObservedPayouts([pending], mockEth as any);
+      expect(applyObservedPayout(pending, detail.get(pending.id))).toMatchObject({ status: "finalizing", payoutTransactionHash: hash });
+      expect(save).not.toHaveBeenCalled();
+      headers(102);
+      const settled = await reconcileObservedPayouts([pending], mockEth as any);
+      expect(settled.get(pending.id)?.finalized).toBe(true);
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("discovers a different canonical relay after the saved relay is orphaned", async () => {
+    const pending = { ...row("saved-relay-replacement"), status: "finalizing", logs: [
+      ...row().logs, { status: "submit-proofs", payload: { data: { hash } } },
+    ] } as Transfer;
+    const replacement = `0x${"f".repeat(64)}`, canonical = `0x${"e".repeat(64)}`;
+    const replacementEvent = { ...event, transactionHash: replacement, blockHash: canonical, blockNumber: 109 };
+    const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
+    try {
+      headers(101);
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).get(pending.id)?.transactionHash).toBe(hash);
+      expect(mockEth.getPastLogs).not.toHaveBeenCalled();
+      headers(110, canonical);
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(false);
+      mockEth.getPastLogs.mockResolvedValue([event, replacementEvent]);
+      mockEth.getTransaction.mockResolvedValue({ ...tx, hash: replacement, blockHash: canonical });
+      mockEth.getTransactionReceipt.mockImplementation(async (id: string) => id === hash ? null : {
+        ...receipt, transactionHash: replacement, blockHash: canonical, blockNumber: 109, logs: [replacementEvent] });
+      const settled = await reconcileObservedPayouts([pending], mockEth as any);
+      expect(settled.get(pending.id)).toMatchObject({ transactionHash: replacement, finalized: true });
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("keeps a discovered receipt and a saved submission hash hidden until canonical inclusion is verified", async () => {
+    const pending = { ...row("first-canonical-check"), status: "finalizing", logs: [
+      ...row().logs, { status: "submit-proofs", payload: { data: { hash } } },
+    ] } as Transfer;
+    const save = jest.spyOn(TransferModel, "updateOne");
+    try {
+      mockEth.getBlock.mockImplementation(async (ref: string | number) =>
+        ref === `0x${anchor}` ? { number: 100, hash: ref } : null);
+      const unchecked = await reconcileObservedPayouts([pending], mockEth as any);
+      expect(unchecked.has(pending.id)).toBe(false);
+      expect(applyObservedPayout(pending, unchecked.get(pending.id))).not.toHaveProperty("payoutTransactionHash");
+      mockEth.getTransactionReceipt.mockResolvedValueOnce(null);
+      headers(101);
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(false);
+      const included = await reconcileObservedPayouts([pending], mockEth as any);
+      expect(included.get(pending.id)).toMatchObject({ transactionHash: hash, finalized: false });
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it.each([
+    ["missing", { ...receipt, logs: [] }],
+    ["removed", { ...receipt, logs: [{ ...event, removed: true }] }],
+    ["mismatched placement", { ...receipt, logs: [{ ...event, blockHash: hash }] }],
+    ["wrong amount", { ...receipt, logs: [{ ...event, data: mockEth.abi.encodeParameter("uint256", "1") }] }],
+    ["reverted", { ...receipt, status: false }],
+  ])("withdraws a verified inclusion on a fresh %s payout and keeps it hidden during a subsequent outage", async (label, invalid) => {
+    const pending = row(`invalid-current-${label}`);
+    const save = jest.spyOn(TransferModel, "updateOne");
+    try {
+      headers(101);
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(true);
+      mockEth.getTransactionReceipt.mockResolvedValue(invalid);
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(false);
+      mockEth.getTransactionReceipt.mockResolvedValue(null);
+      mockEth.getBlock.mockRejectedValue(new Error("header unavailable"));
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(false);
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      save.mockRestore();
+    }
+  });
+
   it("retains a provisional payout across a temporary discovery and finality outage", async () => {
     const clock = jest.spyOn(Date, "now").mockReturnValue(1_000);
     const save = jest.spyOn(TransferModel, "updateOne");
@@ -183,6 +283,25 @@ describe("observing a proof already paid on NEVM", () => {
     }
   });
 
+  it("shares an orphan observation between transfer detail and a history page during an RPC outage", async () => {
+    const pending = row("orphaned-across-views");
+    const page = [pending, row("page-neighbor", "0".repeat(64))];
+    const save = jest.spyOn(TransferModel, "updateOne");
+    try {
+      headers(101);
+      expect((await reconcileObservedPayouts(page, mockEth as any)).has(pending.id)).toBe(true);
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(true);
+      headers(105, hash);
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(false);
+      mockEth.getTransactionReceipt.mockResolvedValue(null);
+      mockEth.getBlock.mockRejectedValue(new Error("header unavailable"));
+      expect((await reconcileObservedPayouts(page, mockEth as any)).has(pending.id)).toBe(false);
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      save.mockRestore();
+    }
+  });
+
   it("keeps an orphan hidden during RPC loss and directly recovers its later re-inclusion without the index", async () => {
     const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
     try {
@@ -198,6 +317,8 @@ describe("observing a proof already paid on NEVM", () => {
       expect(save).not.toHaveBeenCalled();
       const included = { ...event, blockHash: hash, blockNumber: 108 };
       mockEth.getTransactionReceipt.mockResolvedValue({ ...receipt, blockHash: hash, blockNumber: 108, logs: [included] });
+      // A new receipt following a proven orphan needs its own canonical header.
+      expect((await reconcileObservedPayouts([txRow], mockEth as any)).has(txRow.id)).toBe(false);
       mockEth.getPastLogs.mockImplementation(async (filter: { toBlock: string | number }) => {
         if (filter.toBlock === "finalized") return [included];
         throw new Error("index unavailable");
@@ -306,6 +427,53 @@ describe("observing a proof already paid on NEVM", () => {
     expect(await getNevmPayoutFinality(mockEth as any, receipt)).toBe("orphaned");
   });
 
+  it("withdraws a prior inclusion when the finalized block at that height contradicts the receipt", async () => {
+    const pending = row("conflicting-finalized-header");
+    const save = jest.spyOn(TransferModel, "updateOne");
+    try {
+      headers(101);
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(true);
+      mockEth.getBlock.mockImplementation(async (ref: string | number) =>
+        ({ number: receipt.blockNumber, hash: ref === "finalized" ? hash : blockHash }));
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(false);
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("requires exact finality at or below a contradicted height after the relay temporarily moves higher", async () => {
+    const pending = row("oscillating-receipt"), higherHash = `0x${"f".repeat(64)}`;
+    const check = async () => (await reconcileObservedPayouts([pending], mockEth as any)).get(pending.id);
+    const moveReceipt = (blockNumber: number, blockHash: string) => mockEth.getTransactionReceipt.mockResolvedValue({
+      ...receipt, blockNumber, blockHash, logs: [{ ...event, blockNumber, blockHash }],
+    });
+    const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
+    try {
+      headers(101);
+      expect(await check()).toMatchObject({ blockNumber: 102, finalized: false });
+      mockEth.getBlock.mockImplementation(async (ref: string | number) =>
+        ({ number: 102, hash: ref === "finalized" ? hash : blockHash }));
+      expect(await check()).toBeUndefined();
+      moveReceipt(108, higherHash);
+      headers(null, higherHash);
+      expect(await check()).toMatchObject({ blockNumber: 108, finalized: false });
+      moveReceipt(101, higherHash);
+      expect(await check()).toBeUndefined();
+      headers(101, higherHash);
+      expect(await check()).toBeUndefined();
+      moveReceipt(102, blockHash);
+      headers(null);
+      expect(await check()).toBeUndefined();
+      expect(save).not.toHaveBeenCalled();
+      headers(102);
+      expect(await check()).toMatchObject({ blockNumber: 102, finalized: true });
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
   it("checks placement after the finalized read resolves so it sees an intervening reorg", async () => {
     let finishWatermark!: () => void;
     mockEth.getBlock.mockImplementation((ref: string | number) => {
@@ -321,19 +489,26 @@ describe("observing a proof already paid on NEVM", () => {
     expect(mockEth.getBlock.mock.calls).toEqual([["finalized"], [receipt.blockNumber]]);
   });
 
-  it("keeps a payout provisional when the node serving finalized logs disagrees with the receipt or cannot serve the range", async () => {
+  it("withdraws a payout when a finalized log positively identifies another block at the receipt height", async () => {
     const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
     const txRow = row("mixed-finalized-rpc");
     try {
-      mockEth.getPastLogs.mockImplementation(async (filter: { toBlock: string | number }) =>
-        filter.toBlock === "finalized" ? [{ ...event, blockHash: hash }] : [event]);
-      const mixed = await reconcileObservedPayouts([txRow], mockEth as any);
-      expect(mixed.get(txRow.id)).toMatchObject({ transactionHash: hash, finalized: false });
+      const otherEvent = { ...event, blockHash: `0x${"d".repeat(64)}`, transactionHash: `0x${"e".repeat(64)}` };
+      mockEth.getPastLogs.mockImplementation(async (filter: { toBlock: string | number }) => {
+        if (filter.toBlock === "finalized") throw new Error("Range too large");
+        return [event];
+      });
+      const provisional = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(provisional.get(txRow.id)).toMatchObject({ transactionHash: hash, finalized: false });
       expect(mockEth.getPastLogs).toHaveBeenCalledWith({
         fromBlock: receipt.blockNumber, toBlock: "finalized", address: manager, topics: event.topics,
       });
-      mockEth.getPastLogs.mockRejectedValue(new Error("Range too large"));
+      mockEth.getPastLogs.mockResolvedValue([{ ...otherEvent, transactionHash: "invalid" }]);
       expect((await reconcileObservedPayouts([txRow], mockEth as any)).get(txRow.id)?.finalized).toBe(false);
+      mockEth.getPastLogs.mockResolvedValue([otherEvent]);
+      expect((await reconcileObservedPayouts([txRow], mockEth as any)).has(txRow.id)).toBe(false);
+      mockEth.getPastLogs.mockRejectedValue(new Error("Range unavailable"));
+      expect((await reconcileObservedPayouts([txRow], mockEth as any)).has(txRow.id)).toBe(false);
       expect(save).not.toHaveBeenCalled();
       mockEth.getPastLogs.mockResolvedValue([event]);
       expect((await reconcileObservedPayouts([txRow], mockEth as any)).get(txRow.id)?.finalized).toBe(true);
@@ -425,7 +600,7 @@ describe("observing a proof already paid on NEVM", () => {
     const index = jest.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ result: [late] })));
     try {
       mockEth.getBlockNumber.mockResolvedValue(9010);
-      mockEth.getTransactionReceipt.mockResolvedValue({ ...receipt, blockNumber: late.blockNumber });
+      mockEth.getTransactionReceipt.mockResolvedValue({ ...receipt, blockNumber: late.blockNumber, logs: [late] });
       const otherRecipient = `0x${"5".repeat(40)}`;
       const other = row("second");
       other.nevmAddress = otherRecipient;
