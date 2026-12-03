@@ -12,12 +12,22 @@ import { isValidUtxoAccount } from "utils/utxo-account";
 import { isAddress } from "web3-utils";
 
 export class TransferValidationError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly status: 400 | 503 = 400) {
     super(message);
     this.name = "TransferValidationError";
     Object.setPrototypeOf(this, TransferValidationError.prototype);
   }
 }
+
+export const transferVerificationError = (error: unknown, message: string): TransferValidationError => {
+  if (error instanceof TransferValidationError) return error;
+  // syscoinjs-lib attaches the HTTP status to an exhausted Blockbook read.
+  if (error instanceof Error && "status" in error &&
+      (error.status === 429 || error.status === 503)) {
+    return new TransferValidationError("The network provider is temporarily unavailable.", 503);
+  }
+  return new TransferValidationError(message);
+};
 
 const assertValid: (valid: unknown, message: string) => asserts valid = (
   valid,

@@ -1093,6 +1093,14 @@ describe("canonical transfer progress", () => {
       await expect(canonicalizeTransferProgress(proofTransfer(burn))).rejects.toThrow("Canonical SPV proof is unavailable");
     });
 
+    it.each([429, 503])("reports Blockbook %i while verifying a submitted burn as temporarily unavailable", async (status) => {
+      const burn = wireTransaction("burn-sysx-nevm");
+      mockFetchRawTx.mockRejectedValue(Object.assign(new Error("Blockbook request failed"), { status }));
+      await expect(canonicalizeTransferProgress(transfer({
+        status: "confirm-burn-sysx", logs: [log("burn-sysx", { tx: burn.txid })],
+      }))).rejects.toMatchObject({ status: 503 });
+    });
+
     it("normalizes provider failures to a retryable validation failure", async () => {
       const burn = wireTransaction("burn-sysx-nevm");
       mockFetchRawTx.mockRejectedValue(new Error("RPC offline"));

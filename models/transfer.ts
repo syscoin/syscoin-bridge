@@ -23,6 +23,7 @@ const TransferLogSchema = new mongoose.Schema<ITransferLog>({
 
 const TransferHistoryEvidenceSchema = new mongoose.Schema<TransferHistoryEvidence>({
   sourceTransactionHash: { type: String, required: true },
+  payoutTransactionHash: String,
   nevmAddress: { type: String, required: true },
   utxoAddresses: { type: [String], required: true },
   utxoAccountHash: String,

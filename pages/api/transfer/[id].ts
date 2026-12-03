@@ -87,7 +87,7 @@ export const patchRequest = async (
       return res.status(409).json({ message: e.message });
     }
     if (e instanceof TransferValidationError) {
-      return res.status(400).json({ message: e.message });
+      return res.status(e.status).json({ message: e.message });
     }
     if (e instanceof TransferWriteUnauthorizedError) {
       return res.status(401).json({ message: e.message });

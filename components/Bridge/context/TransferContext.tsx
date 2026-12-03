@@ -1,3 +1,5 @@
+import { isWatchingPayout, ObservedPayoutWatch, observedPayoutPollInterval, passivelyCheckingPayout } from "utils/transfer-progress";
+import { TransferAccessError } from "utils/transfer-access";
 import { COMMON_STATUS, ITransfer } from "@contexts/Transfer/types";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { isPaliV2UtxoMode } from "@contexts/PaliWallet/network-query-policy";
@@ -8,6 +10,7 @@ import { UseMutateFunction, useMutation, useQuery, useQueryClient } from "react-
 import isTransfer from "utils/isTransfer";
 import {
   buildTransferPath,
+  patchTransferProgress,
   readTransferDetail,
   TransferReadError,
 } from "utils/transfer-detail";
@@ -25,6 +28,7 @@ export interface ITransferContext {
   transfer: ITransfer;
   saveTransfer: UseMutateFunction<ITransfer, unknown, ITransfer, unknown>;
   isSaving: boolean;
+  watchingPayout: boolean;
 }
 
 export const TransferContext = createContext<ITransferContext>(
@@ -49,6 +53,7 @@ export const TransferContextProvider: React.FC<
 > = ({ children, transfer: initialData }) => {
   const [isRetryingSave, setIsRetryingSave] = useState(false);
   const creation = useRef<PendingCreation>();
+  const payoutWatch = useRef<ObservedPayoutWatch>({ ids: new Set() });
   const { expectedChainId } = useNEVM();
   const { version, isEVMInjected, isBitcoinBased, switchTo } = usePaliWalletV2();
   const queryClient = useQueryClient();
@@ -62,6 +67,8 @@ export const TransferContextProvider: React.FC<
       queryFn: () =>
         readTransferDetail(initialData.id, getTransferWriteToken(initialData.id)),
       initialData,
+      refetchInterval: (detail, query) => observedPayoutPollInterval(payoutWatch.current, query,
+        detail && !(query.state.error instanceof TransferReadError && query.state.error.status === 404) ? [detail] : []),
       enabled:
         initialData.status !== "initialize" && initialData.id !== undefined,
       retry: (failureCount, error) =>
@@ -126,7 +133,7 @@ export const TransferContextProvider: React.FC<
           throw error;
         }
       }
-      const res = await fetch(url, {
+      const request: RequestInit = {
         method: "PATCH",
         credentials: "same-origin",
         redirect: "error",
@@ -139,12 +146,14 @@ export const TransferContextProvider: React.FC<
             ? { Authorization: `Bearer ${writeToken}` }
             : {}),
         },
-      });
+      };
+      const res = creating ? await fetch(url, request) : await patchTransferProgress(url, request);
       if (pendingCreation && creation.current === pendingCreation && res.status === 401) {
         // The challenge may have expired. The next explicit submit can sign
         // a fresh one. Transport failures retain the current authorization.
         creation.current = undefined;
       }
+      if (!creating && res.status === 401) throw new TransferAccessError(initialData.id);
       const jsonData = await res.json().catch(() => null);
       if (res.ok && isTransfer(jsonData) && jsonData.id === initialData.id) {
         if (pendingCreation && creation.current === pendingCreation) creation.current = undefined;
@@ -153,7 +162,9 @@ export const TransferContextProvider: React.FC<
       throw new Error(
         typeof jsonData?.message === "string"
           ? jsonData.message
-          : "Invalid transfer"
+          : res.status === 429 || res.status >= 500
+            ? "The bridge is temporarily unavailable. Please try again."
+            : "Invalid transfer"
       );
     },
     {
@@ -165,7 +176,7 @@ export const TransferContextProvider: React.FC<
   );
 
   if (
-    !transfer?.status &&
+    initialData.status !== COMMON_STATUS.INITIALIZE &&
     transferError instanceof TransferReadError &&
     transferError.status === 404
   ) {
@@ -177,11 +188,14 @@ export const TransferContextProvider: React.FC<
     );
   }
 
+  const watchingPayout = isWatchingPayout(transfer, payoutWatch.current.ids);
   return (
     <TransferContext.Provider
-      value={{ transfer: transfer ?? initialData, saveTransfer, isSaving }}
+      value={{ transfer: transfer ?? initialData, saveTransfer, isSaving, watchingPayout }}
     >
-      {(isSaving || isSaveError || isRetryingSave) &&
+      {transfer?.status !== COMMON_STATUS.COMPLETED && !transfer?.viewOnly &&
+      !passivelyCheckingPayout(transfer, watchingPayout) &&
+      (isSaving || isSaveError || isRetryingSave) &&
       unsavedTransfer &&
       initialData.status !== COMMON_STATUS.INITIALIZE ? (
         <Alert

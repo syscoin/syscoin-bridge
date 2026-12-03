@@ -1,6 +1,7 @@
 import { Typography } from "@mui/material";
 import { GridColDef } from "@mui/x-data-grid";
-import { getTransferSourceAsset } from "utils/transfer-progress";
+import ReceivedNevmPayout from "components/Bridge/Steps/ReceivedNevmPayout";
+import { getTransferSourceAsset, isNevmPayoutSubmitted, isObservedPayoutFinalizing } from "utils/transfer-progress";
 
 const formatStatus = (value: unknown) =>
   String(value)
@@ -51,7 +52,10 @@ export const TRANSFER_COLUMNS: GridColDef[] = [
   {
     field: "status",
     headerName: "Status",
-    renderCell: ({ value }) => {
+    renderCell: ({ value, row }) => {
+      if (isObservedPayoutFinalizing(row)) {
+        return <ReceivedNevmPayout transactionHash={row.payoutTransactionHash} compact />;
+      }
       let color = "inherit";
       if (value === "completed") {
         color = "green";
@@ -61,7 +65,7 @@ export const TRANSFER_COLUMNS: GridColDef[] = [
       }
       return (
         <Typography variant="body1" color={color}>
-          {formatStatus(value)}
+          {isNevmPayoutSubmitted(row) ? "Payout pending" : formatStatus(value)}
         </Typography>
       );
     },

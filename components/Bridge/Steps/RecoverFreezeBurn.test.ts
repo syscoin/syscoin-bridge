@@ -4,6 +4,11 @@ import { join } from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { TRANSFER_COLUMNS } from "components/Transfer/columns";
+import ReceivedNevmPayout from "./ReceivedNevmPayout";
+jest.mock("@contexts/useConstants", () => ({
+  useConstants: () => ({ constants: { explorer: { nevm: "https://explorer.example" } } }),
+}));
 let hash = "", mutation: any, options: any;
 const recover = jest.fn<any>(), mutate = jest.fn<any>(), cache = jest.fn<any>();
 const compiled = ts.transpileModule(readFileSync(join(__dirname, "RecoverFreezeBurn.tsx"), "utf8"), {
@@ -87,19 +92,74 @@ describe("persisted error recovery routing", () => {
   const recover = () => null;
   const steps = new Map<string, () => null>();
   let transfer: any;
+  let watchingPayout: boolean;
+  beforeEach(() => { watchingPayout = false; });
   const code = ts.transpileModule(readFileSync(join(__dirname, "../StepSwitch.tsx"), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
   const switchExports: any = {};
   new Function("require", "exports", code)((name: string) => {
-    if (name === "./context/TransferContext") return { useTransfer: () => ({ transfer }) };
+    if (name === "./context/TransferContext") return { useTransfer: () => ({ transfer, watchingPayout }) };
     if (name === "./Steps/RecoverFreezeBurn") return { __esModule: true, default: recover };
+    if (name === "./Steps/ReceivedNevmPayout") return { __esModule: true, default: ReceivedNevmPayout };
     if (name.startsWith("./Steps/")) {
       if (!steps.has(name)) steps.set(name, () => null);
       return { __esModule: true, default: steps.get(name) };
     }
     return require(name);
   }, switchExports);
+  it.each([false, true])("shows an included payout and its explorer link without wallet or save controls (viewOnly=%s)", (viewOnly) => {
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing",
+      payoutTransactionHash: `0x${"a".repeat(64)}`, viewOnly, logs: [] };
+    const received = switchExports.default({});
+    expect(received.type).toBe(ReceivedNevmPayout);
+    const html = renderToStaticMarkup(received);
+    expect(html).toContain(">Received<");
+    expect(html).toContain(`href="https://explorer.example/tx/${transfer.payoutTransactionHash}"`);
+    expect(html).not.toContain("View only");
+    expect(html).not.toContain("<button");
+    transfer = { ...transfer, status: "completed" };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/CompleteSysToNevm"));
+  });
+
+  it("links Received in history only while a payout is observed", () => {
+    const row = { type: "sys-to-nevm", status: "finalizing", payoutTransactionHash: `0x${"a".repeat(64)}` };
+    const renderStatus = TRANSFER_COLUMNS.find((column) => column.field === "status")!.renderCell!;
+    const html = (current: typeof row | Omit<typeof row, "payoutTransactionHash">) =>
+      renderToStaticMarkup(renderStatus({ row: current, value: current.status } as any) as React.ReactElement);
+    expect(html(row)).toContain(`href="https://explorer.example/tx/${row.payoutTransactionHash}"`);
+    expect(html(row)).toContain(">Received<");
+    expect(html({ type: "sys-to-nevm", status: "submit-proofs" })).not.toContain("href=");
+    expect(html({ type: "sys-to-nevm", status: "finalizing" })).not.toContain(">Received<");
+  });
+
+  it("preserves the wallet's confirmation screen for an ordinary proof submission", () => {
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing", logs: [] };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/ConfirmNEVMTransaction"));
+  });
+
+  it("keeps read-only orphans passive and retains the submitted proof's explicit wallet action for its owner", () => {
+    watchingPayout = true;
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "submit-proofs", viewOnly: true, logs: [] };
+    const html = renderToStaticMarkup(switchExports.default({}));
+    expect(html).toContain("Checking NEVM for the payout");
+    expect(html).not.toContain("<button");
+    transfer = { ...transfer, viewOnly: false };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/SubmitProofs"));
+    transfer = { ...transfer, status: "finalizing" };
+    expect(renderToStaticMarkup(switchExports.default({}))).toContain("Checking NEVM for the payout");
+  });
+
+  it("keeps a previously observed orphan off screen even when the owner has a saved proof hash", () => {
+    watchingPayout = true;
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing", logs: [
+      { status: "submit-proofs", payload: { data: { hash: `0x${"b".repeat(64)}` } } },
+    ] };
+    expect(renderToStaticMarkup(switchExports.default({}))).toContain("Checking NEVM for the payout");
+    transfer.viewOnly = true;
+    expect(renderToStaticMarkup(switchExports.default({}))).toContain("Checking NEVM for the payout");
+  });
+
   it("offers only recovery, not new signing, for a persisted NEVM error", () => {
     transfer = { type: "nevm-to-sys", status: "error", id: "transfer-1", logs: [], freezeRecoveryAllowed: true };
     const element = switchExports.default({});

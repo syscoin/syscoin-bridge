@@ -1,9 +1,21 @@
+import type { TransferType } from "@contexts/Transfer/types";
+
 export type ConnectValidateDraft = {
   amount?: string;
   nevmAddress: string;
   utxoAddress: string;
   utxoXpub: string;
   utxoAssetType?: "sys" | "sysx";
+};
+
+export const getSelectedSourceAsset = (
+  direction: TransferType,
+  selectedUtxoAsset: unknown
+): "sys" | "sysx" | undefined => {
+  if (direction === "nevm-to-sys") return "sys";
+  if (selectedUtxoAsset === "sys" || selectedUtxoAsset === "sysx") {
+    return selectedUtxoAsset;
+  }
 };
 
 type DraftStorageReader = Pick<Storage, "getItem">;

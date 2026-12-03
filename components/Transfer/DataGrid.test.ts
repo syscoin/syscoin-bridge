@@ -3,6 +3,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import React from "react";
 import ts from "typescript";
+import type { ObservedPayoutWatch } from "utils/transfer-progress";
 
 let page: number;
 let queryResult: {
@@ -12,6 +13,9 @@ let queryResult: {
 };
 let loadHistory: (context: { signal?: AbortSignal }) => Promise<unknown>;
 let queryKey: unknown;
+let refetchInterval: (history?: { transfers: unknown[] }) => number | false;
+let activeQuery: { state: { data?: { transfers: unknown[] } } };
+const payoutWatch = { current: { ids: new Set<string>() } as ObservedPayoutWatch };
 const setPage = jest.fn<(page: number) => void>();
 
 // Compile JSX for this component in the Jest node environment.
@@ -24,10 +28,15 @@ const compiled = ts.transpileModule(readFileSync(join(__dirname, "DataGrid.tsx")
 }).outputText;
 const componentExports: Record<string, any> = {};
 new Function("require", "exports", compiled)((name: string) => {
-  if (name === "react") return { ...React, useState: () => [page, setPage] };
+  if (name === "react") return { ...React, useState: () => [page, setPage], useRef: () => payoutWatch };
   if (name === "react-query") {
     return {
-      useQuery: (key: unknown, query: typeof loadHistory) => {
+      useQuery: (key: unknown, query: typeof loadHistory, options: { refetchInterval: (data: unknown, query: typeof activeQuery) => number | false }) => {
+        if (JSON.stringify(key) !== JSON.stringify(queryKey)) activeQuery = { state: {} };
+        refetchInterval = (data) => {
+          activeQuery.state.data = data;
+          return options.refetchInterval(queryResult.data, activeQuery);
+        };
         queryKey = key;
         loadHistory = query;
         return queryResult;
@@ -40,10 +49,10 @@ new Function("require", "exports", compiled)((name: string) => {
 }, componentExports);
 
 const localItems = [{ id: "local-transfer" }];
-const renderGrid = () => componentExports.default({
+const renderGrid = (xpub = "private-account") => componentExports.default({
   nevm: "nevm-account",
   utxoAddress: "syscoin-address",
-  utxoXpub: "private-account",
+  utxoXpub: xpub,
   version: "v2",
   isFullyConnected: true,
   items: localItems,
@@ -53,6 +62,8 @@ describe("wallet transfer history", () => {
   beforeEach(() => {
     page = 1;
     queryResult = {};
+    queryKey = undefined;
+    payoutWatch.current = { ids: new Set() };
     setPage.mockClear();
   });
 
@@ -82,6 +93,56 @@ describe("wallet transfer history", () => {
       }),
     }));
     expect(JSON.stringify(queryKey)).not.toContain("private-account");
+  });
+
+  it("polls one visible history page only while a payout on it awaits finality", () => {
+    const observed = { id: "paid", type: "sys-to-nevm", status: "finalizing", payoutTransactionHash: `0x${"a".repeat(64)}` };
+    queryResult = { data: { transfers: [observed], hasMore: false }, isFetching: true };
+    const [, , grid] = renderGrid().props.children;
+    expect(grid.props.loading).toBeFalsy();
+    expect(refetchInterval(queryResult.data)).toBe(30_000);
+    expect(refetchInterval({ transfers: [{ ...observed, status: "completed" }] })).toBe(false);
+    expect(refetchInterval({ transfers: [{ ...observed, payoutTransactionHash: undefined }] })).toBe(30_000);
+    expect(refetchInterval({ transfers: [{ ...observed, type: "nevm-to-sys", payoutTransactionHash: undefined }] })).toBe(false);
+    expect(refetchInterval()).toBe(false);
+    queryResult.error = new Error("Refresh unavailable");
+    expect(renderGrid().props.children[2].props.rows).toEqual([observed]);
+  });
+
+  it("keeps checking the same page through an orphan and a winning replacement, then stops", () => {
+    const row = { id: "paid", type: "sys-to-nevm", status: "submit-proofs" };
+    const unrelated = { ...row, id: "unrelated" };
+    const included = { ...row, status: "finalizing", payoutTransactionHash: `0x${"a".repeat(64)}` };
+    const replacement = { ...included, payoutTransactionHash: `0x${"b".repeat(64)}` };
+    renderGrid();
+    expect(refetchInterval({ transfers: [row, unrelated] })).toBe(false);
+    expect(refetchInterval({ transfers: [{ ...row, payoutLookupAvailable: true }] })).toBe(30_000);
+    expect(payoutWatch.current.ids.size).toBe(0);
+    for (const visible of [included, row, replacement]) {
+      expect(refetchInterval({ transfers: [visible, unrelated] })).toBe(30_000);
+      expect(Array.from(payoutWatch.current.ids)).toEqual([row.id]);
+    }
+    expect(refetchInterval({ transfers: [{ ...replacement, status: "completed" }, unrelated] })).toBe(false);
+    expect(refetchInterval({ transfers: [row] })).toBe(false);
+  });
+
+  it("forgets payouts removed from the page or when the page or account changes", () => {
+    const row = { id: "paid", type: "sys-to-nevm", status: "submit-proofs" };
+    const watched = { transfers: [{ ...row, status: "finalizing", payoutTransactionHash: `0x${"a".repeat(64)}` }] };
+    queryResult.data = { ...watched, hasMore: true };
+    renderGrid();
+    expect(refetchInterval(watched)).toBe(30_000);
+    expect(refetchInterval({ transfers: [] })).toBe(false);
+    expect(refetchInterval({ transfers: [row] })).toBe(false);
+    expect(refetchInterval(watched)).toBe(30_000);
+    page = 2;
+    renderGrid();
+    // React Query still displays the last page until the new request finishes.
+    expect(refetchInterval()).toBe(false);
+    expect(refetchInterval({ transfers: [row] })).toBe(false);
+    expect(refetchInterval(watched)).toBe(30_000);
+    renderGrid("different-account");
+    expect(refetchInterval({ transfers: [row] })).toBe(false);
   });
 
   it("retains local history when a remote page fails", () => {
