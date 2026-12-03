@@ -21,8 +21,9 @@ const verifyNevmContractSignature = async (
     const hash = `0x${hashPersonalMessage(Buffer.from(message, "utf8")).toString("hex")}`;
     const args = eth.abi.encodeParameters(["bytes32", "bytes"], [hash, signature]);
     const data = `0x1626ba7e${args.slice(2)}`;
-    // Budget for wallet validation and up to 40 gas per calldata byte on forks with a calldata floor.
-    const gas = 250_000 + 40 * ((data.length - 2) / 2);
+    // Larger multisig proofs cost more to verify as well as to transmit. Cap the work of each RPC.
+    const calldataBytes = (data.length - 2) / 2;
+    const gas = Math.min(3_000_000, 250_000 + 100 * calldataBytes);
     const result = await eth.call({
       to: address,
       data,
