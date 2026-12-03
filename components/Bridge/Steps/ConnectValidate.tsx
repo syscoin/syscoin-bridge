@@ -29,7 +29,7 @@ import {
 import { Box, Typography } from "@mui/material";
 
 import { useTransfer } from "../context/TransferContext";
-import type { ConnectValidateDraft } from "../connect-validate-draft";
+import { getSelectedSourceAsset, type ConnectValidateDraft } from "../connect-validate-draft";
 import BridgeLoading from "../Loading";
 import { ConnectValidateAgreeToTermsCheckbox } from "./ConnectValidate/AgreeToTermsCheckbox";
 import { ConnectValidateAmountField } from "./ConnectValidate/AmountField";
@@ -200,18 +200,17 @@ const BridgeConnectValidateStep: React.FC<
   });
   const nevmBalance = useNevmBalanceBaseUnits(nevmAddress);
 
-  const useSysx = utxoAssetType === "sysx";
+  const fromUtxo = transfer.type === "sys-to-nevm";
+  const sourceAsset = getSelectedSourceAsset(transfer.type, utxoAssetType);
+  const useSysx = sourceAsset === "sysx";
 
   const maxUtxoBalance = useSysx ? sysxBalance.data : utxoBalance.data;
   const maxBalance =
-    transfer.type === "sys-to-nevm" ? maxUtxoBalance : nevmBalance.data;
+    fromUtxo ? maxUtxoBalance : nevmBalance.data;
   const maximumBaseUnits = getTransferableSyscoinBaseUnits({
     balanceBaseUnits: maxBalance ?? "0",
-    balanceDecimals: transfer.type === "sys-to-nevm" ? 8 : 18,
-    reserveBaseUnits:
-      transfer.type === "sys-to-nevm" && useSysx
-        ? "0"
-        : toSyscoinBaseUnits(MIN_GAS_AMOUNT.toString()),
+    balanceDecimals: fromUtxo ? 8 : 18,
+    reserveBaseUnits: useSysx ? "0" : toSyscoinBaseUnits(MIN_GAS_AMOUNT.toString()),
   });
 
   const modifiedTransfer = { ...transfer, amount, utxoAddress, utxoXpub, nevmAddress };
@@ -222,11 +221,9 @@ const BridgeConnectValidateStep: React.FC<
       ...transfer,
       amount,
       ...rest,
+      utxoAssetType: sourceAsset,
       useSysx,
-      status:
-        useSysx && transfer.type === "sys-to-nevm"
-          ? SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX
-          : successStatus,
+      status: useSysx ? SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX : successStatus,
     };
     saveTransfer(modifiedTransfer, {
       onSuccess: (transfer) => {
