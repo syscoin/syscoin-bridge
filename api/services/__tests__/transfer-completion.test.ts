@@ -250,6 +250,11 @@ describe("canonical transfer completion", () => {
       expect(mockAssertMintEligible).toHaveBeenCalledWith(transfer("nevm-to-sys"));
     });
 
+    it("reports Blockbook throttling at the final burn check as temporarily unavailable", async () => {
+      mockFetchRawTx.mockRejectedValue(Object.assign(new Error("Rate limited"), { status: 429 }));
+      await expect(assertTransferCompleted(transfer("nevm-to-sys"))).rejects.toMatchObject({ status: 503 });
+    });
+
     it("accepts native payout with SYSX change created by overage coin selection", async () => {
       const burn = mixedDestinationBurn();
       mockFetchRawTx.mockImplementation(async (_url: string, hash: string) => hash === mintHash ? mint() : burn);

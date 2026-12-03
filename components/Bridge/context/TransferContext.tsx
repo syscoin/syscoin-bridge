@@ -8,6 +8,7 @@ import { UseMutateFunction, useMutation, useQuery, useQueryClient } from "react-
 import isTransfer from "utils/isTransfer";
 import {
   buildTransferPath,
+  patchTransferProgress,
   readTransferDetail,
   TransferReadError,
 } from "utils/transfer-detail";
@@ -126,7 +127,7 @@ export const TransferContextProvider: React.FC<
           throw error;
         }
       }
-      const res = await fetch(url, {
+      const request: RequestInit = {
         method: "PATCH",
         credentials: "same-origin",
         redirect: "error",
@@ -139,7 +140,8 @@ export const TransferContextProvider: React.FC<
             ? { Authorization: `Bearer ${writeToken}` }
             : {}),
         },
-      });
+      };
+      const res = creating ? await fetch(url, request) : await patchTransferProgress(url, request);
       if (pendingCreation && creation.current === pendingCreation && res.status === 401) {
         // The challenge may have expired. The next explicit submit can sign
         // a fresh one. Transport failures retain the current authorization.
@@ -153,7 +155,9 @@ export const TransferContextProvider: React.FC<
       throw new Error(
         typeof jsonData?.message === "string"
           ? jsonData.message
-          : "Invalid transfer"
+          : res.status === 429 || res.status >= 500
+            ? "The bridge is temporarily unavailable. Please try again."
+            : "Invalid transfer"
       );
     },
     {

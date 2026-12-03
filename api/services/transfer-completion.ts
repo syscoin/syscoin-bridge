@@ -9,7 +9,7 @@ import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { assertFreezeBurnMatchesTransfer } from "./sponsor-utxo-eligibility";
-import { TransferValidationError } from "./transfer-validation";
+import { TransferValidationError, transferVerificationError } from "./transfer-validation";
 
 // The Syscoin decoder is the same dependency used internally by syscoinjs-lib.
 const { bufferUtils } = require("syscointx-js") as {
@@ -220,7 +220,6 @@ export const assertTransferCompleted = async (transfer: ITransfer): Promise<void
       await assertNevmToSysCompleted(transfer, amount);
     }
   } catch (error) {
-    if (error instanceof TransferValidationError) throw error;
-    throw new TransferValidationError("Unable to verify transfer completion; retry once its transactions are confirmed");
+    throw transferVerificationError(error, "Unable to verify transfer completion; retry once its transactions are confirmed");
   }
 };

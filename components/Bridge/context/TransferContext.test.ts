@@ -110,7 +110,7 @@ describe("transfer save recovery", () => {
     mockRefetch.mockResolvedValue({ data: persisted, isError: false });
     mutation = { isLoading: false, isError: false, variables: undefined };
   });
-  afterEach(() => { jest.restoreAllMocks(); });
+  afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
   it("resumes from a private capability without requiring an xpub in the detail response", async () => {
     mockGetWriteToken.mockReturnValue("original-capability");
@@ -209,6 +209,64 @@ describe("transfer save recovery", () => {
       body: JSON.stringify(saved),
       headers: { Authorization: "Bearer original-capability", "Content-Type": "application/json" },
     }));
+  });
+
+  it("waits for a rate limit then saves the exact burn without requesting another signature", async () => {
+    jest.useFakeTimers();
+    const tx = "b".repeat(64);
+    const saved = { ...createdTransfer, status: "confirm-burn-sysx",
+      logs: [{ date: Date.now(), status: "burn-sysx", payload: { data: { tx }, message: "Burn SYSX" } }] };
+    mockGetWriteToken.mockReturnValue("original-capability");
+    const fetchMock = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "3" } }))
+      .mockRejectedValueOnce(new TypeError("Network connection lost"))
+      .mockResolvedValueOnce(new Response(JSON.stringify(saved)));
+    renderProvider();
+
+    const saving = saveTransfer(saved);
+    await jest.advanceTimersByTimeAsync(2999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(2000);
+    await expect(saving).resolves.toEqual(saved);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      method: "PATCH", body: JSON.stringify(saved), headers: { Authorization: "Bearer original-capability" },
+    });
+    expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+    expect(fetchMock.mock.calls[2]).toEqual(fetchMock.mock.calls[0]);
+    expect(mockAuthorizeCreation).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 401, 403, 409])("immediately reports a terminal %i without resaving", async (status) => {
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ message: "Cannot save transfer" }), { status })
+    );
+    renderProvider();
+    await expect(saveTransfer(pending)).rejects.toThrow("Cannot save transfer");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("respects an advertised cooldown beyond the automatic retry window", async () => {
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ message: "Rate limited" }), { status: 429, headers: { "Retry-After": "120" } })
+    );
+    renderProvider();
+    await expect(saveTransfer(pending)).rejects.toThrow("Rate limited");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds retries while the evidence provider remains unavailable", async () => {
+    jest.useFakeTimers();
+    const fetchMock = jest.spyOn(global, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ message: "Provider unavailable" }), { status: 503 })
+    );
+    renderProvider();
+    const failure = expect(saveTransfer(pending)).rejects.toThrow("Provider unavailable");
+    await jest.runAllTimersAsync();
+    await failure;
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it("renders the existing persisted step normally", () => {

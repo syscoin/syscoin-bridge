@@ -18,7 +18,7 @@ import {
 } from "./transfer-completion";
 import { getCanonicalProof } from "./sponsor-proof";
 import { getVerifiedFreezeBurnReceipt } from "./sponsor-utxo-eligibility";
-import { TransferValidationError } from "./transfer-validation";
+import { TransferValidationError, transferVerificationError } from "./transfer-validation";
 import { isErrorLog, routeSteps, stepForStatus, logProgressFloor } from "utils/transfer-progress";
 export { verifiedTransferProgressStatus } from "utils/transfer-progress";
 
@@ -393,8 +393,7 @@ export const canonicalizeTransferProgress = async (
     }
     return result;
   } catch (error) {
-    if (error instanceof TransferValidationError) throw error;
-    throw new TransferValidationError("Unable to verify transfer progress; retry saving once its transactions are available");
+    throw transferVerificationError(error, "Unable to verify transfer progress; retry saving once its transactions are available");
   }
 };
 
