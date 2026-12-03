@@ -11,6 +11,15 @@ const blockhash = "ab".repeat(32);
 const read = () => getLiveUtxoTransaction("https://blockbook.example", txid, AbortSignal.timeout(5000));
 afterEach(() => { jest.restoreAllMocks(); });
 
+it("rejects invalid transaction IDs before reading from the configured Blockbook", async () => {
+  const fetch = jest.spyOn(global, "fetch");
+  for (const invalid of ["", "not-a-txid", txid + "/extra"]) {
+    await expect(getLiveUtxoTransaction("https://blockbook.example", invalid, AbortSignal.timeout(5000)))
+      .rejects.toThrow("Invalid Syscoin transaction ID");
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("distinguishes Core mempool, active-chain, disconnected and missing transactions", async () => {
   const fetch = jest.spyOn(global, "fetch");
   fetch.mockResolvedValueOnce(Response.json(data));

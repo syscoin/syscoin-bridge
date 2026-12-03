@@ -5,9 +5,14 @@ type LiveUtxoTransaction = { txid: string; hex: string; confirmations: number };
 export async function getCoreUtxoTransaction(
   blockbook: string, txid: string, signal: AbortSignal
 ): Promise<(LiveUtxoTransaction & { active: boolean }) | undefined> {
+  if (typeof txid !== "string" || txid.length !== 64 || !/^[0-9a-f]{64}$/.test(txid)) {
+    throw new Error("Invalid Syscoin transaction ID");
+  }
   // Blockbook forwards tx-specific to Core, but the public CDN also caches confirmations.
   // A unique GET URL bypasses that cache without triggering a browser CORS preflight.
-  const url = new URL(`${blockbook}/api/v2/tx-specific/${txid}`);
+  const url = new URL(blockbook);
+  url.pathname = url.pathname.replace(/\/$/, "") + "/api/v2/tx-specific/" + encodeURIComponent(txid);
+  url.search = "";
   url.searchParams.set("live", crypto.randomUUID());
   const response = await fetch(url.toString(), {
     cache: "no-store", redirect: "error", signal,
