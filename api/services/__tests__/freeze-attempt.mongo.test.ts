@@ -118,7 +118,7 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
     await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
     await service.updateFreezeAttempt(transfer.id, "dispatch", first, token);
     const hash = "0x" + "ea".repeat(32);
-    const receipt = { transactionHash: hash, ...(format === "P2MR" && { freezeLogIndex: 1, firstFreezeLogIndex: 1 }) } as
+    const receipt = { transactionHash: hash } as
       Awaited<ReturnType<typeof eligibility.getVerifiedFreezeBurnReceipt>>;
     jest.spyOn(eligibility, "getVerifiedFreezeBurnReceipt").mockResolvedValue(receipt);
     const recovered = await service.recoverFreezeBurn(transfer.id, hash, token);

@@ -24,7 +24,7 @@ import {
   verifiedTransferProgressStatus,
   type TransferHistoryEvidence,
 } from "./transfer-progress";
-import { getVerifiedFreezeBurnReceipt, savedFreezeSelector } from "./sponsor-utxo-eligibility";
+import { getVerifiedFreezeBurnReceipt } from "./sponsor-utxo-eligibility";
 import { continueNevmTransferAfterError, isErrorLog, knownTransferProgressStatus } from "utils/transfer-progress";
 
 export class TransferWriteUnauthorizedError extends Error {
@@ -288,51 +288,30 @@ export class TransferService {
   }
 
   async recoverFreezeBurn(
-    id: string, suppliedHash: string, writeTokens?: WriteTokenCandidates, freezeLogIndex?: number
+    id: string, suppliedHash: string, writeTokens?: WriteTokenCandidates
   ): Promise<ITransfer> {
     const existing = await this.getAuthorizedTransfer(id, writeTokens);
     if (!/^0x[0-9a-f]{64}$/i.test(suppliedHash)) {
       throw new TransferValidationError("Invalid freeze and burn transaction hash");
     }
-    let hash = suppliedHash.toLowerCase();
+    const hash = suppliedHash.toLowerCase();
     const sourceLogs = existing.logs.filter((log) =>
       log.status === ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS && log.payload.data.hash
     );
     const receiptLogs = existing.logs.filter((log) =>
       log.status === ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_FREEZE_BURN_SYS && log.payload.data.transactionHash
     );
-    let savedSelector;
-    try {
-      savedSelector = savedFreezeSelector(existing);
-    } catch {
-      throw new TransferWriteConflictError();
-    }
-    const { freezeLogIndex: savedIndex, userOpHash: savedOp } = savedSelector;
-    if (savedIndex !== undefined && freezeLogIndex !== undefined && savedIndex !== freezeLogIndex) throw new TransferWriteConflictError();
     const savedHashes = new Set([...sourceLogs.map(log => log.payload.data.hash), ...receiptLogs.map(log => log.payload.data.transactionHash)]
       .map(value => String(value).toLowerCase()));
     if (savedHashes.size > 1) throw new TransferWriteConflictError();
     const savedHash = savedHashes.values().next().value;
-    if (savedOp === hash && savedHash) hash = savedHash;
-    const verify = async () => {
-      try {
-        return await getVerifiedFreezeBurnReceipt(existing, hash, { freezeLogIndex: savedIndex ?? freezeLogIndex, userOpHash: savedOp });
-      } catch (error) {
-        throw new TransferValidationError(error instanceof Error ? error.message : "Unable to verify freeze and burn");
-      }
-    };
-    let receipt: Awaited<ReturnType<typeof getVerifiedFreezeBurnReceipt>> | undefined;
     if (existing.type !== "nevm-to-sys" || existing.version !== "v2") {
       throw new TransferValidationError("Recovery is only available for V2 NEVM to SYS transfers");
     }
     if (existing.status === COMMON_STATUS.ERROR && existing.freezeRecoveryAllowed !== true) {
       throw new TransferWriteConflictError();
     }
-    if (savedHash && savedHash !== hash) {
-      if (!existing.paymentCommitment) throw new TransferWriteConflictError();
-      receipt = await verify();
-      if (receipt.transactionHash.toLowerCase() !== savedHash) throw new TransferWriteConflictError();
-    }
+    if (savedHash && savedHash !== hash) throw new TransferWriteConflictError();
     // A repeated recovery must not reset later progress or rewrite any logs.
     const recoverable = new Set<string>([ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS,
       ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_FREEZE_BURN_SYS, COMMON_STATUS.ERROR]);
@@ -345,15 +324,16 @@ export class TransferService {
     if (!recoverable.has(existing.status)) {
       throw new TransferWriteConflictError();
     }
-    receipt ??= await verify();
-    hash = receipt.transactionHash.toLowerCase();
+    let receipt: Awaited<ReturnType<typeof getVerifiedFreezeBurnReceipt>>;
+    try {
+      receipt = await getVerifiedFreezeBurnReceipt(existing, hash);
+    } catch (error) {
+      throw new TransferValidationError(error instanceof Error ? error.message : "Unable to verify freeze and burn");
+    }
     const date = Date.now();
     const logs = [...existing.logs];
     if (!sourceLogs.length) logs.push({ status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS,
-      date, payload: { message: "Freeze and burn SYS", data: { hash,
-        ...(receipt.freezeLogIndex !== undefined && { freezeLogIndex: receipt.freezeLogIndex }),
-        ...(receipt.userOpHash && { userOpHash: receipt.userOpHash }),
-      } } });
+      date, payload: { message: "Freeze and burn SYS", data: { hash } } });
     if (!receiptLogs.length) logs.push({ status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_FREEZE_BURN_SYS,
       date: date + 1, payload: { message: "Confirm NEVM Transaction", data: receipt } });
     // Normal canonicalization, capability checks and version CAS remain the only writer.
@@ -404,7 +384,9 @@ export class TransferService {
         creation.chargeContractVerification ?? creation.charge
       ))) {
         throw new TransferWriteUnauthorizedError(
-          "Transfer authorization is invalid or expired. Sign with the selected NEVM wallet. Smart wallets must be deployed."
+          transfer.type === "nevm-to-sys" && transfer.paymentCommitment !== undefined
+            ? "Start the transfer again and sign with the ordinary NEVM account sending the deposit."
+            : "Transfer authorization is invalid or expired. Sign with the selected NEVM wallet. Smart wallets must be deployed."
         );
       }
       // A challenge can straddle activation while the NEVM wallet is signing.

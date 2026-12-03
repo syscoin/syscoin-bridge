@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { hashPersonalMessage } from "ethereumjs-util";
+import { ecsign, hashPersonalMessage, privateToAddress, toRpcSig } from "ethereumjs-util";
 import Web3 from "web3";
 import { withContractVerificationSlot } from "api/services/contract-verification-limit";
 import { TransferCreateLimitError } from "api/services/transfer-create-quota";
@@ -41,7 +41,7 @@ describe("NEVM contract wallet verification", () => {
     await expect(verifyNevmContractSignature(address, message, signature, "0x39")).resolves.toBe(true);
     const digest = hashPersonalMessage(Buffer.from(message)).toString("hex");
     expect(mockCall).toHaveBeenCalledWith({
-      to: address, data: expect.stringMatching(new RegExp(`^0x1626ba7e${digest}`)), gas: Web3.utils.numberToHex(269_600),
+      to: address, data: expect.stringMatching(new RegExp(`^0x1626ba7e${digest}`)), gas: Web3.utils.numberToHex(250_000),
     }, "latest");
   });
 
@@ -105,6 +105,27 @@ describe("NEVM contract wallet verification", () => {
       else process.env.CHAIN_ID = originalChainId;
     });
 
+    it("requires the P2MR deposit source to sign its own transfer challenge", async () => {
+      const key = Buffer.alloc(32, 1);
+      const payout = "sys1zxermul2p9yqra378jlsw4pmqvtnvag7laya7pd4cplzu8tljy47qdvp2w7";
+      const deposit = { ...transfer, nevmAddress: "0x" + privateToAddress(key).toString("hex"),
+        utxoAddress: payout, utxoXpub: payout, paymentCommitment: "11".repeat(32) };
+      const { challenge, message } = issueTransferCreationAuthorization(deposit, origin, token);
+      const check = (signedMessage: string) =>
+        verifyTransferCreationAuthorization(deposit, origin, token, { challenge, signedMessage }, charge);
+      const sign = (signingKey: Buffer) => {
+        const { v, r, s } = ecsign(hashPersonalMessage(Buffer.from(message)), signingKey);
+        return toRpcSig(v, r, s);
+      };
+      mockCall.mockResolvedValue("0x1626ba7e");
+      await expect(check(sign(key))).resolves.toBe(true);
+      await expect(check(sign(Buffer.alloc(32, 2)))).resolves.toBe(false);
+      await expect(check("0x")).resolves.toBe(false);
+      expect(charge).not.toHaveBeenCalled();
+      expect(gate).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
     it("accepts an approved empty envelope through the configured chain's contract verifier", async () => {
       const intent = issueTransferCreationAuthorization(transfer, origin, token);
       mockCall.mockResolvedValue("0x1626ba7e" + "0".repeat(56));
@@ -113,7 +134,7 @@ describe("NEVM contract wallet verification", () => {
       const digest = hashPersonalMessage(Buffer.from(intent.message)).toString("hex");
       const offset = "40".padStart(64, "0");
       expect(mockCall).toHaveBeenCalledWith({
-        to: address, data: `0x1626ba7e${digest}${offset}${"0".repeat(64)}`, gas: Web3.utils.numberToHex(260_000),
+        to: address, data: `0x1626ba7e${digest}${offset}${"0".repeat(64)}`, gas: Web3.utils.numberToHex(250_000),
       }, "latest");
 
       mockCall.mockClear();
@@ -122,17 +143,9 @@ describe("NEVM contract wallet verification", () => {
       expect(mockCall).not.toHaveBeenCalled();
     });
 
-    it.each([
-      { owners: 1, bytes: 4180, gas: 679_200 },
-      { owners: 50, bytes: 12148, gas: 1_476_000 },
-    ])("forwards the complete $owners-owner ECDSA-plus-SLH envelope", async ({ owners, bytes, gas }) => {
+    it("forwards a complete 4096-byte envelope with the same fixed RPC gas allowance", async () => {
       const abi = new Web3().eth.abi;
-      const ecdsaSignatures = Array.from({ length: owners }, (_, i) =>
-        "0x" + (i + 1).toString(16).padStart(2, "0").repeat(65));
-      const ecdsa = owners === 1 ? ecdsaSignatures[0] : abi.encodeParameter("bytes[]", ecdsaSignatures);
-      const children = abi.encodeParameter("bytes[]", [ecdsa, "0x" + "22".repeat(3856)]);
-      const envelope = address + children.slice(2);
-      expect((envelope.length - 2) / 2).toBe(bytes);
+      const envelope = "0x" + "aa".repeat(4096);
 
       const intent = issueTransferCreationAuthorization(transfer, origin, token);
       const digest = "0x" + hashPersonalMessage(Buffer.from(intent.message)).toString("hex");
@@ -140,18 +153,10 @@ describe("NEVM contract wallet verification", () => {
       await expect(authorize(intent.challenge, envelope)).resolves.toBe(true);
       expect(mockCall).toHaveBeenCalledWith(expect.objectContaining({
         to: address, data: "0x1626ba7e" + abi.encodeParameters(["bytes32", "bytes"], [digest, envelope]).slice(2),
-        gas: Web3.utils.numberToHex(gas),
+        gas: Web3.utils.numberToHex(250_000),
       }), "latest");
       await expect(authorize(intent.challenge, envelope)).resolves.toBe(false);
       expect(charge).toHaveBeenCalledTimes(2);
-    });
-
-    it("admits a 64 KiB envelope with a bounded RPC gas allowance", async () => {
-      const { challenge } = issueTransferCreationAuthorization(transfer, origin, token);
-      mockCall.mockResolvedValue("0x1626ba7e");
-      await expect(authorize(challenge, "0x" + "aa".repeat(65536))).resolves.toBe(true);
-      expect(mockCall).toHaveBeenCalledWith(expect.objectContaining({ gas: Web3.utils.numberToHex(3_000_000) }), "latest");
-      expect(charge).toHaveBeenCalledTimes(1);
     });
 
     it.each([["EOA", "0x"], ["unapproved contract", "0xffffffff"]])(
@@ -163,7 +168,10 @@ describe("NEVM contract wallet verification", () => {
       }
     );
 
-    it.each([["missing", ""], ["unprefixed", "00"], ["odd-length", "0x0"], ["non-hex", "0xzz"], ["oversized", "0x" + "aa".repeat(65537)]])("rejects %s bytes before contract verification", async (_kind, value) => {
+    it.each([
+      ["missing", ""], ["unprefixed", "00"], ["odd-length", "0x0"], ["non-hex", "0xzz"],
+      ["4097-byte envelope", "0x" + "aa".repeat(4097)], ["4180-byte composite envelope", "0x" + "aa".repeat(4180)],
+    ])("rejects %s bytes before contract verification", async (_kind, value) => {
       const { challenge } = issueTransferCreationAuthorization(transfer, origin, token);
       await expect(authorize(challenge, value)).resolves.toBe(false);
       expect(charge).not.toHaveBeenCalled();

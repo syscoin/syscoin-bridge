@@ -8262,9 +8262,9 @@ swarm-js@^0.1.40:
     tar "^4.0.2"
     xhr-request "^1.0.1"
 
-"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#ca3ff40fe4d273ced008302b13f9d29ac3337b26":
+"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d":
   version "2.0.0"
-  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#ca3ff40fe4d273ced008302b13f9d29ac3337b26"
+  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     axios "^1.18.1"

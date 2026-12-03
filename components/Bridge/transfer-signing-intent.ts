@@ -3,7 +3,6 @@ import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getTransferWriteToken } from "utils/transfer-write-token";
 import { isP2mrPaymentAddress } from "utils/utxo-account";
 
-type MintSource = { transactionHash: string; receiptLogIndex: number };
 type TransferIdentity = Pick<
   ITransfer,
   | "id"
@@ -16,7 +15,7 @@ type TransferIdentity = Pick<
   | "nevmAddress"
   | "useSysx"
   | "utxoAssetType"
-> & { mintSource?: MintSource };
+> & { mintSourceHash?: string };
 
 export type TransferSigningIntent = TransferIdentity & {
   utxoAddress: string;
@@ -99,11 +98,9 @@ export const verifyTransferSigningIntent = async (
     throw unavailableIntent();
   });
   if (expected.status === "mint-sysx" && expected.paymentCommitment) {
-    const source = authorized?.mintSource;
-    if (!source || !/^0x[0-9a-f]{64}$/i.test(source.transactionHash) ||
-        !Number.isSafeInteger(source.receiptLogIndex) || source.receiptLogIndex < 0 || source.receiptLogIndex > 0xffffffff ||
-        (expected.mintSource && (expected.mintSource.transactionHash !== source.transactionHash ||
-          expected.mintSource.receiptLogIndex !== source.receiptLogIndex))) {
+    const source = authorized?.mintSourceHash;
+    if (typeof source !== "string" || !/^0x[0-9a-f]{64}$/i.test(source) ||
+        (expected.mintSourceHash && expected.mintSourceHash !== source)) {
       throw staleIntent();
     }
   }

@@ -6,15 +6,14 @@ const pending = new Map<string, string>();
 const signing = new Map<string, Promise<string>>();
 const storageKey = (id: string) => `bridge-p2mr-freeze-burn-${id}`;
 
-export function freezeSubmissionHash(value: unknown, allowUserOperation = true): string | undefined {
-  const fields = value && typeof value === "object"
-    ? value as { userOpHash?: unknown; userOperationHash?: unknown; transactionHash?: unknown; hash?: unknown }
-    : undefined;
-  // The operation hash identifies its own vault event in a bundle with several burns.
-  const references = allowUserOperation
-    ? [fields?.userOpHash, fields?.userOperationHash, fields?.transactionHash, fields?.hash, value]
-    : [fields?.transactionHash, fields?.userOpHash || fields?.userOperationHash ? undefined : fields?.hash, value];
-  return references.find((hash): hash is string => typeof hash === "string" && hashPattern.test(hash))?.toLowerCase();
+export function freezeSubmissionHash(value: unknown): string | undefined {
+  let hash = value;
+  if (value && typeof value === "object") {
+    const result = value as { transactionHash?: unknown; hash?: unknown; userOpHash?: unknown; userOperationHash?: unknown };
+    // Some providers use the generic hash field for an operation inside a bundle.
+    hash = result.transactionHash ?? (result.userOpHash || result.userOperationHash ? undefined : result.hash);
+  }
+  return typeof hash === "string" && hashPattern.test(hash) ? hash.toLowerCase() : undefined;
 }
 
 export function readPendingFreezeBurn(id: string): string | undefined {
@@ -119,9 +118,9 @@ export function submitFreezeBurn(
   return operation.finally(() => signing.delete(id));
 }
 
-export function acknowledgeFreezeBurn(id: string, references: unknown[]): void {
+export function acknowledgeFreezeBurn(id: string, receipt: unknown): void {
   const saved = readPendingFreezeBurn(id);
-  if (!saved || !references.some((ref) => freezeSubmissionHash(ref) === saved)) return;
+  if (!saved || freezeSubmissionHash(receipt) !== saved) return;
   pending.delete(id);
   try { window.localStorage.removeItem(storageKey(id)); }
   catch { /* The server already owns the verified reference. */ }

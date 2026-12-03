@@ -30,7 +30,7 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
   if (transfer.type === "nevm-to-sys") {
     if (transfer.status === COMMON_STATUS.ERROR) {
       return transfer.freezeRecoveryAllowed === true
-        ? <RecoverFreezeBurn transferId={transfer.id} acceptsUserOperation={!!transfer.paymentCommitment} />
+        ? <RecoverFreezeBurn transferId={transfer.id} />
         : <Alert severity="warning">This transfer cannot continue automatically. Please contact support.</Alert>;
     }
     if (transfer.status === COMMON_STATUS.INITIALIZE) {

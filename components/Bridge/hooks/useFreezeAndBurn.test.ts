@@ -23,12 +23,12 @@ jest.mock("./useErc20ManagerContract", () => ({ useErc20ManagerContract: () => n
 jest.mock("react-query", () => ({ useMutation: (_key: unknown, options: unknown) => options }));
 
 afterEach(() => {
-  acknowledgeFreezeBurn(paymentTransfer.id, [opHash, txHash]);
+  acknowledgeFreezeBurn(paymentTransfer.id, txHash);
   jest.restoreAllMocks();
 });
 
 it.each<[string, string]>([
-  ["P2MR", "EOA"], ["P2MR", "UserOperation"], ["P2MR", "lost acknowledgement"],
+  ["P2MR", "EOA"], ["P2MR", "bundled hashes"], ["P2MR", "operation only"], ["P2MR", "lost acknowledgement"],
   ["direct", "EOA"], ["direct", "bundled hashes"], ["direct", "operation only"], ["direct", "malformed"],
   ["direct", "lost acknowledgement"], ["direct", "might still be mined"],
   ["direct", "missing dispatch acknowledgement"], ["direct", "lost committed dispatch response"],
@@ -103,7 +103,7 @@ it.each<[string, string]>([
       if (["lost acknowledgement", "might still be mined", "operation only", "malformed"].includes(scenario)) {
         await expect(run()).rejects.toThrow("may already have reached");
       } else {
-        await expect(run()).resolves.toBe(scenario === "UserOperation" ? opHash : txHash);
+        await expect(run()).resolves.toBe(txHash);
       }
     }
     expect(sends).toBe(1);

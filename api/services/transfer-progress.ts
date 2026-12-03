@@ -1,5 +1,5 @@
 import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
-import { assertMintFreezeEvent, MintEventProof } from "./mint-freeze-event";
+import { assertMintTransactionHash, MintTransactionProof } from "./mint-transaction-proof";
 import { ERC20_MANAGER_CONTRACT_ADDRESS, RELAY_CONTRACT_ADDRESS } from "@constants";
 import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
@@ -38,7 +38,7 @@ const { getAllocationsFromTx, bufferUtils } = require("syscointx-js") as {
     deserializeAllocationBurn: (payload: Buffer, extractMemo: boolean) => {
       allocation: Allocation[]; ethaddress: Buffer;
     };
-    deserializeMintSyscoin: (payload: Buffer) => MintEventProof & {
+    deserializeMintSyscoin: (payload: Buffer) => MintTransactionProof & {
       allocation: Allocation[]; blockhash: Buffer; txpath: Buffer;
     };
   };
@@ -68,8 +68,6 @@ const logIdentity = (log: ITransferLog) => {
     status: log.status, date: log.date, message: log.payload.message,
     previousStatus: log.payload.previousStatus,
     data: chainReference ? String(chainReference).toLowerCase() : data,
-    ...(data.freezeLogIndex !== undefined && { freezeLogIndex: data.freezeLogIndex }),
-    ...(data.userOpHash && { userOpHash: data.userOpHash }),
   };
 };
 
@@ -226,7 +224,7 @@ export const canonicalizeTransferProgress = async (
           requireEvidence(transfer.type === "nevm-to-sys" && raw.version === 140 && tx.tokenType === "SPTAssetAllocationMint", "Not a SYSX mint");
           const receipt = await freezeReceipt();
           const proof = bufferUtils.deserializeMintSyscoin(Buffer.from(payload));
-          assertMintFreezeEvent(proof, receipt);
+          if (transfer.paymentCommitment) assertMintTransactionHash(proof, receipt.transactionHash);
           requireEvidence(sameAddress(`0x${proof.blockhash.toString("hex")}`, receipt.blockHash) &&
             proof.txpath.toString("hex") === encodedTransactionIndex(receipt.transactionIndex),
           "SYSX mint does not prove this freeze-burn transaction");
@@ -271,13 +269,11 @@ export const canonicalizeTransferProgress = async (
       requireEvidence(transfer.paymentCommitment === undefined ||
         matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment), "Payment commitment does not match destination");
       const hash = reference("freeze-burn-sys");
-      const tx = hasFreezeConfirmation ? undefined : await getNevmTransaction(hash);
-      if (hasFreezeConfirmation || (transfer.paymentCommitment && (!tx || !sameAddress(tx.to, ERC20_MANAGER_CONTRACT_ADDRESS)))) {
-        const receipt = hasFreezeConfirmation ? await freezeReceipt() : await getVerifiedFreezeBurnReceipt(transfer, hash);
-        return { hash: receipt.transactionHash,
-          ...(receipt.freezeLogIndex !== undefined && { freezeLogIndex: receipt.freezeLogIndex }),
-          ...(receipt.userOpHash && { userOpHash: receipt.userOpHash }) };
+      if (hasFreezeConfirmation) {
+        const receipt = await freezeReceipt();
+        return { hash: receipt.transactionHash };
       }
+      const tx = await getNevmTransaction(hash);
       if (!tx) throw new TransferValidationError("Freeze transaction is unavailable or does not match this transfer");
       requireEvidence(sameAddress(tx.hash, hash) && sameAddress(tx.to, ERC20_MANAGER_CONTRACT_ADDRESS) &&
         sameAddress(tx.from, transfer.nevmAddress) && tx.value === toWei(transfer.amount, "ether"),

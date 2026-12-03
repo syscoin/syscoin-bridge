@@ -42,7 +42,7 @@ export const useMintSysx = (transfer: ITransfer) => {
         }
         throw error;
       }
-      if (intent.mintSource && intent.mintSource.transactionHash !== transactionHash.toLowerCase()) {
+      if (intent.mintSourceHash && intent.mintSourceHash !== transactionHash.toLowerCase()) {
         throw new Error("Mint source changed. Refresh the transfer.");
       }
       if (funding === "sponsor") {
@@ -60,7 +60,7 @@ export const useMintSysx = (transfer: ITransfer) => {
       const assetOpts = {
         web3url: constants?.rpc.nevm ?? "https://rpc.syscoin.org",
         ethtxid: transactionHash,
-        ...paymentProofOptions(intent, intent.mintSource?.receiptLogIndex),
+        ...paymentProofOptions(intent),
       };
       const assetMap = null;
 

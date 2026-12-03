@@ -57,14 +57,13 @@ const handler: NextApiHandler = async (req, res) => {
       ? await checkReturnDepositFormat(rules, isP2mrPaymentAddress(utxoAddress)) : undefined;
     const minting = type === "nevm-to-sys" && status === "mint-sysx";
     if (minting) await checkBridgeMintPayout(transfer);
-    let mintSource;
+    let mintSourceHash;
     if (minting && paymentCommitment) {
       try {
         const freeze = await assertFreezeBurnMatchesTransfer(transfer);
-        if (freeze.freezeLogIndex === undefined) throw new Error("Missing canonical freeze event selection");
-        mintSource = { transactionHash: freeze.transactionHash, receiptLogIndex: freeze.freezeLogIndex };
+        mintSourceHash = freeze.transactionHash;
       } catch (error) {
-        throw new BridgeActivationError(503, error instanceof Error ? error.message : "Unable to verify the selected freeze event");
+        throw new BridgeActivationError(503, error instanceof Error ? error.message : "Unable to verify the deposit transaction");
       }
     }
     const intent: TransferSigningIntent = {
@@ -79,7 +78,7 @@ const handler: NextApiHandler = async (req, res) => {
       utxoAssetType,
       utxoXpub,
       ...(returnVault && { returnVault }),
-      ...(mintSource && { mintSource }),
+      ...(mintSourceHash && { mintSourceHash }),
       ...(rules && { bridgeRequiresP2MR: rules.bridgeRequiresP2MR }),
     };
     return res.status(200).json(intent);

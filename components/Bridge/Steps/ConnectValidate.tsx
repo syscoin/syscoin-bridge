@@ -290,7 +290,12 @@ const BridgeConnectValidateStep: React.FC<
           {transfer.type === "sys-to-nevm" ? (
             <UTXOWrapped transfer={modifiedTransfer} />
           ) : (
-            <NEVMWrapped transfer={modifiedTransfer} />
+            <>
+              <NEVMWrapped transfer={modifiedTransfer} />
+              {paymentCommitment && (
+                <Typography variant="body2">Send to P2MR from a regular NEVM wallet account that signs transactions directly.</Typography>
+              )}
+            </>
           )}
         </Box>
         <Box sx={{ mt: 2, mb: 2 }}>

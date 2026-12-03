@@ -321,9 +321,7 @@ export class SponsorWalletService {
 
   public async sponsorUtxoMint(
     transfer: ITransfer,
-    transactionHash: string,
-    freezeLogIndex?: number,
-    firstFreezeLogIndex?: number
+    transactionHash: string
   ): Promise<SponsoredUtxoResult> {
     if (!transfer.utxoAddress) {
       throw new Error("Missing UTXO address");
@@ -338,20 +336,15 @@ export class SponsorWalletService {
       }
       throw error;
     }
-    // Retain historical row keys for the first event; later deposits share the outer transaction.
-    const sourceTxHash = freezeLogIndex !== undefined && freezeLogIndex !== firstFreezeLogIndex
-      ? transactionHash + ":" + freezeLogIndex : transactionHash;
     const { sponsorAddress, sponsorWif } = this.getUtxoSponsorConfig();
     const existing = await this.getExistingUtxoSponsorship(
       transfer.id,
       UTXO_MINT_ACTION,
-      sourceTxHash
+      transactionHash
     );
     const checkSource = (row?: ISponsorWalletTransaction | null) => {
-      // Older first-event records may omit the key. Indexed deposits always have one.
-      if (row && (row.sourceTxHash || sourceTxHash !== transactionHash) &&
-          row.sourceTxHash?.toLowerCase() !== sourceTxHash.toLowerCase()) {
-        throw new SponsorNonceRecoveryError("Saved mint sponsorship belongs to a different vault freeze event");
+      if (row?.sourceTxHash && row.sourceTxHash.toLowerCase() !== transactionHash.toLowerCase()) {
+        throw new SponsorNonceRecoveryError("Saved mint sponsorship belongs to a different deposit transaction");
       }
     };
     checkSource(existing);
@@ -368,7 +361,7 @@ export class SponsorWalletService {
       transfer.id,
       UTXO_MINT_ACTION,
       sponsorAddress,
-      sourceTxHash,
+      transactionHash,
       existing
     );
     checkSource(placeholder);
@@ -391,8 +384,7 @@ export class SponsorWalletService {
         transfer,
         transactionHash,
         sponsorAddress,
-        reservation.utxo,
-        freezeLogIndex
+        reservation.utxo
       );
       const signed = await this.signPreparedUtxo(prepared.psbt, sponsorWif);
       const broadcasting = await this.beginUtxoSponsorBroadcast(
@@ -717,15 +709,14 @@ export class SponsorWalletService {
     let row = await SponsorWalletTransactions.findOne({
       transferId: transfer.id, action: { $in: [UTXO_BURN_ACTION, UTXO_MINT_ACTION] }, $or: attempts,
     }, null, reads);
-    // Mint preparation deduplicates by verified freeze event across transfer IDs.
-    // An alias can resume only the mint already recorded for that same event.
+    // Mint preparation deduplicates by deposit transaction across transfer IDs.
+    // An alias can resume only the mint already recorded for that same deposit.
     if (!row && transfer.type === "nevm-to-sys" &&
         transfer.logs.some(log => log.status === UTXO_MINT_ACTION && log.payload?.data?.tx === txid)) {
       const receipt = transfer.logs.find(log => log.status === ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_FREEZE_BURN_SYS)?.payload?.data;
       if (typeof receipt?.transactionHash === "string") {
         const source = receipt.transactionHash.toLowerCase();
-        const keys = Number.isSafeInteger(receipt.freezeLogIndex) ? [source, source + ":" + receipt.freezeLogIndex] : [source];
-        row = await SponsorWalletTransactions.findOne({ action: UTXO_MINT_ACTION, sourceTxHash: { $in: keys }, $or: attempts }, null, reads);
+        row = await SponsorWalletTransactions.findOne({ action: UTXO_MINT_ACTION, sourceTxHash: source, $or: attempts }, null, reads);
       }
     }
     if (!row) {
@@ -864,8 +855,7 @@ export class SponsorWalletService {
     transfer: ITransfer,
     sourceTxHash: string,
     sponsorAddress: string,
-    sponsorUtxo: SponsorUtxo,
-    freezeLogIndex?: number
+    sponsorUtxo: SponsorUtxo
   ) {
     const syscoinInstance = new syscoin(
       null,
@@ -881,7 +871,7 @@ export class SponsorWalletService {
             process.env.NEXT_PUBLIC_NEVM_RPC_URL ??
             "https://rpc.syscoin.org",
           ethtxid: sourceTxHash,
-          ...paymentProofOptions(transfer, freezeLogIndex),
+          ...paymentProofOptions(transfer),
         },
         { rbf: true },
         null,

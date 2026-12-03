@@ -7,8 +7,7 @@ import { verifySignature } from "./verify-signature";
 import verifyNevmContractSignature from "./verify-nevm-contract-signature";
 
 const TTL_MS = 5 * 60 * 1000;
-// ERC-1271 envelopes can combine multiple proofs. The wallet contract validates their encoding.
-const MAX_SIGNATURE_BYTES = 64 * 1024;
+const MAX_SIGNATURE_BYTES = 4096;
 const creationToken = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -109,6 +108,7 @@ export const verifyTransferCreationAuthorization = async (
   try {
     if (signedMessage.length > 2 && verifySignature(message, signedMessage, transfer.nevmAddress!)) return true;
   } catch { /* A smart wallet may use a contract signature envelope. */ }
+  if (transfer.type === "nevm-to-sys" && transfer.paymentCommitment !== undefined) return false;
   await chargeContractVerification();
   return verifyNevmContractSignature(transfer.nevmAddress!, message, signedMessage, chainId);
 };

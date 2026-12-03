@@ -72,10 +72,9 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
     return (
       <>
         <Alert severity="warning">
-          A freeze request may already have reached your wallet. Check wallet activity for the
-          {transfer.paymentCommitment ? "transaction or UserOperation hash" : "transaction hash"}. If you cannot find it, contact bridge support with your transfer ID.
+          A freeze request may already have reached your wallet. Check wallet activity for the transaction hash. If you cannot find it, contact bridge support with your transfer ID.
         </Alert>
-        <RecoverFreezeBurn transferId={transfer.id} acceptsUserOperation={!!transfer.paymentCommitment} />
+        <RecoverFreezeBurn transferId={transfer.id} />
       </>
     );
   }
@@ -90,7 +89,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
     return (
       <><Alert severity="error" action={<NEVMStepWrapper><Button disabled={isRecovering} onClick={sign}>Retry</Button></NEVMStepWrapper>}>
         Unable to freeze and burn SYS: {errorMessage}
-      </Alert><RecoverFreezeBurn transferId={transfer.id} acceptsUserOperation={!!transfer.paymentCommitment} /></>
+      </Alert><RecoverFreezeBurn transferId={transfer.id} /></>
     );
   }
 
@@ -110,7 +109,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
         </NEVMStepWrapper>
       )}
       {pendingHash && <Typography variant="body2" sx={{ mb: 1, overflowWrap: "anywhere" }}>Submitted burn: {pendingHash}</Typography>}
-      <RecoverFreezeBurn transferId={transfer.id} acceptsUserOperation={!!transfer.paymentCommitment} />
+      <RecoverFreezeBurn transferId={transfer.id} />
     </Box>
   );
 };

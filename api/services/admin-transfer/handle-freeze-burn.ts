@@ -43,11 +43,7 @@ export const handleFreezeBurn = async (
 
     const freezeBurnLog: ITransferLog = {
       payload: {
-        data: {
-          hash: receipt.transactionHash,
-          ...("freezeLogIndex" in receipt && { freezeLogIndex: receipt.freezeLogIndex }),
-          ...("userOpHash" in receipt && { userOpHash: receipt.userOpHash }),
-        },
+        data: { hash: receipt.transactionHash },
         message: "Freeze and Burn SYS",
         previousStatus: COMMON_STATUS.INITIALIZE,
       },

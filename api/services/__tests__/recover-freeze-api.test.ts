@@ -20,10 +20,10 @@ describe("hash-only recovery API", () => {
     const req: any = { method: "POST", query: { id: "transfer-1" }, body: { txHash: hash }, headers: { authorization: "Bearer scoped-token" } };
     const res = response(); recover.mockResolvedValue({ id: "transfer-1" });
     await handler(req, res as any);
-    expect(recover).toHaveBeenCalledWith("transfer-1", hash, ["scoped-token"], undefined);
+    expect(recover).toHaveBeenCalledWith("transfer-1", hash, ["scoped-token"]);
     expect(res.status).toHaveBeenCalledWith(200);
   });
-  it.each([{ txHash: hash, rpcUrl: "https://attacker.invalid" }, { txHash: hash, receipt: {} }, { txHash: hash, clearAll: true }, { txHash: [] }, { txHash: hash, freezeLogIndex: -1 }, { txHash: hash, freezeLogIndex: "3" }])("rejects extra or nonscalar input before DB/service", async (body) => {
+  it.each([{ txHash: hash, rpcUrl: "https://attacker.invalid" }, { txHash: hash, receipt: {} }, { txHash: hash, clearAll: true }, { txHash: [] }, { txHash: hash, freezeLogIndex: 0 }])("rejects extra or nonscalar input before DB/service", async (body) => {
     const res = response(); await handler({ method: "POST", query: { id: "transfer-1" }, body } as any, res as any);
     expect(res.status).toHaveBeenCalledWith(400); expect(connect).not.toHaveBeenCalled(); expect(recover).not.toHaveBeenCalled();
   });

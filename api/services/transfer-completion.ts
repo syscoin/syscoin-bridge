@@ -10,14 +10,14 @@ import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { isP2mrPaymentAddress } from "utils/utxo-account";
-import { assertMintFreezeEvent, MintEventProof } from "./mint-freeze-event";
+import { assertMintTransactionHash, MintTransactionProof } from "./mint-transaction-proof";
 import { assertFreezeBurnMatchesTransfer } from "./sponsor-utxo-eligibility";
 import { TransferValidationError } from "./transfer-validation";
 
 // The Syscoin decoder is the same dependency used internally by syscoinjs-lib.
 const { bufferUtils } = require("syscointx-js") as {
   bufferUtils: {
-    deserializeMintSyscoin: (payload: Buffer) => MintEventProof & { blockhash: Buffer; txpath: Buffer };
+    deserializeMintSyscoin: (payload: Buffer) => MintTransactionProof & { blockhash: Buffer; txpath: Buffer };
   };
 };
 
@@ -209,7 +209,7 @@ const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => 
       mintProof.txpath.toString("hex") === encodedTransactionIndex(receipt.transactionIndex),
     "SYSX mint does not prove this freeze-burn transaction"
   );
-  assertMintFreezeEvent(mintProof, freeze);
+  if (transfer.paymentCommitment) assertMintTransactionHash(mintProof, freezeHash);
   const mintedOutputs = mint.vout.filter(
     (output) => isSysx(output, amount) && output.addresses?.includes(transfer.utxoAddress!)
   );

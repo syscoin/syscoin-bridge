@@ -78,7 +78,7 @@ beforeEach(() => {
 });
 
 describe("capability-authorized existing freeze recovery", () => {
-  it("recovers the canonical commitment receipt into the exact native payment account", async () => {
+  it.each(["direct", "constructor", "intermediary", "multiple deposits"])("validates a %s P2MR return before recovery", async route => {
     const commitment = "12".repeat(32);
     const address = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
     Object.assign(stored, { paymentCommitment: commitment, utxoAddress: address, utxoXpub: address });
@@ -88,9 +88,17 @@ describe("capability-authorized existing freeze recovery", () => {
     const confirmed = receipt();
     confirmed.logs[0].topics[0] = mockWeb3.eth.abi.encodeEventSignature(managerAbi.find(v => v.name === "TokenFreezeP2MR")!);
     confirmed.logs[0].data = mockWeb3.eth.abi.encodeParameters(["uint256", "bytes32"], ["100000000", "0x" + commitment]);
-    mockWeb3.eth.getTransaction.mockResolvedValue(tx);
-    mockWeb3.eth.getTransactionReceipt.mockResolvedValue(confirmed);
-    const result = await new TransferService().recoverFreezeBurn(transfer.id, hash, token);
+    const to = route === "constructor" ? null : route === "intermediary" ? owner : manager;
+    if (route === "multiple deposits") confirmed.logs.push(confirmed.logs[0]);
+    mockWeb3.eth.getTransaction.mockResolvedValue({ ...tx, to });
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue({ ...confirmed, to });
+    const recovery = new TransferService().recoverFreezeBurn(transfer.id, hash, token);
+    if (route !== "direct") {
+      await expect(recovery).rejects.toThrow("does not match");
+      expect(mockModel.findOneAndUpdate).not.toHaveBeenCalled();
+      return;
+    }
+    const result = await recovery;
     expect(result).toMatchObject({ status: "mint-sysx", paymentCommitment: commitment, utxoAddress: address, amount: "1" });
   });
 

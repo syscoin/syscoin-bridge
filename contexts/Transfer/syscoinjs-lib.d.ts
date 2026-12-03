@@ -71,7 +71,6 @@ declare module "syscoinjs-lib" {
     ): Promise<{ psbt; assets }>;
   }
   declare module utils {
-    export function mintReplayId(bodyHash: string, firstFreezeIndex: number, receiptLogIndex: number): string;
     export function paymentAddressFromCommitment(commitment: string, network: Network): string;
     export const BN: any;
     export const bitcoinjs: any;

@@ -39,10 +39,7 @@ const verifyNevmContractSignature = async (
     const hash = `0x${hashPersonalMessage(Buffer.from(message, "utf8")).toString("hex")}`;
     const args = abi.encodeParameters(["bytes32", "bytes"], [hash, signature]);
     const data = `0x1626ba7e${args.slice(2)}`;
-    // Larger multisig proofs cost more to verify as well as to transmit. Cap the work of each RPC.
-    const calldataBytes = (data.length - 2) / 2;
-    const gas = Math.min(3_000_000, 250_000 + 100 * calldataBytes);
-    const result = await rpc(url, headers, "eth_call", [{ to: address, data, gas: Web3.utils.numberToHex(gas) }, "latest"], beforeRpc());
+    const result = await rpc(url, headers, "eth_call", [{ to: address, data, gas: Web3.utils.numberToHex(250_000) }, "latest"], beforeRpc());
     return typeof result === "string" && /^0x1626ba7e(?:0{56})?$/i.test(result);
   });
 };

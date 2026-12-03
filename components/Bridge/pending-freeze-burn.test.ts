@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import { FreezeRecoveryRequired, acknowledgeFreezeBurn, freezeSubmissionHash, submitFreezeBurn } from "./pending-freeze-burn";
 
-const operation = "0x" + "1a".repeat(32);
+const firstTxHash = "0x" + "1a".repeat(32);
 const transaction = "0x" + "2b".repeat(32);
 const transfer = { id: "pending-burn-regression", version: "v2" as const };
 const records = new Map<string, string>();
@@ -42,40 +42,40 @@ beforeEach(() => {
 });
 afterEach(() => {
   jest.restoreAllMocks();
-  acknowledgeFreezeBurn(transfer.id, [operation, transaction]);
+  acknowledgeFreezeBurn(transfer.id, firstTxHash);
+  acknowledgeFreezeBurn(transfer.id, transaction);
   if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
   else delete (globalThis as any).window;
 });
 
-it("retains one operation across concurrent confirmations, save failure and page reload", async () => {
-  const wallet = jest.fn(async () => operation);
+it("retains one transaction across concurrent confirmations, save failure and page reload", async () => {
+  const wallet = jest.fn(async () => firstTxHash);
   expect(await Promise.all([submitFreezeBurn(transfer, walletStep(wallet)), submitFreezeBurn(transfer, walletStep(wallet))]))
-    .toEqual([operation, operation]);
+    .toEqual([firstTxHash, firstTxHash]);
   expect(wallet).toHaveBeenCalledTimes(1);
   jest.resetModules();
   const reopened = await import("./pending-freeze-burn");
-  expect(await reopened.submitFreezeBurn(transfer, walletStep(wallet))).toBe(operation);
+  expect(await reopened.submitFreezeBurn(transfer, walletStep(wallet))).toBe(firstTxHash);
   expect(wallet).toHaveBeenCalledTimes(1);
-  reopened.acknowledgeFreezeBurn(transfer.id, [transaction]);
-  expect(reopened.readPendingFreezeBurn(transfer.id)).toBe(operation);
-  reopened.acknowledgeFreezeBurn(transfer.id, [transaction, operation]);
+  reopened.acknowledgeFreezeBurn(transfer.id, transaction);
+  expect(reopened.readPendingFreezeBurn(transfer.id)).toBe(firstTxHash);
+  reopened.acknowledgeFreezeBurn(transfer.id, firstTxHash);
   expect(reopened.readPendingFreezeBurn(transfer.id)).toBeUndefined();
 });
 
 it("resumes a hash saved by the earlier bridge without claiming another freeze", async () => {
-  records.set("bridge-p2mr-freeze-burn-" + transfer.id, operation);
+  records.set("bridge-p2mr-freeze-burn-" + transfer.id, firstTxHash);
   const wallet = jest.fn(async () => transaction);
-  await expect(submitFreezeBurn(transfer, walletStep(wallet))).resolves.toBe(operation);
+  await expect(submitFreezeBurn(transfer, walletStep(wallet))).resolves.toBe(firstTxHash);
   expect(global.fetch).not.toHaveBeenCalled();
   expect(wallet).not.toHaveBeenCalled();
 });
 
-it("retains operation identity when a provider also returns its bundle hash", () => {
-  expect(freezeSubmissionHash({ transactionHash: transaction, userOperationHash: operation })).toBe(operation);
+it("uses only a transaction hash from the provider", () => {
+  expect(freezeSubmissionHash({ transactionHash: transaction, userOperationHash: firstTxHash })).toBe(transaction);
   expect(freezeSubmissionHash({ hash: transaction })).toBe(transaction);
   expect(freezeSubmissionHash({ hash: "malformed" })).toBeUndefined();
-  expect(freezeSubmissionHash({ transactionHash: transaction, userOperationHash: operation }, false)).toBe(transaction);
-  expect(freezeSubmissionHash({ hash: operation, userOperationHash: operation }, false)).toBeUndefined();
+  expect(freezeSubmissionHash({ hash: firstTxHash, userOperationHash: firstTxHash })).toBeUndefined();
 });
 
 it("leaves V1 independent and releases an explicitly declined attempt", async () => {
@@ -123,7 +123,7 @@ it("reopens after the server reserves, and fences out the old page even if its r
   const onReservation = new Promise<void>(resolve => { reserved = resolve; });
   let resume!: () => void;
   const paused = new Promise<void>(resolve => { resume = resolve; });
-  const firstWallet = jest.fn(async () => operation);
+  const firstWallet = jest.fn(async () => firstTxHash);
   const reopenedWallet = jest.fn(async () => transaction);
   jest.mocked(global.fetch).mockImplementationOnce(async (url, init) => {
     const response = await server(url, init);

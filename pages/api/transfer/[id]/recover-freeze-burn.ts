@@ -11,13 +11,12 @@ export default async function recoverFreezeBurn(req: NextApiRequest, res: NextAp
   if (applyApiCors(req, res, { allowMethods: ["POST", "OPTIONS"], allowWildcardOrigin: false })) return;
   if (req.method !== "POST") return res.status(405).json({ message: "Method not allowed" });
   if (typeof req.query.id !== "string" || !req.body ||
-    Object.keys(req.body).some(key => key !== "txHash" && key !== "freezeLogIndex") || typeof req.body.txHash !== "string" ||
-    (req.body.freezeLogIndex !== undefined && (!Number.isSafeInteger(req.body.freezeLogIndex) || req.body.freezeLogIndex < 0 || req.body.freezeLogIndex > 0xffffffff))) {
-    return res.status(400).json({ message: "Expected a transaction or UserOperation hash and an optional receipt event index" });
+    Object.keys(req.body).length !== 1 || typeof req.body.txHash !== "string") {
+    return res.status(400).json({ message: "Expected only a transaction hash" });
   }
   try {
     await dbConnect();
-    const transfer = await service.recoverFreezeBurn(req.query.id, req.body.txHash, getTransferWriteTokens(req), req.body.freezeLogIndex);
+    const transfer = await service.recoverFreezeBurn(req.query.id, req.body.txHash, getTransferWriteTokens(req));
     return res.status(200).json(transfer);
   } catch (error) {
     const status = error instanceof TransferWriteUnauthorizedError ? 401

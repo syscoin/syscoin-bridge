@@ -32,7 +32,7 @@ const freezeAndBurn = (
     method
       .send({ from: transfer.nevmAddress, gas: 400000, value: amount })
       .once("transactionHash", (result: any) => {
-        const hash = transfer.version === "v2" ? freezeSubmissionHash(result, !!transfer.paymentCommitment) :
+        const hash = transfer.version === "v2" ? freezeSubmissionHash(result) :
           typeof result === "string" ? result : result?.hash;
         if (!hash) {
           dispatch(addLog(COMMON_STATUS.ERROR, "Freeze and Burn error - no hash", { error: result }));
@@ -114,7 +114,7 @@ const mintSysx = async (
   }
   const receipt = freezeBurnConfirmationLog.payload.data as TransactionReceipt;
   const intent = await verifyTransferSigningIntent(transfer);
-  if (intent.mintSource && intent.mintSource.transactionHash !== receipt.transactionHash.toLowerCase()) {
+  if (intent.mintSourceHash && intent.mintSourceHash !== receipt.transactionHash.toLowerCase()) {
     throw new Error("Mint source changed. Refresh the transfer.");
   }
 
@@ -124,7 +124,7 @@ const mintSysx = async (
   const assetOpts = {
     web3url: process.env.NEXT_PUBLIC_NEVM_RPC_URL || "https://rpc.syscoin.org",
     ethtxid: receipt.transactionHash,
-    ...paymentProofOptions(intent, intent.mintSource?.receiptLogIndex),
+    ...paymentProofOptions(intent),
   };
   // will be auto filled based on ethtxid eth-proof
   const assetMap = null;

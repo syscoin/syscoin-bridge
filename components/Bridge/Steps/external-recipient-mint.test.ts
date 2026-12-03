@@ -49,7 +49,7 @@ describe("external recipient SYSX mint", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSelected = undefined; mockError = undefined; mockEnabled = true;
-    jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...mockTransfer, mintSource: { transactionHash: mockSource, receiptLogIndex: 5 } } as any);
+    jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...mockTransfer, mintSourceHash: mockSource } as any);
   });
 
   it.each(["absent", "different", "recipient"])("exposes and executes a sponsored mint with %s Pali", async selected => {
@@ -82,14 +82,14 @@ describe("external recipient SYSX mint", () => {
     mockExport.mockResolvedValue({ psbt: "prepared-mint" });
     mockSend.mockResolvedValue({ tx: mockTxid });
     await expect(run("wallet")).resolves.toBe(mockTxid);
-    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ ethtxid: mockSource, receiptLogIndex: 5, expectedPayment:
+    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ ethtxid: mockSource, expectedPayment:
       expect.objectContaining({ commitment: mockCommitment, destination: mockAccount, amount: "100000000", freezer: mockTransfer.nevmAddress }) }),
       expect.anything(), null, mockAccount, expect.anything(), mockAccount);
     expect(mockSend).toHaveBeenCalledWith({ psbt: "prepared-mint" }, mockAccount);
   });
 
   it("stops wallet dispatch when the mint crosses the cutoff during proof construction", async () => {
-    const legacy = { ...mockTransfer, paymentCommitment: undefined, mintSource: undefined };
+    const legacy = { ...mockTransfer, paymentCommitment: undefined, mintSourceHash: undefined };
     jest.mocked(verifyTransferSigningIntent).mockResolvedValueOnce(legacy as any)
       .mockRejectedValueOnce(new TransferSigningIntentError("Legacy SYSX mints closed", 422));
     mockMint.mockResolvedValue({ psbt: "prepared-before-activation", assets: [] });

@@ -43,7 +43,7 @@ export const useFreezeAndBurn = (transfer: ITransfer) => {
             })
             .once("transactionHash", (hash: string | any) => {
               // Handle both string and object formats
-              const txHash = transfer.version === "v2" ? freezeSubmissionHash(hash, !!intent.paymentCommitment)
+              const txHash = transfer.version === "v2" ? freezeSubmissionHash(hash)
                 : typeof hash === "string" ? hash : hash?.hash;
 
               if (!txHash) {

@@ -1339,8 +1339,8 @@ describe("SponsorWalletService", () => {
       );
     });
 
-    it.each([[3, "0xfreeze"], [5, "0xfreeze:5"]])(
-      "reserves event %i independently and builds its mint from the containing transaction", async (index, sourceKey) => {
+    it("reserves the direct deposit transaction and builds its mint", async () => {
+      const sourceKey = "0xfreeze";
       const service = new SponsorWalletService() as any;
       const placeholder = {
         _id: "placeholder-id",
@@ -1388,9 +1388,9 @@ describe("SponsorWalletService", () => {
         .spyOn(service, "recordUtxoSponsorSubmission")
         .mockResolvedValue(placeholder);
 
-      await service.sponsorUtxoMint(transfer, "0xfreeze", index, 3);
+      await service.sponsorUtxoMint(transfer, sourceKey);
       expect(service.getExistingUtxoSponsorship).toHaveBeenCalledWith(transfer.id, "mint-sysx", sourceKey);
-      expect(service.prepareSponsoredMint).toHaveBeenCalledWith(transfer, "0xfreeze", "sys1sponsor", expect.anything(), index);
+      expect(service.prepareSponsoredMint).toHaveBeenCalledWith(transfer, sourceKey, "sys1sponsor", expect.anything());
 
       expect(order).toEqual(["persist", "lock"]);
       expect(begin).toHaveBeenCalledWith(

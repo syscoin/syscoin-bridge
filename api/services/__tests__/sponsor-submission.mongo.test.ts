@@ -130,14 +130,14 @@ suite("durable sponsored UTXO submission", () => {
   it("locates a deduplicated mint by the recorded freeze and UTXO transaction", async () => {
     const row = await setup();
     const source = "0x" + "a1".repeat(32);
-    await SponsorWalletTransactions.updateOne({ _id: row._id }, { $set: { action: "mint-sysx", sourceTxHash: source + ":5" } });
+    await SponsorWalletTransactions.updateOne({ _id: row._id }, { $set: { action: "mint-sysx", sourceTxHash: source } });
     const alias = { ...transfer, id: "alias-transfer", type: "nevm-to-sys",
-      logs: [{ status: "confirm-freeze-burn-sys", payload: { data: { transactionHash: source, freezeLogIndex: 5 } } },
+      logs: [{ status: "confirm-freeze-burn-sys", payload: { data: { transactionHash: source } } },
         { status: "mint-sysx", payload: { data: { tx: hash } } }] } as ITransfer;
     const service = new SponsorWalletService() as any;
     const recover = jest.spyOn(service, "recoverUtxoSponsorBroadcast").mockResolvedValue(false);
     await expect(service.reconcileSubmittedUtxo(alias, hash)).resolves.toMatchObject({ sponsored: true, txid: hash });
-    alias.logs[0].payload.data.freezeLogIndex = 6;
+    alias.logs[0].payload.data.transactionHash = "0x" + "a2".repeat(32);
     await expect(service.reconcileSubmittedUtxo(alias, hash)).resolves.toMatchObject({ sponsored: false });
     expect(recover).toHaveBeenCalledTimes(1);
   });

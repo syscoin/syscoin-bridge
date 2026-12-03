@@ -38,7 +38,9 @@ the selected NEVM wallet signs a five-minute challenge covering both addresses,
 the route, asset, amount, deployment and transfer credential. The signature is
 free and creates a record before any funds are moved. On UTXO to NEVM, the signer
 controls the NEVM destination. The UTXO transaction later proves spending authority.
-Deployed NEVM contract wallets can authenticate with ERC-1271. API replicas sharing the bridge database admit up to four concurrent contract checks and 30 starts per rolling minute. An exhausted budget returns HTTP 429 with `Retry-After`. Each verification has a five-second deadline. An interrupted worker’s slot expires after 15 seconds.
+For NEVM to P2MR transfers, use an ordinary NEVM account to sign the challenge and
+send the vault deposit. Use the NEVM transaction hash to recover a confirmed deposit.
+Other routes also accept ERC-1271 approvals from deployed contract wallets. API replicas sharing the bridge database admit up to four concurrent contract checks and 30 starts per rolling minute. An exhausted budget returns HTTP 429 with `Retry-After`. Each verification has a five-second deadline. An interrupted worker’s slot expires after 15 seconds.
 
 New records must start at the first transaction step. Their route, accounts,
 asset and amount cannot subsequently change. The original transfer credential

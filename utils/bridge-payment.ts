@@ -4,10 +4,9 @@ import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import type { ITransfer } from "@contexts/Transfer/types";
 import { toSyscoinBaseUnits } from "./syscoin-amount";
 
-export function paymentProofOptions(transfer: Pick<ITransfer, "paymentCommitment" | "utxoAddress" | "amount" | "nevmAddress">, freezeLogIndex?: number) {
+export function paymentProofOptions(transfer: Pick<ITransfer, "paymentCommitment" | "utxoAddress" | "amount" | "nevmAddress">) {
   if (!transfer.paymentCommitment) return {};
   return {
-    ...(freezeLogIndex !== undefined && { receiptLogIndex: freezeLogIndex }),
     expectedPayment: {
       commitment: transfer.paymentCommitment,
       destination: transfer.utxoAddress,
