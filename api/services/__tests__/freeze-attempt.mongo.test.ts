@@ -39,31 +39,84 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
     if (network === undefined) delete process.env.IS_TESTNET; else process.env.IS_TESTNET = network;
   });
 
-  it.each(["P2MR", "ordinary"])("allows a single %s winner across requests, including replays of the same nonce", async (format) => {
+  it.each(["P2MR", "ordinary"])("fences concurrent %s dispatches and duplicate requests across reloads", async format => {
     if (format === "ordinary") await useOrdinaryDeposit(false);
-    const attempts = [first, second, first];
-    const results = await Promise.allSettled(attempts.map(id => service.updateFreezeAttempt(transfer.id, "claim", id, token)));
+    await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
+    const reloaded = new TransferService();
+    const reservation = await reloaded.getTransfer(transfer.id, token);
+    expect(reservation).not.toHaveProperty("freezeReservationId");
+    expect(reservation).not.toHaveProperty("freezeAttemptPending");
+    await reloaded.updateFreezeAttempt(transfer.id, "reserve", second, token);
+
+    const attempts = [first, second, second];
+    const results = await Promise.allSettled(attempts.map(id => service.updateFreezeAttempt(transfer.id, "dispatch", id, token)));
+    expect(results[0]).toMatchObject({ status: "rejected", reason: expect.any(TransferWriteConflictError) });
     expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
-    const winner = attempts[results.findIndex(result => result.status === "fulfilled")];
-    const other = winner === first ? second : first;
-    expect(await service.getTransfer(transfer.id, token)).toMatchObject({ freezeAttemptPending: true });
-    expect(await service.getTransfer(transfer.id, token)).not.toHaveProperty("freezeAttemptId");
-    await expect(service.updateFreezeAttempt(transfer.id, "cancel", other, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
-    await service.updateFreezeAttempt(transfer.id, "cancel", winner, token);
-    expect(await service.getTransfer(transfer.id, token)).not.toHaveProperty("freezeAttemptPending");
-    await service.updateFreezeAttempt(transfer.id, "claim", other, token);
-    await expect(service.updateFreezeAttempt(transfer.id, "cancel", winner, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    const dispatched = await reloaded.getTransfer(transfer.id, token);
+    expect(dispatched.freezeAttemptPending).toBe(true);
+    expect(dispatched).not.toHaveProperty("freezeAttemptId");
+    expect(dispatched).not.toHaveProperty("freezeReservationId");
+    await expect(reloaded.updateFreezeAttempt(transfer.id, "reserve", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await expect(reloaded.updateFreezeAttempt(transfer.id, "cancel", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await reloaded.updateFreezeAttempt(transfer.id, "cancel", second, token);
+    await expect(reloaded.updateFreezeAttempt(transfer.id, "dispatch", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await reloaded.updateFreezeAttempt(transfer.id, "reserve", first, token);
+    await expect(reloaded.updateFreezeAttempt(transfer.id, "cancel", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
   });
 
-  it("rejects unauthorized claims and transfers that already advanced", async () => {
-    await expect(service.updateFreezeAttempt(transfer.id, "claim", first, "wrong")).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
+  it("invalidates delayed dispatch when the owner cancels before dispatch is recorded", async () => {
+    await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
+    await expect(service.updateFreezeAttempt(transfer.id, "cancel", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await service.updateFreezeAttempt(transfer.id, "cancel", first, token);
+    await expect(service.updateFreezeAttempt(transfer.id, "dispatch", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await service.updateFreezeAttempt(transfer.id, "reserve", second, token);
+    await service.updateFreezeAttempt(transfer.id, "dispatch", second, token);
+  });
+
+  it("serializes a new reservation against dispatch from the previous reservation", async () => {
+    await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
+    const [previousDispatch, nextReserve] = await Promise.allSettled([
+      service.updateFreezeAttempt(transfer.id, "dispatch", first, token),
+      service.updateFreezeAttempt(transfer.id, "reserve", second, token),
+    ]);
+    if (previousDispatch.status === "fulfilled") {
+      expect(nextReserve).toMatchObject({ status: "rejected", reason: expect.any(TransferWriteConflictError) });
+      await expect(service.updateFreezeAttempt(transfer.id, "dispatch", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    } else {
+      expect(previousDispatch.reason).toBeInstanceOf(TransferWriteConflictError);
+      expect(nextReserve.status).toBe("fulfilled");
+      await service.updateFreezeAttempt(transfer.id, "dispatch", second, token);
+    }
+    expect((await service.getTransfer(transfer.id, token)).freezeAttemptPending).toBe(true);
+  });
+
+  it("preserves a dispatched attempt from before reservations existed", async () => {
+    await TransferModel.updateOne({ id: transfer.id }, { $set: { freezeAttemptId: first } });
+    for (const id of [first, second]) {
+      await expect(service.updateFreezeAttempt(transfer.id, "reserve", id, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+      await expect(service.updateFreezeAttempt(transfer.id, "dispatch", id, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    }
+    expect((await service.getTransfer(transfer.id, token)).freezeAttemptPending).toBe(true);
+  });
+
+  it("gives an older server's dispatched attempt precedence over a leftover reservation", async () => {
+    await service.updateFreezeAttempt(transfer.id, "reserve", second, token);
+    await TransferModel.updateOne({ id: transfer.id }, { $set: { freezeAttemptId: first } });
+    await expect(service.updateFreezeAttempt(transfer.id, "cancel", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await service.updateFreezeAttempt(transfer.id, "cancel", first, token);
+    await expect(service.updateFreezeAttempt(transfer.id, "dispatch", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+  });
+
+  it("rejects unauthorized reservations and transfers that already advanced", async () => {
+    await expect(service.updateFreezeAttempt(transfer.id, "reserve", first, "wrong")).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
     await TransferModel.updateOne({ id: transfer.id }, { $set: { progressStatus: "confirm-freeze-burn-sys" } });
-    await expect(service.updateFreezeAttempt(transfer.id, "claim", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await expect(service.updateFreezeAttempt(transfer.id, "reserve", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
   });
 
-  it.each(["P2MR", "ordinary", "ordinary-null"])("advances a claimed %s freeze through verified receipt recovery", async (format) => {
+  it.each(["P2MR", "ordinary", "ordinary-null"])("advances a dispatched %s freeze through verified receipt recovery", async (format) => {
     if (format !== "P2MR") await useOrdinaryDeposit(format === "ordinary-null");
-    await service.updateFreezeAttempt(transfer.id, "claim", first, token);
+    await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
+    await service.updateFreezeAttempt(transfer.id, "dispatch", first, token);
     const hash = "0x" + "ea".repeat(32);
     const receipt = { transactionHash: hash, ...(format === "P2MR" && { freezeLogIndex: 1, firstFreezeLogIndex: 1 }) } as
       Awaited<ReturnType<typeof eligibility.getVerifiedFreezeBurnReceipt>>;
@@ -72,22 +125,22 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
     expect(recovered.status).toBe("mint-sysx");
     expect(recovered).not.toHaveProperty("freezeAttemptPending");
     expect(await service.getTransfer(transfer.id)).not.toHaveProperty("freezeAttemptId");
-    await expect(service.updateFreezeAttempt(transfer.id, "claim", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await expect(service.updateFreezeAttempt(transfer.id, "reserve", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
   });
 
-  it("binds the claim to the deposit format at authorization", async () => {
+  it("binds the reservation to the deposit format at authorization", async () => {
     await useOrdinaryDeposit(false);
     const ordinary = await service.getAuthorizedTransfer(transfer.id, token);
     await TransferModel.updateOne({ id: transfer.id }, { $set: { paymentCommitment: commitment, utxoAddress: address } });
     jest.spyOn(service, "getAuthorizedTransfer").mockResolvedValueOnce(ordinary);
-    await expect(service.updateFreezeAttempt(transfer.id, "claim", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await expect(service.updateFreezeAttempt(transfer.id, "reserve", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
   });
 
   it("refuses V1 and outbound transfers", async () => {
     await useOrdinaryDeposit(false);
     await TransferModel.updateOne({ id: transfer.id }, { $set: { version: "v1" } });
-    await expect(service.updateFreezeAttempt(transfer.id, "claim", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await expect(service.updateFreezeAttempt(transfer.id, "reserve", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
     await TransferModel.updateOne({ id: transfer.id }, { $set: { version: "v2", type: "sys-to-nevm", status: "burn-sys" } });
-    await expect(service.updateFreezeAttempt(transfer.id, "claim", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await expect(service.updateFreezeAttempt(transfer.id, "reserve", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
   });
 });

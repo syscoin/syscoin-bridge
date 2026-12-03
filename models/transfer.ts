@@ -8,6 +8,7 @@ export type Transfer = mongoose.Document &
     progressStatus?: ITransfer["status"];
     historyEvidence?: TransferHistoryEvidence;
     pendingOutboundBurnRaw?: string;
+    freezeReservationId?: string;
     freezeAttemptId?: string;
   };
 
@@ -85,6 +86,7 @@ const TransferSchema = new mongoose.Schema<Transfer>({
     select: false,
   },
   pendingOutboundBurnRaw: { type: String, select: false },
+  freezeReservationId: { type: String, select: false },
   freezeAttemptId: { type: String, select: false },
   historyEvidence: {
     type: TransferHistoryEvidenceSchema,

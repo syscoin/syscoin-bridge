@@ -144,6 +144,7 @@ const projectTransfer = (transfer: unknown, options: {
   if (options.diagnostics && source.freezeAttemptId && continuation.status === ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS) {
     source.freezeAttemptPending = true;
   }
+  delete source.freezeReservationId;
   delete source.freezeAttemptId;
   delete source.__v;
   if (!options.privateAccount) delete source.utxoXpub;
@@ -242,7 +243,7 @@ export class TransferService {
     return authorized;
   }
 
-  async updateFreezeAttempt(id: string, action: "claim" | "cancel", attemptId: string, writeTokens?: WriteTokenCandidates) {
+  async updateFreezeAttempt(id: string, action: "reserve" | "dispatch" | "cancel", attemptId: string, writeTokens?: WriteTokenCandidates) {
     const transfer = await this.getAuthorizedTransfer(id, writeTokens);
     const freezeStatus = ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS;
     if (transfer.version !== "v2" || transfer.type !== "nevm-to-sys" ||
@@ -250,20 +251,40 @@ export class TransferService {
         transfer.status !== freezeStatus || verifiedTransferProgressStatus(transfer) !== freezeStatus) {
       throw new TransferWriteConflictError("Transfer is not at its V2 NEVM freeze step.");
     }
-    // Persist the winner before returning permission to open the wallet. A lost
-    // response or a retry of the same request must never grant a second dispatch.
-    const claim = action === "claim";
+    // A reservation is replaceable until dispatch atomically consumes it. Once
+    // dispatched, only its owner can cancel after establishing no wallet send occurred.
+    const undispatched = { freezeAttemptId: { $exists: false } };
+    let filter, update;
+    switch (action) {
+      case "reserve":
+        filter = undispatched;
+        update = { $set: { freezeReservationId: attemptId } };
+        break;
+      case "dispatch":
+        filter = { ...undispatched, freezeReservationId: attemptId };
+        update = { $set: { freezeAttemptId: attemptId }, $unset: { freezeReservationId: 1 } };
+        break;
+      case "cancel":
+        filter = { $or: [
+          { ...undispatched, freezeReservationId: attemptId },
+          { freezeAttemptId: attemptId },
+        ] };
+        update = { $unset: { freezeAttemptId: 1, freezeReservationId: 1 } };
+        break;
+      default:
+        throw new TransferValidationError("Unknown freeze attempt action.");
+    }
     const result = await TransferModel.updateOne({
       id, writeTokenHash: { $in: normalizeWriteTokens(writeTokens).map(hashWriteToken) },
       type: transfer.type, version: transfer.version, paymentCommitment: transfer.paymentCommitment ?? null,
       status: freezeStatus, progressStatus: { $in: [freezeStatus, null] },
       "logs.payload.data.hash": { $exists: false }, "logs.payload.data.transactionHash": { $exists: false },
-      freezeAttemptId: claim ? { $exists: false } : attemptId,
-    }, {
-      ...(claim ? { $set: { freezeAttemptId: attemptId } } : { $unset: { freezeAttemptId: 1 } }),
-      $inc: { __v: 1 },
-    }, { writeConcern: { w: "majority", j: true } });
-    if (result.matchedCount !== 1) throw new TransferWriteConflictError("An existing freeze submission must be recovered.");
+      ...filter,
+    }, { ...update, $inc: { __v: 1 } }, { writeConcern: { w: "majority", j: true } });
+    if (result.matchedCount !== 1) {
+      throw new TransferWriteConflictError(action === "reserve" ? "An existing freeze submission must be recovered." :
+        "The freeze attempt no longer owns this action.");
+    }
   }
 
   async recoverFreezeBurn(

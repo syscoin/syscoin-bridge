@@ -17,19 +17,22 @@ async function request(body: unknown, token = "write-token") {
 }
 
 it("requires the existing transfer capability and a bounded attempt identifier", async () => {
-  expect((await request({ action: "claim", attemptId }, "")).status).toHaveBeenCalledWith(401);
-  for (const body of [{ action: "claim", attemptId: { $exists: false } }, { action: "send", attemptId },
+  expect((await request({ action: "reserve", attemptId }, "")).status).toHaveBeenCalledWith(401);
+  for (const body of [{ action: "reserve", attemptId: { $exists: false } }, { action: "claim", attemptId }, { action: "send", attemptId },
     { action: "cancel", attemptId, tx: "extra" }]) {
     expect((await request(body)).status).toHaveBeenCalledWith(400);
   }
   expect(dbConnect).not.toHaveBeenCalled();
 });
 
-it("returns dispatch permission only after the conditional claim succeeds", async () => {
+it.each([
+  { action: "reserve", acknowledgement: { reserved: true } },
+  { action: "dispatch", acknowledgement: { dispatched: true } },
+  { action: "cancel", acknowledgement: { cancelled: true } },
+])("acknowledges $action only after its conditional update succeeds", async ({ action, acknowledgement }) => {
   const write = jest.spyOn(TransferService.prototype, "updateFreezeAttempt").mockResolvedValueOnce(undefined)
-    .mockRejectedValueOnce(new TransferWriteConflictError()).mockResolvedValueOnce(undefined);
-  expect((await request({ action: "claim", attemptId })).json).toHaveBeenCalledWith({ claimed: true });
-  expect((await request({ action: "claim", attemptId })).status).toHaveBeenCalledWith(409);
-  expect((await request({ action: "cancel", attemptId })).json).toHaveBeenCalledWith({ cancelled: true });
-  expect(write).toHaveBeenCalledWith("transfer-id", "cancel", attemptId, ["write-token"]);
+    .mockRejectedValueOnce(new TransferWriteConflictError());
+  expect((await request({ action, attemptId })).json).toHaveBeenCalledWith(acknowledgement);
+  expect((await request({ action, attemptId })).status).toHaveBeenCalledWith(409);
+  expect(write).toHaveBeenCalledWith("transfer-id", action, attemptId, ["write-token"]);
 });

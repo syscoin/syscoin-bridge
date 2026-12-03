@@ -14,7 +14,7 @@ const handler: NextApiHandler = async (req, res) => {
   const { id } = req.query;
   const { action, attemptId } = req.body ?? {};
   if (typeof id !== "string" || !/^[a-z0-9_-]+$/i.test(id) ||
-      (action !== "claim" && action !== "cancel") || typeof attemptId !== "string" ||
+      (action !== "reserve" && action !== "dispatch" && action !== "cancel") || typeof attemptId !== "string" ||
       !/^[a-f0-9]{32}$/.test(attemptId) || Object.keys(req.body).some(key => key !== "action" && key !== "attemptId")) {
     return res.status(400).json({ message: "Expected a freeze attempt action and identifier." });
   }
@@ -23,7 +23,7 @@ const handler: NextApiHandler = async (req, res) => {
   try {
     await dbConnect();
     await service.updateFreezeAttempt(id, action, attemptId, tokens);
-    return res.status(200).json(action === "claim" ? { claimed: true } : { cancelled: true });
+    return res.status(200).json(action === "reserve" ? { reserved: true } : action === "dispatch" ? { dispatched: true } : { cancelled: true });
   } catch (error) {
     const status = error instanceof TransferWriteUnauthorizedError ? 401 : error instanceof TransferNotFoundError ? 404 :
       error instanceof TransferWriteConflictError ? 409 : error instanceof TransferValidationError ? 400 : 500;

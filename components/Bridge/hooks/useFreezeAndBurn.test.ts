@@ -31,11 +31,14 @@ it.each<[string, string]>([
   ["P2MR", "EOA"], ["P2MR", "UserOperation"], ["P2MR", "lost acknowledgement"],
   ["direct", "EOA"], ["direct", "bundled hashes"], ["direct", "operation only"], ["direct", "malformed"],
   ["direct", "lost acknowledgement"], ["direct", "might still be mined"],
+  ["direct", "missing dispatch acknowledgement"], ["direct", "lost committed dispatch response"],
 ])("resumes one %s freeze with a real Web3 method and simulated %s response", async (route, scenario) => {
     const pq = route === "P2MR";
     const transfer = pq ? paymentTransfer : { ...paymentTransfer, paymentCommitment: undefined,
       utxoAddress: syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(20, 1), 0, "sys") };
-    let claimed = false;
+    let reservedAttempt: string | undefined;
+    let dispatched = false;
+    const actions: string[] = [];
     let sends = 0;
     const request = async ({ method, params }: { method: string; params: any[] }) => {
       switch (method) {
@@ -43,10 +46,10 @@ it.each<[string, string]>([
         case "eth_estimateGas": return "0x186a0";
         case "eth_chainId": return "0x39";
         case "eth_sendTransaction":
-          expect(claimed).toBe(true);
+          sends++;
+          expect(dispatched).toBe(true);
           expect(params[0]).toMatchObject({ to: vault, from: sender, value: "0x16345785d8a0000" });
           expect(params[0].data.slice(0, 10)).toBe(Web3.utils.sha3(pq ? "freezeBurnP2MR(uint256,address,uint256,bytes32)" : "freezeBurn(uint256,address,uint256,string)")!.slice(0, 10));
-          sends++;
           if (scenario === "lost acknowledgement") throw new Error("provider disconnected");
           if (scenario === "might still be mined") throw new Error("Transaction might still be mined.");
           if (scenario === "malformed") return ".";
@@ -64,13 +67,38 @@ it.each<[string, string]>([
         ...transfer, bridgeRequiresP2MR: pq, returnVault: { address: vault, chainId: 57 },
       });
       expect(String(url)).toBe("/api/transfer/freeze-hook/freeze-attempt");
-      expect(JSON.parse(String(init?.body)).action).toBe("claim");
-      if (claimed) return Response.json({}, { status: 409 });
-      claimed = true;
-      return Response.json({ claimed: true });
+      const { action, attemptId } = JSON.parse(String(init?.body));
+      actions.push(action);
+      if (action === "reserve") {
+        if (reservedAttempt) return Response.json({}, { status: 409 });
+        expect(attemptId).toEqual(expect.any(String));
+        reservedAttempt = attemptId;
+        return Response.json({ reserved: true });
+      }
+      expect(attemptId).toBe(reservedAttempt);
+      if (action === "dispatch") {
+        const firstDispatch = actions.length === 2;
+        if (firstDispatch && scenario === "missing dispatch acknowledgement") return Response.json({ reserved: true });
+        dispatched = true;
+        if (firstDispatch && scenario === "lost committed dispatch response") throw new Error("Dispatch response lost");
+        return Response.json({ dispatched: true });
+      }
+      expect(action).toBe("cancel");
+      reservedAttempt = undefined;
+      dispatched = false;
+      return Response.json({ cancelled: true });
     });
 
     const run = () => (freezeHook(transfer) as unknown as { mutationFn(): Promise<string> }).mutationFn();
+    if (scenario === "missing dispatch acknowledgement" || scenario === "lost committed dispatch response") {
+      await expect(run()).rejects.toThrow();
+      expect(actions).toEqual(["reserve", "dispatch", "cancel"]);
+      expect(sends).toBe(0);
+      await expect(run()).resolves.toBe(txHash);
+      expect(actions).toEqual(["reserve", "dispatch", "cancel", "reserve", "dispatch"]);
+      expect(sends).toBe(1);
+      return;
+    }
     for (let attempt = 0; attempt < 2; attempt++) {
       if (["lost acknowledgement", "might still be mined", "operation only", "malformed"].includes(scenario)) {
         await expect(run()).rejects.toThrow("may already have reached");
