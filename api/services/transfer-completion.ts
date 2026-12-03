@@ -6,6 +6,7 @@ import { ITransfer } from "@contexts/Transfer/types";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
+import { getNevmPayoutFinality } from "utils/nevm-payout-finality";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { assertFreezeBurnMatchesTransfer } from "./sponsor-utxo-eligibility";
@@ -162,6 +163,11 @@ const assertSysToNevmCompleted = async (transfer: ITransfer, amount: string, obs
   await assertAccountSysxInputs(transfer, burn);
   requireEvidence(receipt.logs.some((log) => payoutMatches(log, transfer.nevmAddress!, amount)),
     "Bridge payout does not match the transfer recipient and amount");
+  const finality = await getNevmPayoutFinality(web3.eth, receipt);
+  if (finality === "confirming") {
+    throw new TransferValidationError("Waiting for NEVM to finalize the payout.", 503);
+  }
+  requireEvidence(finality === "finalized", "The payout receipt is no longer on the canonical NEVM chain");
 };
 
 // Syscoin mint proofs contain the RLP transaction index, not the NEVM txid.

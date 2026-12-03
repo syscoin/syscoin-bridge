@@ -22,6 +22,7 @@ jest.mock("@constants", () => ({
 }));
 import { findObservedProofPayouts, applyObservedPayout, reconcileObservedPayouts } from "../observed-proof-payout";
 import { unfreezeEvent } from "../transfer-completion";
+import { getNevmPayoutFinality } from "utils/nevm-payout-finality";
 
 const manager = `0x${"2".repeat(40)}`;
 const relay = `0x${"3".repeat(40)}`;
@@ -48,10 +49,16 @@ const tx = {
   ),
 };
 const receipt = { to: relay, transactionHash: hash, blockNumber: 102, blockHash, status: true, logs: [event] };
+const headers = (finalized: number | null, canonicalHash = blockHash) =>
+  mockEth.getBlock.mockImplementation(async (ref: string | number) => {
+    if (ref === "finalized") return finalized == null ? null : { number: finalized, hash: blockHash };
+    if (typeof ref === "number") return { number: ref, hash: canonicalHash };
+    return { number: 100, hash: `0x${anchor}` };
+  });
 describe("observing a proof already paid on NEVM", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockEth.getBlock.mockResolvedValue({ number: 100 });
+    headers(110);
     mockEth.getBlockNumber.mockResolvedValue(120);
     mockEth.getPastLogs.mockResolvedValue([event]);
     mockEth.getTransaction.mockResolvedValue(tx);
@@ -69,9 +76,10 @@ describe("observing a proof already paid on NEVM", () => {
     });
     expect(mockEth.getTransaction).toHaveBeenCalledTimes(1);
     const detail = applyObservedPayout(first, observed.get(first.id));
-    expect(detail.status).toBe("completed");
-    expect(detail.logs.find((log) => log.status === "submit-proofs")?.payload.data.hash).toBe(hash);
-    expect(applyObservedPayout(first, observed.get(first.id), true)).toMatchObject({ status: "completed", logs: [] });
+    expect(detail).toMatchObject({ status: "finalizing", payoutTransactionHash: hash });
+    expect(detail.logs).toEqual(first.logs);
+    expect(applyObservedPayout({ ...first, logs: [] }, observed.get(first.id), true))
+      .toMatchObject({ status: "finalizing", payoutTransactionHash: hash, logs: [] });
   });
 
   it.each([
@@ -115,6 +123,107 @@ describe("observing a proof already paid on NEVM", () => {
     } finally {
       save.mockRestore();
     }
+  });
+
+  it("holds a tip payout until fresh receipt and canonical finality agree", async () => {
+    const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
+    try {
+      const txRow = row("tip-payout");
+      headers(101);
+      const tip = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(applyObservedPayout(txRow, tip.get(txRow.id))).toMatchObject({ status: "finalizing", payoutTransactionHash: hash });
+      expect(save).not.toHaveBeenCalled();
+      headers(102);
+      mockEth.getTransactionReceipt.mockResolvedValueOnce(null);
+      const unavailable = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(applyObservedPayout(txRow, unavailable.get(txRow.id))).toMatchObject({ status: "finalizing" });
+      expect(save).not.toHaveBeenCalled();
+      const completed = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(applyObservedPayout(txRow, completed.get(txRow.id))).toMatchObject({ status: "completed", payoutTransactionHash: hash });
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("retains a provisional payout across a temporary discovery and finality outage", async () => {
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000);
+    const save = jest.spyOn(TransferModel, "updateOne");
+    try {
+      const txRow = row("provisional-outage");
+      headers(101);
+      await reconcileObservedPayouts([txRow], mockEth as any);
+      clock.mockReturnValue(17_000);
+      mockEth.getPastLogs.mockRejectedValue(new Error("index unavailable"));
+      mockEth.getTransactionReceipt.mockRejectedValue(new Error("receipt unavailable"));
+      headers(null);
+      const outage = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(applyObservedPayout(txRow, outage.get(txRow.id))).toMatchObject({ status: "finalizing", payoutTransactionHash: hash });
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+      save.mockRestore();
+    }
+  });
+
+  it("never checkpoints orphaned payouts even after the original height passes finality", async () => {
+    const save = jest.spyOn(TransferModel, "updateOne");
+    try {
+      const txRow = row("orphan-at-finality");
+      headers(101);
+      expect((await reconcileObservedPayouts([txRow], mockEth as any)).has(txRow.id)).toBe(true);
+      headers(110, hash);
+      const checked = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(checked.has(txRow.id)).toBe(false);
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("accepts a re-included payout only at its new canonical finalized placement", async () => {
+    const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
+    try {
+      const txRow = row("re-included");
+      headers(101);
+      await reconcileObservedPayouts([txRow], mockEth as any);
+      mockEth.getTransactionReceipt.mockResolvedValue({ ...receipt, blockHash: hash, blockNumber: 108 });
+      headers(105, hash);
+      const adjusting = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(adjusting.get(txRow.id)).toMatchObject({ blockHash: hash, blockNumber: 108 });
+      expect(save).not.toHaveBeenCalled();
+      headers(110, hash);
+      const settled = await reconcileObservedPayouts([txRow], mockEth as any);
+      expect(settled.get(txRow.id)?.finalized).toBe(true);
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("keeps a payout provisional if finality is unsupported or contradictory, and discards a proven orphan", async () => {
+    headers(null);
+    expect(await getNevmPayoutFinality(mockEth as any, receipt)).toBe("confirming");
+    mockEth.getBlock.mockImplementation(async (ref: string | number) => ref === "finalized"
+      ? { number: 102, hash } : { number: 102, hash: blockHash });
+    expect(await getNevmPayoutFinality(mockEth as any, receipt)).toBe("confirming");
+    headers(null, hash);
+    expect(await getNevmPayoutFinality(mockEth as any, receipt)).toBe("orphaned");
+  });
+
+  it("checks placement after the finalized read resolves so it sees an intervening reorg", async () => {
+    let finishWatermark!: () => void;
+    mockEth.getBlock.mockImplementation((ref: string | number) => {
+      if (ref === "finalized") return new Promise((resolve) => {
+        finishWatermark = () => resolve({ number: 110, hash: blockHash });
+      });
+      return Promise.resolve({ number: receipt.blockNumber, hash });
+    });
+    const result = getNevmPayoutFinality(mockEth as any, receipt);
+    expect(mockEth.getBlock.mock.calls).toEqual([["finalized"]]);
+    finishWatermark();
+    expect(await result).toBe("orphaned");
+    expect(mockEth.getBlock.mock.calls).toEqual([["finalized"], [receipt.blockNumber]]);
   });
 
   it("preserves a concurrent save and an existing conflicting submission hash", async () => {

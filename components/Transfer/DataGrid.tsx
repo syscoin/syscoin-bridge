@@ -4,6 +4,7 @@ import { DataGrid } from "@mui/x-data-grid";
 import NextLink from "next/link";
 import { useState } from "react";
 import { useQuery } from "react-query";
+import { isObservedPayoutFinalizing, PAYOUT_FINALITY_POLL_MS } from "utils/transfer-progress";
 import { TRANSFER_COLUMNS } from "./columns";
 
 type TransferDataGridProps = {
@@ -29,7 +30,7 @@ const TransferDataGrid: React.FC<TransferDataGridProps> = ({
   const [page, setPage] = useState(1);
   const canLoadHistory =
     isFullyConnected && Boolean(nevm || utxoAddress || utxoXpub);
-  const { data, isFetching, error } = useQuery(
+  const { data, isFetching, isPreviousData, error } = useQuery(
     ["transfer-history", nevm, utxoAddress, Boolean(utxoXpub), version, page],
     async ({ signal }) => {
       const response = await fetch("/api/transfer", {
@@ -54,9 +55,13 @@ const TransferDataGrid: React.FC<TransferDataGridProps> = ({
         hasMore: response.headers.get("X-Bridge-Has-More") === "1",
       };
     },
-    { enabled: canLoadHistory, keepPreviousData: true }
+    {
+      enabled: canLoadHistory,
+      keepPreviousData: true,
+      refetchInterval: (history) => history?.transfers.some(isObservedPayoutFinalizing) ? PAYOUT_FINALITY_POLL_MS : false,
+    }
   );
-  const remoteHistory = canLoadHistory && !error ? data : undefined;
+  const remoteHistory = canLoadHistory ? data : undefined;
 
   return (
     <>
@@ -71,7 +76,7 @@ const TransferDataGrid: React.FC<TransferDataGridProps> = ({
         </Typography>
       )}
       <DataGrid
-        loading={isFetching}
+        loading={isFetching && (!remoteHistory || isPreviousData)}
         columns={[
           {
             field: "id",

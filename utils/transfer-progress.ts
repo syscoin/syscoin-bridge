@@ -1,5 +1,9 @@
 import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer, ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 
+export const PAYOUT_FINALITY_POLL_MS = 30_000;
+export const isObservedPayoutFinalizing = (transfer?: Pick<ITransfer, "type" | "status" | "payoutTransactionHash">) =>
+  transfer?.type === "sys-to-nevm" && transfer.status === COMMON_STATUS.FINALIZING && Boolean(transfer.payoutTransactionHash);
+
 export const isErrorLog = (log: ITransferLog) =>
   Object.keys(log.payload.data).length === 1 && "error" in log.payload.data;
 export const getTransferSourceAsset = (

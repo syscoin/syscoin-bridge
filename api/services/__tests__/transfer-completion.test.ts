@@ -8,6 +8,7 @@ import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 const mockWeb3 = {
   eth: {
     abi: new Web3().eth.abi,
+    getBlock: jest.fn<any>(),
     getTransaction: jest.fn<any>(),
     getTransactionReceipt: jest.fn<any>(),
   },
@@ -173,6 +174,7 @@ describe("canonical transfer completion", () => {
     mockFetchAccount.mockResolvedValue(undefined);
     mockAssertMintEligible.mockResolvedValue({ transactionHash: nevmHash, blockNumber: 100 });
     mockDecodeMint.mockReturnValue({ blockhash: Buffer.from(blockHash.slice(2), "hex"), txpath: Buffer.from("80", "hex") });
+    mockWeb3.eth.getBlock.mockResolvedValue({ number: 100, hash: blockHash });
   });
 
   it("does not add network checks or confirmations to intermediate stages", async () => {
@@ -186,6 +188,18 @@ describe("canonical transfer completion", () => {
     expect(mockFetchRawTx).toHaveBeenCalledWith(expect.any(String), burnHash);
     expect(mockWeb3.eth.getTransactionReceipt).toHaveBeenCalledWith(nevmHash);
     expect(mockFetchAccount).not.toHaveBeenCalled();
+  });
+
+  it("keeps a normal completion request pending while its payout is above the finalized height", async () => {
+    mockWeb3.eth.getBlock.mockImplementation(async (tag: string | number) => tag === "finalized"
+      ? { number: 99, hash: `0x${"a".repeat(64)}` } : { number: 100, hash: blockHash });
+    await expect(assertTransferCompleted(transfer())).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("rejects an orphaned ordinary payout even after NEVM finalized its height", async () => {
+    mockWeb3.eth.getBlock.mockImplementation(async (tag: string | number) => tag === "finalized"
+      ? { number: 103, hash: `0x${"e".repeat(64)}` } : { number: 100, hash: `0x${"a".repeat(64)}` });
+    await expect(assertTransferCompleted(transfer())).rejects.toThrow("canonical NEVM chain");
   });
 
   it("accepts self-funded SYSX from another server-verified xpub address", async () => {

@@ -4,12 +4,14 @@ import { COMMON_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/
 import TransferModel, { type Transfer } from "models/transfer";
 import web3 from "utils/get-web3";
 import Web3 from "web3";
+import { getNevmPayoutFinality } from "utils/nevm-payout-finality";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { payoutMatches, relaySourceBurn, successfulRelayReceipt, unfreezeEvent } from "./transfer-completion";
 
 const LOG_WINDOW = 2048;
 const MAX_CANDIDATES = 8;
 type Candidate = { transactionHash: string; blockNumber: number; blockHash?: string; data: string; topics: string[] };
+type ObservedPayout = { transactionHash: string; blockNumber: number; blockHash: string; finalized?: boolean };
 
 // All reads for a page share a deadline, including reading the response bodies.
 function observationRpc(signal: AbortSignal) {
@@ -96,7 +98,7 @@ function eligible(row: Transfer) {
 }
 
 export async function findObservedProofPayouts(rows: Transfer[], providedRpc?: Web3["eth"]) {
-  const found = new Map<string, Candidate>();
+  const found = new Map<string, ObservedPayout>();
   const pending = rows.filter(eligible);
   if (!pending.length || !ERC20_MANAGER_CONTRACT_ADDRESS) return found;
   try {
@@ -139,7 +141,7 @@ export async function findObservedProofPayouts(rows: Transfer[], providedRpc?: W
           tx.blockHash !== receipt.blockHash || (log.blockHash && log.blockHash !== receipt.blockHash)) continue;
         for (const match of matches) {
           if (burn === match.burn && receipt.logs.some((entry) => payoutMatches(entry, match.recipient, match.amount))) {
-            found.set(match.id, log);
+            found.set(match.id, { transactionHash: hash, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash });
           }
         }
       } catch {
@@ -157,32 +159,78 @@ const proofSubmission = (hash: string, date: number) => ({
   payload: { message: "Proof confirmed on NEVM", data: { hash } },
 });
 
-export function applyObservedPayout(transfer: ITransfer, payout: Candidate | undefined, summary = false): ITransfer {
+export function applyObservedPayout(transfer: ITransfer, payout: ObservedPayout | undefined, summary = false): ITransfer {
   if (!payout) return transfer;
+  if (!payout.finalized) {
+    return { ...transfer, status: COMMON_STATUS.FINALIZING, payoutTransactionHash: payout.transactionHash };
+  }
   const known = transfer.logs.some((log) =>
     log.status === SYS_TO_ETH_TRANSFER_STATUS.SUBMIT_PROOFS && typeof log.payload.data.hash === "string");
   return { ...transfer, status: COMMON_STATUS.COMPLETED, ...(!summary && { payoutTransactionHash: payout.transactionHash }), logs: summary ? [] :
     known ? transfer.logs : [...transfer.logs, proofSubmission(payout.transactionHash, Date.now())] };
 }
 
+async function recheckObservedPayout(node: Web3["eth"], payout: ObservedPayout, row: Transfer) {
+  // A cached or orphaned tip receipt cannot checkpoint completion. The same
+  // relay transaction can be re-included in a different canonical block.
+  const receipt = await node.getTransactionReceipt(payout.transactionHash).then((current) => {
+    if (!current || !successfulRelayReceipt(current, payout.transactionHash) ||
+      !/^0x[a-f0-9]{64}$/i.test(current.blockHash) || !Number.isSafeInteger(current.blockNumber) ||
+      !current.logs.some((entry) => payoutMatches(entry, row.nevmAddress!, toSyscoinBaseUnits(row.amount)))) return null;
+    return current;
+  }).catch(() => null);
+  const placed = receipt ? { transactionHash: payout.transactionHash, blockHash: receipt.blockHash,
+    blockNumber: receipt.blockNumber } : payout;
+  const finality = await getNevmPayoutFinality(node, placed);
+  if (finality === "orphaned") return undefined;
+  return { ...placed, finalized: Boolean(receipt && finality === "finalized") };
+}
+
 // A public read may record only an authoritative payout for the saved burn.
 // Compare the stored version so a concurrent save cannot be overwritten.
-const recentLookups = new Map<string, { expires: number; lookup: Promise<Map<string, Candidate>> }>();
+const recentLookups = new Map<string, { expires: number; lookup: Promise<Map<string, ObservedPayout>> }>();
 
 export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth"]) {
   const pending = rows.filter(eligible);
-  if (!pending.length) return new Map<string, Candidate>();
+  if (!pending.length) return new Map<string, ObservedPayout>();
   const key = JSON.stringify(pending.map((row) => [row.id, row.__v, row.historyEvidence!.sourceTransactionHash]));
   let recent = recentLookups.get(key);
   if (!recent || recent.expires <= Date.now()) {
     if (recentLookups.size >= 128) recentLookups.delete(recentLookups.keys().next().value!);
-    recent = { expires: Date.now() + 15_000, lookup: findObservedProofPayouts(pending, rpc) };
+    // Previously observed hashes remain discovery hints during provider outages.
+    // Every positive still goes through a fresh receipt and placement check below.
+    const previous = recent?.lookup;
+    const lookup = findObservedProofPayouts(pending, rpc).then(async (fresh) =>
+      new Map([...(previous ? Array.from(await previous) : []), ...Array.from(fresh)]));
+    recent = { expires: Date.now() + 15_000, lookup };
     recentLookups.set(key, recent);
   }
-  const observed = new Map(await recent.lookup);
-  await Promise.all(rows.map(async (row) => {
+  const hints = await recent.lookup;
+  const observed = new Map(hints);
+  const node = rpc ?? observationRpc(AbortSignal.timeout(5_000));
+  const placementReads = new Map<string, ReturnType<typeof recheckObservedPayout>>();
+  await Promise.all(pending.map(async (row) => {
     const payout = observed.get(row.id);
     if (!payout) return;
+
+    const placementKey = JSON.stringify([payout.transactionHash, payout.blockHash, row.nevmAddress, row.amount]);
+    let check = placementReads.get(placementKey);
+    if (!check) {
+      check = recheckObservedPayout(node, payout, row);
+      placementReads.set(placementKey, check);
+    }
+    const placed = await check;
+    if (!placed) {
+      observed.delete(row.id);
+      hints.delete(row.id);
+      recent.expires = 0;
+      return;
+    }
+    observed.set(row.id, placed);
+    if (!placed.finalized) {
+      hints.set(row.id, placed);
+      return;
+    }
     const recorded = row.logs.some((log) =>
       log.status === SYS_TO_ETH_TRANSFER_STATUS.SUBMIT_PROOFS && typeof log.payload?.data?.hash === "string");
     const now = Date.now();

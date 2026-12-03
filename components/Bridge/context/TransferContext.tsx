@@ -1,3 +1,4 @@
+import { isObservedPayoutFinalizing, PAYOUT_FINALITY_POLL_MS } from "utils/transfer-progress";
 import { TransferAccessError } from "utils/transfer-access";
 import { COMMON_STATUS, ITransfer } from "@contexts/Transfer/types";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
@@ -64,6 +65,7 @@ export const TransferContextProvider: React.FC<
       queryFn: () =>
         readTransferDetail(initialData.id, getTransferWriteToken(initialData.id)),
       initialData,
+      refetchInterval: (detail) => isObservedPayoutFinalizing(detail) ? PAYOUT_FINALITY_POLL_MS : false,
       enabled:
         initialData.status !== "initialize" && initialData.id !== undefined,
       retry: (failureCount, error) =>
@@ -187,7 +189,9 @@ export const TransferContextProvider: React.FC<
     <TransferContext.Provider
       value={{ transfer: transfer ?? initialData, saveTransfer, isSaving }}
     >
-      {!transfer?.viewOnly && (isSaving || isSaveError || isRetryingSave) &&
+      {transfer?.status !== COMMON_STATUS.COMPLETED && !transfer?.viewOnly &&
+      !isObservedPayoutFinalizing(transfer) &&
+      (isSaving || isSaveError || isRetryingSave) &&
       unsavedTransfer &&
       initialData.status !== COMMON_STATUS.INITIALIZE ? (
         <Alert

@@ -1,4 +1,4 @@
-import { ITransferLog, TransferStatus } from "@contexts/Transfer/types";
+import { COMMON_STATUS, ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 import { useTransfer } from "../context/TransferContext";
 import { Alert, CircularProgress, Link } from "@mui/material";
 import { useNevmTransaction } from "../hooks/useNevmTransaction";
@@ -30,6 +30,7 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
 
   const { data, isFetched } = useNevmTransaction(sourceTxHash, {
     refetch: true,
+    requireFinalizedPayout: successStatus === COMMON_STATUS.COMPLETED,
   });
 
   useEffect(() => {

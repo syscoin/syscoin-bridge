@@ -100,6 +100,24 @@ describe("persisted error recovery routing", () => {
     }
     return require(name);
   }, switchExports);
+  it.each([false, true])("waits for an observed payout without mounting wallet or save controls (viewOnly=%s)", (viewOnly) => {
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing",
+      payoutTransactionHash: `0x${"a".repeat(64)}`, viewOnly, logs: [] };
+    const waiting = switchExports.default({});
+    expect(Array.from(steps.values())).not.toContain(waiting.type);
+    const html = renderToStaticMarkup(waiting);
+    expect(html).toContain("Waiting for finality");
+    expect(html).not.toContain("View only");
+    expect(html).not.toContain("<button");
+    transfer = { ...transfer, status: "completed" };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/CompleteSysToNevm"));
+  });
+
+  it("preserves the wallet's confirmation screen for an ordinary proof submission", () => {
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing", logs: [] };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/ConfirmNEVMTransaction"));
+  });
+
   it("offers only recovery, not new signing, for a persisted NEVM error", () => {
     transfer = { type: "nevm-to-sys", status: "error", id: "transfer-1", logs: [], freezeRecoveryAllowed: true };
     const element = switchExports.default({});

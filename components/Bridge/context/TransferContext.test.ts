@@ -20,6 +20,7 @@ let mutation: Record<string, unknown>;
 let mutationOptions: any;
 let loadTransfer: () => Promise<unknown>;
 let transferReadError: unknown;
+let refetchInterval: (detail?: unknown) => number | false;
 let saveTransfer: (transfer: unknown) => Promise<unknown>;
 let cachedTransfer: unknown;
 const creationCache = { current: undefined as unknown };
@@ -69,8 +70,9 @@ const testRequire = (name: string): unknown => {
     requestTransferCreationAuthorization: mockAuthorizeCreation,
   };
   if (name === "react-query") return {
-    useQuery: (_key: unknown, options: { queryFn: typeof loadTransfer }) => {
+    useQuery: (_key: unknown, options: { queryFn: typeof loadTransfer; refetchInterval: typeof refetchInterval }) => {
       loadTransfer = options.queryFn;
+      refetchInterval = options.refetchInterval;
       return { data: cachedTransfer, error: transferReadError, refetch: mockRefetch };
     },
     useQueryClient: () => ({ setQueryData: mockSetQueryData }),
@@ -290,6 +292,20 @@ describe("transfer save recovery", () => {
     await jest.runAllTimersAsync();
     await failure;
     expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("polls only the observed payout and hides stale save retries while it finalizes", () => {
+    const observed = { ...persisted, type: "sys-to-nevm", payoutTransactionHash: `0x${"a".repeat(64)}` };
+    cachedTransfer = observed;
+    mutation = { isError: true, error: new Error("Previous save failed"), variables: pending };
+    const html = renderToStaticMarkup(renderProvider());
+    expect(html).not.toContain("Retry");
+    expect(refetchInterval(observed)).toBe(30_000);
+    cachedTransfer = { ...observed, status: "completed" };
+    expect(renderToStaticMarkup(renderProvider())).not.toContain("Retry");
+    expect(refetchInterval({ ...observed, status: "completed" })).toBe(false);
+    expect(refetchInterval(persisted)).toBe(false);
+    expect(refetchInterval()).toBe(false);
   });
 
   it("renders the existing persisted step normally", () => {

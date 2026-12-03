@@ -12,6 +12,7 @@ let queryResult: {
 };
 let loadHistory: (context: { signal?: AbortSignal }) => Promise<unknown>;
 let queryKey: unknown;
+let refetchInterval: (history?: { transfers: unknown[] }) => number | false;
 const setPage = jest.fn<(page: number) => void>();
 
 // Compile JSX for this component in the Jest node environment.
@@ -27,7 +28,8 @@ new Function("require", "exports", compiled)((name: string) => {
   if (name === "react") return { ...React, useState: () => [page, setPage] };
   if (name === "react-query") {
     return {
-      useQuery: (key: unknown, query: typeof loadHistory) => {
+      useQuery: (key: unknown, query: typeof loadHistory, options: { refetchInterval: typeof refetchInterval }) => {
+        refetchInterval = options.refetchInterval;
         queryKey = key;
         loadHistory = query;
         return queryResult;
@@ -82,6 +84,19 @@ describe("wallet transfer history", () => {
       }),
     }));
     expect(JSON.stringify(queryKey)).not.toContain("private-account");
+  });
+
+  it("polls one visible history page only while a payout on it awaits finality", () => {
+    const observed = { id: "paid", type: "sys-to-nevm", status: "finalizing", payoutTransactionHash: `0x${"a".repeat(64)}` };
+    queryResult = { data: { transfers: [observed], hasMore: false }, isFetching: true };
+    const [, , grid] = renderGrid().props.children;
+    expect(grid.props.loading).toBeFalsy();
+    expect(refetchInterval(queryResult.data)).toBe(30_000);
+    expect(refetchInterval({ transfers: [{ ...observed, status: "completed" }] })).toBe(false);
+    expect(refetchInterval({ transfers: [{ ...observed, payoutTransactionHash: undefined }] })).toBe(false);
+    expect(refetchInterval()).toBe(false);
+    queryResult.error = new Error("Refresh unavailable");
+    expect(renderGrid().props.children[2].props.rows).toEqual([observed]);
   });
 
   it("retains local history when a remote page fails", () => {
