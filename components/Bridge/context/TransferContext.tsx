@@ -77,7 +77,7 @@ export const TransferContextProvider: React.FC<
       log.status === "burn-sys" && typeof log.payload?.data?.tx === "string"
     );
     if (submitted) clearPendingNativeConversion(transfer.id, submitted.payload.data.tx);
-    if (transfer.paymentCommitment) {
+    if (transfer.version === "v2" && transfer.type === "nevm-to-sys") {
       const burn = transfer.logs.find(log => log.status === "freeze-burn-sys")?.payload?.data;
       if (burn) acknowledgeFreezeBurn(transfer.id, [burn.hash, burn.userOpHash, burn]);
     }

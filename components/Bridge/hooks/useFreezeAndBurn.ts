@@ -15,7 +15,7 @@ export const useFreezeAndBurn = (transfer: ITransfer) => {
   const mutation = useMutation(["freezeAndBurn", transfer.id], {
     mutationFn: async () => {
       const intent = await verifyTransferSigningIntent(transfer);
-      return submitFreezeBurn(intent, async () => {
+      return submitFreezeBurn(transfer, async () => {
         const amount = toWei(intent.amount.trim(), "ether");
 
         const method = returnFreezeMethod(erc20ManagerContract, amount, intent);
@@ -33,7 +33,7 @@ export const useFreezeAndBurn = (transfer: ITransfer) => {
 
         const checked = await verifyTransferSigningIntent(intent);
         assertReturnSigningVault(checked, erc20ManagerContract.options.address, await web3.eth.getChainId());
-        return new Promise<string>((resolve, reject) => {
+        return () => new Promise<string>((resolve, reject) => {
           method
             .send({
               from: intent.nevmAddress,
@@ -43,7 +43,8 @@ export const useFreezeAndBurn = (transfer: ITransfer) => {
             })
             .once("transactionHash", (hash: string | any) => {
               // Handle both string and object formats
-              const txHash = intent.paymentCommitment ? freezeSubmissionHash(hash) : typeof hash === "string" ? hash : hash?.hash;
+              const txHash = transfer.version === "v2" ? freezeSubmissionHash(hash, !!intent.paymentCommitment)
+                : typeof hash === "string" ? hash : hash?.hash;
 
               if (!txHash) {
                 reject("The freeze-and-burn transaction did not return a hash");
@@ -53,16 +54,16 @@ export const useFreezeAndBurn = (transfer: ITransfer) => {
               }
             })
             .on("error", (error: { message: string }) => {
-              if (!intent.paymentCommitment && /might still be mined/.test(error.message)) {
+              if (transfer.version === "v1" && /might still be mined/.test(error.message)) {
                 resolve("");
               } else {
                 console.error(error);
-                reject(error.message);
+                reject(transfer.version === "v2" ? error : error.message);
               }
             });
         });
       });
     },
   });
-  return { ...mutation, pendingHash: transfer.paymentCommitment ? readPendingFreezeBurn(transfer.id) : undefined };
+  return { ...mutation, pendingHash: transfer.version === "v2" ? readPendingFreezeBurn(transfer.id) : undefined };
 };

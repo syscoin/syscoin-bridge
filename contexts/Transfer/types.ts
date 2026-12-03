@@ -83,6 +83,8 @@ export interface ITransfer {
   utxoAssetType?: "sys" | "sysx";
   /** Computed response-only recovery availability; never accepted as write authority. */
   freezeRecoveryAllowed?: boolean;
+  /** An authorized wallet request may have submitted this transfer's NEVM freeze. */
+  freezeAttemptPending?: boolean;
   /** Computed from verified source-chain evidence. */
   historyPublic?: boolean;
 }

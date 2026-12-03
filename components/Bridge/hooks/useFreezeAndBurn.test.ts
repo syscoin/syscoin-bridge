@@ -1,0 +1,83 @@
+import { afterEach, expect, it, jest } from "@jest/globals";
+import Web3 from "web3";
+import { utils as syscoinUtils } from "syscoinjs-lib";
+import abi from "@contexts/Transfer/abi/SyscoinERC20Manager";
+import { ETH_TO_SYS_TRANSFER_STATUS, ITransfer } from "@contexts/Transfer/types";
+import { acknowledgeFreezeBurn } from "../pending-freeze-burn";
+import { useFreezeAndBurn as freezeHook } from "./useFreezeAndBurn";
+
+const vault = "0x" + "11".repeat(20);
+const sender = "0x" + "22".repeat(20);
+const txHash = "0x" + "33".repeat(32);
+const opHash = "0x" + "44".repeat(32);
+const paymentCommitment = "55".repeat(32);
+const paymentTransfer: ITransfer = {
+  id: "freeze-hook", type: "nevm-to-sys", status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS,
+  amount: "0.1", nevmAddress: sender, paymentCommitment,
+  utxoAddress: syscoinUtils.paymentAddressFromCommitment(paymentCommitment, syscoinUtils.syscoinNetworks.mainnet),
+  logs: [], createdAt: 1, version: "v2", agreedToTerms: true,
+};
+let mockWeb3: Web3;
+jest.mock("../context/Web", () => ({ useWeb3: () => mockWeb3 }));
+jest.mock("./useErc20ManagerContract", () => ({ useErc20ManagerContract: () => new mockWeb3.eth.Contract(abi, vault) }));
+jest.mock("react-query", () => ({ useMutation: (_key: unknown, options: unknown) => options }));
+
+afterEach(() => {
+  acknowledgeFreezeBurn(paymentTransfer.id, [opHash, txHash]);
+  jest.restoreAllMocks();
+});
+
+it.each<[string, string]>([
+  ["P2MR", "EOA"], ["P2MR", "UserOperation"], ["P2MR", "lost acknowledgement"],
+  ["direct", "EOA"], ["direct", "bundled hashes"], ["direct", "operation only"], ["direct", "malformed"],
+  ["direct", "lost acknowledgement"], ["direct", "might still be mined"],
+])("resumes one %s freeze with a real Web3 method and simulated %s response", async (route, scenario) => {
+    const pq = route === "P2MR";
+    const transfer = pq ? paymentTransfer : { ...paymentTransfer, paymentCommitment: undefined,
+      utxoAddress: syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(20, 1), 0, "sys") };
+    let claimed = false;
+    let sends = 0;
+    const request = async ({ method, params }: { method: string; params: any[] }) => {
+      switch (method) {
+        case "eth_gasPrice": return "0x1";
+        case "eth_estimateGas": return "0x186a0";
+        case "eth_chainId": return "0x39";
+        case "eth_sendTransaction":
+          expect(claimed).toBe(true);
+          expect(params[0]).toMatchObject({ to: vault, from: sender, value: "0x16345785d8a0000" });
+          expect(params[0].data.slice(0, 10)).toBe(Web3.utils.sha3(pq ? "freezeBurnP2MR(uint256,address,uint256,bytes32)" : "freezeBurn(uint256,address,uint256,string)")!.slice(0, 10));
+          sends++;
+          if (scenario === "lost acknowledgement") throw new Error("provider disconnected");
+          if (scenario === "might still be mined") throw new Error("Transaction might still be mined.");
+          if (scenario === "malformed") return ".";
+          if (scenario === "operation only") return { userOperationHash: opHash };
+          return scenario === "EOA" ? txHash : { transactionHash: txHash, userOperationHash: opHash };
+        case "eth_getTransactionReceipt":
+          return { status: "0x1", blockHash: txHash, blockNumber: "0x1", transactionHash: txHash,
+            transactionIndex: "0x0", gasUsed: "0x5208", cumulativeGasUsed: "0x5208", logs: [] };
+        default: throw new Error("Unexpected provider request: " + method);
+      }
+    };
+    mockWeb3 = new Web3({ request } as any);
+    jest.spyOn(global, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).endsWith("/signing-intent")) return Response.json({
+        ...transfer, bridgeRequiresP2MR: pq, returnVault: { address: vault, chainId: 57 },
+      });
+      expect(String(url)).toBe("/api/transfer/freeze-hook/freeze-attempt");
+      expect(JSON.parse(String(init?.body)).action).toBe("claim");
+      if (claimed) return Response.json({}, { status: 409 });
+      claimed = true;
+      return Response.json({ claimed: true });
+    });
+
+    const run = () => (freezeHook(transfer) as unknown as { mutationFn(): Promise<string> }).mutationFn();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (["lost acknowledgement", "might still be mined", "operation only", "malformed"].includes(scenario)) {
+        await expect(run()).rejects.toThrow("may already have reached");
+      } else {
+        await expect(run()).resolves.toBe(scenario === "UserOperation" ? opHash : txHash);
+      }
+    }
+    expect(sends).toBe(1);
+  }
+);

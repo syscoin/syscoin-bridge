@@ -33,14 +33,24 @@ new Function("require", "exports", compiled)((name: string) => {
 beforeEach(() => { jest.clearAllMocks(); hash = ""; index = ""; stateReads = 0; });
 describe("user existing-hash recovery control", () => {
   it("shows an explicitly non-signing path and disables invalid hashes", () => {
-    const element = componentExports.default({ transferId: "transfer-1" });
+    const element = componentExports.default({ transferId: "transfer-1", acceptsUserOperation: true });
     expect(renderToStaticMarkup(element)).toContain("Recover a confirmed freeze");
     expect(element.props.children[3].props.disabled).toBe(true);
     expect(recover).not.toHaveBeenCalled();
   });
+  it("offers only a transaction hash for ordinary V2 deposits", async () => {
+    hash = "0x" + "a".repeat(64); index = "7";
+    const element = componentExports.default({ transferId: "transfer-1", acceptsUserOperation: false });
+    const html = renderToStaticMarkup(element);
+    expect(html).toContain("Freeze transaction hash");
+    expect(html).not.toContain("UserOperation");
+    expect(html).not.toContain("Receipt event index");
+    await mutation();
+    expect(recover).toHaveBeenCalledWith("transfer-1", hash, undefined);
+  });
   it("submits only recovery and caches the returned transfer identity", async () => {
     hash = ` 0x${"a".repeat(64)} `;
-    const element = componentExports.default({ transferId: "transfer-1" });
+    const element = componentExports.default({ transferId: "transfer-1", acceptsUserOperation: true });
     expect(element.props.children[3].props.disabled).toBe(false);
     element.props.children[3].props.onClick(); expect(mutate).toHaveBeenCalledTimes(1);
     await mutation(); expect(recover).toHaveBeenCalledWith("transfer-1", hash.trim(), undefined);
@@ -51,36 +61,48 @@ describe("user existing-hash recovery control", () => {
 
 describe("freeze controls while recovery is pending", () => {
   const freeze = jest.fn<any>();
-  let count = 0, signError = false;
+  let count = 0, signError = false, freezeAttemptPending = false;
+  let pendingHash: string | undefined;
   const code = ts.transpileModule(readFileSync(join(__dirname, "FreezeAndBurnSys.tsx"), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
   const freezeExports: any = {};
   new Function("require", "exports", code + "\nexports.TestFreeze = FreezeAndBurn;")((name: string) => {
     if (name === "react-query") return { useIsMutating: () => count, useQueryClient: () => ({ isMutating: () => count }) };
-    if (name === "../context/TransferContext") return { useTransfer: () => ({ transfer: { id: "transfer-1", logs: [] }, saveTransfer: jest.fn() }) };
-    if (name === "../hooks/useFreezeAndBurn") return { useFreezeAndBurn: () => ({ mutate: freeze, isError: signError, isLoading: false, error: "RPC disconnected" }) };
+    if (name === "../context/TransferContext") return { useTransfer: () => ({ transfer: { id: "transfer-1", logs: [], freezeAttemptPending }, saveTransfer: jest.fn() }) };
+    if (name === "../hooks/useFreezeAndBurn") return { useFreezeAndBurn: () => ({ mutate: freeze, isError: signError, pendingHash, isLoading: false, error: "RPC disconnected" }) };
+    if (name === "../pending-freeze-burn") return require("../pending-freeze-burn");
     if (name === "../NEVMStepWrapepr" || name === "./RecoverFreezeBurn") return { __esModule: true, default: () => null };
     return require(name);
   }, freezeExports);
-  beforeEach(() => { count = 0; signError = false; freeze.mockClear(); });
+  beforeEach(() => { count = 0; signError = false; freezeAttemptPending = false; pendingHash = undefined; freeze.mockClear(); });
   it.each([false, true])("disables %s error-state signing and rechecks pending state before any signature", (error) => {
     signError = error; count = 1;
     const element = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
-    const button = error ? element.props.children[0].props.action : element.props.children[2];
+    const button = (error ? element.props.children[0].props.action : element.props.children[2]).props.children;
     expect(button.props.disabled).toBe(true); button.props.onClick();
     expect(freeze).not.toHaveBeenCalled();
     count = 0;
     const earlier = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
-    const earlierButton = error ? earlier.props.children[0].props.action : earlier.props.children[2];
+    const earlierButton = (error ? earlier.props.children[0].props.action : earlier.props.children[2]).props.children;
     count = 1; earlierButton.props.onClick();
     expect(freeze).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("offers only recovery for a server-recorded attempt (sign error=%s)", error => {
+    freezeAttemptPending = true; signError = error;
+    const element = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
+    expect(renderToStaticMarkup(element)).toContain("Check wallet activity");
+    expect(renderToStaticMarkup(element)).not.toContain("<button");
+    expect(element.props.children[1].props.transferId).toBe("transfer-1");
+    pendingHash = "0x" + "12".repeat(32); signError = false;
+    expect(renderToStaticMarkup(freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" })))
+      .toContain("Resume submitted burn");
   });
   it("retries signing without saving wallet errors as transfer progress", () => {
     signError = true;
     const element = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
-    element.props.children[0].props.action.props.onClick();
-    expect(freeze).toHaveBeenCalledWith(undefined, { onSuccess: expect.any(Function) });
+    element.props.children[0].props.action.props.children.props.onClick();
+    expect(freeze).toHaveBeenCalledWith(undefined, { onSuccess: expect.any(Function), onError: expect.any(Function) });
   });
 });
 

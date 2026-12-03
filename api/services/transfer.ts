@@ -44,8 +44,8 @@ export class TransferNotFoundError extends Error {
 }
 
 export class TransferWriteConflictError extends Error {
-  constructor() {
-    super("Transfer changed while saving; refresh before retrying");
+  constructor(message = "Transfer changed while saving; refresh before retrying") {
+    super(message);
     this.name = "TransferWriteConflictError";
     Object.setPrototypeOf(this, TransferWriteConflictError.prototype);
   }
@@ -121,6 +121,7 @@ const projectTransfer = (transfer: unknown, options: {
       : { ...(transfer as Record<string, unknown>) };
   const logs: ITransferLog[] = Array.isArray(source.logs) ? source.logs : [];
   source.logs = logs;
+  if (source.paymentCommitment === null) delete source.paymentCommitment;
   // Only persisted server data may supply the hidden progress checkpoint.
   const checkpoint = knownTransferProgressStatus(source as ITransfer, source.progressStatus);
   const continuation = continueNevmTransferAfterError(source as ITransfer, checkpoint);
@@ -139,6 +140,11 @@ const projectTransfer = (transfer: unknown, options: {
   }
   delete source.historyEvidence;
   delete source.pendingOutboundBurnRaw;
+  delete source.freezeAttemptPending;
+  if (options.diagnostics && source.freezeAttemptId && continuation.status === ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS) {
+    source.freezeAttemptPending = true;
+  }
+  delete source.freezeAttemptId;
   delete source.__v;
   if (!options.privateAccount) delete source.utxoXpub;
   if (options.summary) {
@@ -197,7 +203,7 @@ export class TransferService {
     }
     const transfer = await TransferModel.findOne({ id: { $eq: id } }).select(
       writeTokens?.length
-        ? "+progressStatus +historyEvidence +writeTokenHash"
+        ? "+progressStatus +historyEvidence +writeTokenHash +freezeAttemptId"
         : "+progressStatus +historyEvidence"
     );
 
@@ -218,7 +224,7 @@ export class TransferService {
     writeTokens?: WriteTokenCandidates
   ): Promise<ITransfer> {
     const transfer = await TransferModel.findOne({ id: { $eq: id } }).select(
-      "+writeTokenHash +progressStatus +historyEvidence"
+      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId"
     );
 
     if (!transfer) throw new TransferNotFoundError();
@@ -234,6 +240,30 @@ export class TransferService {
     // accounts or transaction references to sponsored transaction builders.
     assertValidTransferPayload(authorized);
     return authorized;
+  }
+
+  async updateFreezeAttempt(id: string, action: "claim" | "cancel", attemptId: string, writeTokens?: WriteTokenCandidates) {
+    const transfer = await this.getAuthorizedTransfer(id, writeTokens);
+    const freezeStatus = ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS;
+    if (transfer.version !== "v2" || transfer.type !== "nevm-to-sys" ||
+        (isP2mrPaymentAddress(transfer.utxoAddress) && !transfer.paymentCommitment) ||
+        transfer.status !== freezeStatus || verifiedTransferProgressStatus(transfer) !== freezeStatus) {
+      throw new TransferWriteConflictError("Transfer is not at its V2 NEVM freeze step.");
+    }
+    // Persist the winner before returning permission to open the wallet. A lost
+    // response or a retry of the same request must never grant a second dispatch.
+    const claim = action === "claim";
+    const result = await TransferModel.updateOne({
+      id, writeTokenHash: { $in: normalizeWriteTokens(writeTokens).map(hashWriteToken) },
+      type: transfer.type, version: transfer.version, paymentCommitment: transfer.paymentCommitment ?? null,
+      status: freezeStatus, progressStatus: { $in: [freezeStatus, null] },
+      "logs.payload.data.hash": { $exists: false }, "logs.payload.data.transactionHash": { $exists: false },
+      freezeAttemptId: claim ? { $exists: false } : attemptId,
+    }, {
+      ...(claim ? { $set: { freezeAttemptId: attemptId } } : { $unset: { freezeAttemptId: 1 } }),
+      $inc: { __v: 1 },
+    }, { writeConcern: { w: "majority", j: true } });
+    if (result.matchedCount !== 1) throw new TransferWriteConflictError("An existing freeze submission must be recovered.");
   }
 
   async recoverFreezeBurn(
@@ -338,7 +368,7 @@ export class TransferService {
   ): Promise<TransferWriteResult> {
     assertValidTransferPayload(transfer);
     const existing = await TransferModel.findOne({ id: transfer.id }).select(
-      "+writeTokenHash +progressStatus +historyEvidence"
+      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId"
     );
 
     if (!existing) {
@@ -435,7 +465,7 @@ export class TransferService {
         ...(Object.keys(unset).length ? { $unset: unset } : {}),
         $inc: { __v: 1 },
       },
-      { new: true }
+      { new: true, ...(existing.freezeAttemptId && { select: "+freezeAttemptId" }) }
     );
     if (!updatedTransfer) {
       throw new TransferWriteConflictError();

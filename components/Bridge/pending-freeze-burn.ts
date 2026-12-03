@@ -1,15 +1,20 @@
+import type { ITransfer } from "@contexts/Transfer/types";
+import { getTransferWriteToken } from "utils/transfer-write-token";
+
 const hashPattern = /^0x[\da-f]{64}$/i;
 const pending = new Map<string, string>();
 const signing = new Map<string, Promise<string>>();
 const storageKey = (id: string) => `bridge-p2mr-freeze-burn-${id}`;
 
-export function freezeSubmissionHash(value: unknown): string | undefined {
+export function freezeSubmissionHash(value: unknown, allowUserOperation = true): string | undefined {
   const fields = value && typeof value === "object"
     ? value as { userOpHash?: unknown; userOperationHash?: unknown; transactionHash?: unknown; hash?: unknown }
     : undefined;
   // The operation hash identifies its own vault event in a bundle with several burns.
-  return [fields?.userOpHash, fields?.userOperationHash, fields?.transactionHash, fields?.hash, value]
-    .find((hash): hash is string => typeof hash === "string" && hashPattern.test(hash))?.toLowerCase();
+  const references = allowUserOperation
+    ? [fields?.userOpHash, fields?.userOperationHash, fields?.transactionHash, fields?.hash, value]
+    : [fields?.transactionHash, fields?.userOpHash || fields?.userOperationHash ? undefined : fields?.hash, value];
+  return references.find((hash): hash is string => typeof hash === "string" && hashPattern.test(hash))?.toLowerCase();
 }
 
 export function readPendingFreezeBurn(id: string): string | undefined {
@@ -20,19 +25,66 @@ export function readPendingFreezeBurn(id: string): string | undefined {
   return pending.get(id);
 }
 
+export class FreezeRecoveryRequired extends Error {
+  constructor() {
+    super("A freeze request may already have reached your wallet. Check wallet activity before continuing.");
+    this.name = "FreezeRecoveryRequired";
+    Object.setPrototypeOf(this, FreezeRecoveryRequired.prototype);
+  }
+}
+
+async function updateAttempt(id: string, action: "claim" | "cancel", attemptId: string): Promise<void> {
+  const token = getTransferWriteToken(id);
+  const response = await fetch(`/api/transfer/${encodeURIComponent(id)}/freeze-attempt`, {
+    method: "POST", credentials: "same-origin", redirect: "error",
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ action, attemptId }),
+  });
+  if (action === "claim" && response.status === 409) throw new FreezeRecoveryRequired();
+  const data = await response.json();
+  if (!response.ok || (action === "claim" ? data?.claimed : data?.cancelled) !== true) {
+    throw new Error(data?.message || "Unable to verify the freeze request with the bridge.");
+  }
+}
+
+function explicitlyDeclined(error: unknown): boolean {
+  // Pali also uses 4001 when a popup closes or its requesting page goes away.
+  const failure = error as { code?: unknown; message?: unknown } | null;
+  return failure?.code === 4001 && typeof failure.message === "string" &&
+    /^(?:MetaMask: )?User (?:denied transaction signature|rejected the request)\.?$/i.test(failure.message);
+}
+
 export function submitFreezeBurn(
-  transfer: { id: string; paymentCommitment?: string },
-  submit: () => Promise<string>
+  transfer: Pick<ITransfer, "id" | "version">,
+  prepare: () => Promise<() => Promise<string>>
 ): Promise<string> {
-  if (!transfer.paymentCommitment) return submit();
+  if (transfer.version === "v1") return prepare().then(send => send());
   const { id } = transfer;
   const active = signing.get(id);
   if (active) return active;
   const run = async () => {
     const saved = readPendingFreezeBurn(id);
     if (saved) return saved;
-    const hash = freezeSubmissionHash(await submit());
-    if (!hash) throw new Error("The wallet did not provide a freeze-and-burn submission hash");
+    const send = await prepare();
+    const attemptId = crypto.randomUUID().replace(/-/g, "");
+    try {
+      await updateAttempt(id, "claim", attemptId);
+    } catch (error) {
+      // This invocation has not sent anything. Only its own claim can be cancelled.
+      if (!(error instanceof FreezeRecoveryRequired)) {
+        await updateAttempt(id, "cancel", attemptId).catch(() => undefined);
+      }
+      throw error;
+    }
+    let hash: string | undefined;
+    try {
+      hash = freezeSubmissionHash(await send());
+    } catch (error) {
+      if (!explicitlyDeclined(error)) throw new FreezeRecoveryRequired();
+      await updateAttempt(id, "cancel", attemptId);
+      throw error;
+    }
+    if (!hash) throw new FreezeRecoveryRequired();
     pending.set(id, hash);
     try { window.localStorage.setItem(storageKey(id), hash); }
     catch { /* The in-memory reference still lets the open transfer save and retry. */ }

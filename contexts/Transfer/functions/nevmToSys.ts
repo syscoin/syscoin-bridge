@@ -27,11 +27,12 @@ const freezeAndBurn = (
 ) => {
   const amount = toWei(transfer.amount.toString(), "ether");
 
-  return submitFreezeBurn(transfer, () => new Promise<string>((resolve, reject) => {
-    returnFreezeMethod(contract, amount, transfer)
+  const method = returnFreezeMethod(contract, amount, transfer);
+  return submitFreezeBurn(transfer, async () => () => new Promise<string>((resolve, reject) => {
+    method
       .send({ from: transfer.nevmAddress, gas: 400000, value: amount })
       .once("transactionHash", (result: any) => {
-        const hash = transfer.paymentCommitment ? freezeSubmissionHash(result) :
+        const hash = transfer.version === "v2" ? freezeSubmissionHash(result, !!transfer.paymentCommitment) :
           typeof result === "string" ? result : result?.hash;
         if (!hash) {
           dispatch(addLog(COMMON_STATUS.ERROR, "Freeze and Burn error - no hash", { error: result }));
@@ -42,7 +43,7 @@ const freezeAndBurn = (
       })
       .on("error", (error: { message: string }) => {
         dispatch(addLog(COMMON_STATUS.ERROR, "Freeze and Burn error", { error }));
-        reject(error.message);
+        reject(transfer.version === "v2" ? error : error.message);
       });
   })).then((hash) => {
     dispatch(addLog(ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS, "Freeze and Burn SYS", hash));

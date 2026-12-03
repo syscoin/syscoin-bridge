@@ -167,7 +167,7 @@ export const assertTransferIdentityUnchanged = (
   assertValid(
     transfer.type === existing.type &&
       transfer.utxoAddress === existing.utxoAddress &&
-      transfer.paymentCommitment === existing.paymentCommitment &&
+      transfer.paymentCommitment === (existing.paymentCommitment ?? undefined) &&
       (transfer.utxoXpub || "") === (existing.utxoXpub || "") &&
       transfer.nevmAddress?.toLowerCase() === existing.nevmAddress?.toLowerCase() &&
       toSyscoinBaseUnits(transfer.amount) === toSyscoinBaseUnits(existing.amount) &&
