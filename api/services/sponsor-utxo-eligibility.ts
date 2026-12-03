@@ -7,16 +7,15 @@ import {
 } from "@contexts/Transfer/types";
 import web3 from "utils/get-web3";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
+import { matchesPaymentCommitment, assertMatchingPaymentAddress } from "utils/utxo-account";
 import { AbiItem, toWei } from "web3-utils";
 import { assertV2ActivationBlock } from "./sponsor-eligibility";
 import { getSyscoinChainId, normalizeEvmChainId, resolveExpectedEvmChainId } from "utils/network-config";
 
-const tokenFreezeAbi = SyscoinERC20ManagerABI.find(
-  (item) => item.type === "event" && item.name === "TokenFreeze"
+const getTokenFreezeAbi = (name: string) => SyscoinERC20ManagerABI.find(
+  (item) => item.type === "event" && item.name === name
 ) as AbiItem | undefined;
-const tokenFreezeSignature = tokenFreezeAbi
-  ? web3.eth.abi.encodeEventSignature(tokenFreezeAbi)
-  : undefined;
+
 
 const normalizeAddress = (address: string) => address.toLowerCase();
 const getTopicAddress = (topic: string) =>
@@ -40,6 +39,7 @@ export const assertSponsoredUtxoTransfer = (transfer: ITransfer) => {
   if (!transfer.utxoAddress || !transfer.utxoXpub || !transfer.nevmAddress) {
     throw new Error("Missing transfer addresses");
   }
+  assertMatchingPaymentAddress(transfer.utxoXpub, transfer.utxoAddress);
   const amountBaseUnits = BigInt(toSyscoinBaseUnits(transfer.amount));
   const minimumBaseUnits = BigInt(toSyscoinBaseUnits(MIN_AMOUNT.toString()));
   if (amountBaseUnits < minimumBaseUnits) {
@@ -71,6 +71,10 @@ export const getVerifiedFreezeBurnReceipt = async (
   if (transfer.type !== "nevm-to-sys") {
     throw new Error("Freeze and burn is only available for NEVM to SYS");
   }
+  const payment = transfer.paymentCommitment !== undefined;
+  if (payment && !matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment)) throw new Error("Payment commitment does not match destination");
+  const tokenFreezeAbi = getTokenFreezeAbi(payment ? "TokenFreezeP2MR" : "TokenFreeze");
+  const tokenFreezeSignature = tokenFreezeAbi && web3.eth.abi.encodeEventSignature(tokenFreezeAbi);
   if (!ERC20_MANAGER_CONTRACT_ADDRESS || !tokenFreezeAbi || !tokenFreezeSignature) {
     throw new Error("ERC20 manager contract is not configured");
   }
@@ -125,7 +129,7 @@ export const getVerifiedFreezeBurnReceipt = async (
   }
 
   const freezeMethod = SyscoinERC20ManagerABI.find(
-    (item) => item.type === "function" && item.name === "freezeBurn"
+    (item) => item.type === "function" && item.name === (payment ? "freezeBurnP2MR" : "freezeBurn")
   ) as AbiItem;
   const legacyMethod: AbiItem = {
     type: "function", name: "freezeBurnERC20", inputs: [
@@ -134,12 +138,12 @@ export const getVerifiedFreezeBurnReceipt = async (
     ],
   };
   const selector = transaction.input.slice(0, 10).toLowerCase();
-  const method = [freezeMethod, legacyMethod].find(
+  const method = (payment ? [freezeMethod] : [freezeMethod, legacyMethod]).find(
     (item) => web3.eth.abi.encodeFunctionSignature(item).toLowerCase() === selector
   );
   if (!method) throw new Error("Transaction is not a supported freeze and burn call");
   const call = web3.eth.abi.decodeParameters(method.inputs!, transaction.input.slice(10));
-  if (call.value !== amountWei || call.syscoinAddr !== transfer.utxoAddress ||
+  if (call.value !== amountWei || (payment ? call.paymentCommitment !== "0x" + transfer.paymentCommitment : call.syscoinAddr !== transfer.utxoAddress) ||
     (method === freezeMethod
       ? normalizeAddress(call.assetAddr) !== "0x0000000000000000000000000000000000000000" || call.tokenId !== "0"
       : call.assetGuid !== SYSX_ASSET_GUID)) {
@@ -147,29 +151,24 @@ export const getVerifiedFreezeBurnReceipt = async (
   }
 
   const amountSats = toSyscoinBaseUnits(transfer.amount);
-  const matchingEvent = receipt.logs.some((log) => {
-    if (
-      !log.address ||
-      log.topics.length < 3 ||
-      normalizeAddress(log.address) !== managerAddress ||
-      log.topics[0] !== tokenFreezeSignature ||
-      !topicMatchesAssetGuid(log.topics[1]) ||
-      getTopicAddress(log.topics[2]) !== nevmAddress
-    ) {
-      return false;
-    }
+  const legacyTopic = web3.eth.abi.encodeEventSignature(getTokenFreezeAbi("TokenFreeze")!);
+  const paymentTopic = web3.eth.abi.encodeEventSignature(getTokenFreezeAbi("TokenFreezeP2MR")!);
+  const freezes = receipt.logs.filter(log => log.address?.toLowerCase() === managerAddress &&
+    (log.topics?.[0] === legacyTopic || log.topics?.[0] === paymentTopic));
+  const event = freezes[0];
+  if (!payment && receipt.logs.length > 10) throw new Error("Legacy freeze receipt exceeds ten logs");
+  const matchesTopics = event?.topics.length === 3 && event.topics[0] === tokenFreezeSignature && (payment
+    ? freezes.length === 1 && /^0x[0-9a-f]{128}$/i.test(event.data) &&
+      event.topics[1].toLowerCase() === "0x" + BigInt(SYSX_ASSET_GUID).toString(16).padStart(64, "0") &&
+      event.topics[2].toLowerCase() === "0x" + nevmAddress.slice(2).padStart(64, "0")
+    : topicMatchesAssetGuid(event.topics[1]) && getTopicAddress(event.topics[2]) === nevmAddress);
+  if (!matchesTopics) throw new Error("Freeze and burn event does not match this transfer");
 
-    const decoded = web3.eth.abi.decodeLog(
-      tokenFreezeAbi.inputs?.filter((input) => !input.indexed) ?? [],
-      log.data,
-      []
-    ) as { satoshiValue?: string; syscoinAddr?: string };
-    return (
-      decoded.satoshiValue?.toString() === amountSats &&
-      decoded.syscoinAddr === transfer.utxoAddress
-    );
-  });
-  if (!matchingEvent) {
+  const decoded = web3.eth.abi.decodeLog(
+    tokenFreezeAbi.inputs?.filter(input => !input.indexed) ?? [], event.data, []
+  );
+  if (decoded.satoshiValue?.toString() !== amountSats ||
+      (payment ? decoded.paymentCommitment !== "0x" + transfer.paymentCommitment : decoded.syscoinAddr !== transfer.utxoAddress)) {
     throw new Error("Freeze and burn event does not match this transfer");
   }
 

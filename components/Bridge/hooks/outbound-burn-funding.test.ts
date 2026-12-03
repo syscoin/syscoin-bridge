@@ -1,0 +1,214 @@
+import { afterEach, describe, expect, it, jest } from "@jest/globals";
+import { ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { syscoin, utils as syscoinUtils, UTXOTransaction } from "syscoinjs-lib";
+import paymentFixture from "api/services/__tests__/fixtures/pali-p2mr-sponsored-burn.json";
+import walletBurn from "api/services/__tests__/fixtures/pali-p2mr-wallet-burn.json";
+import burnSysx from "@contexts/Transfer/functions/burnSysx";
+import { useBurnSysx as burnSysxHook } from "./useBurnSysx";
+
+const network = syscoinUtils.syscoinNetworks.testnet;
+const mockBuilder = new syscoin(null, "https://blockbook.example", network);
+const mockSend = jest.fn<(psbt: UTXOTransaction, account?: string) => Promise<{ tx: string }>>();
+const mockPartialSignature = jest.fn();
+let mockFundingEnabled = true;
+let mockSupportsPartialSigning = true;
+jest.mock("../context/Syscoin", () => ({ useSyscoin: () => mockBuilder }));
+jest.mock("@contexts/PaliWallet/usePaliWallet", () => ({
+  usePaliWalletV2: () => ({
+    sendTransaction: mockSend, signTransaction: mockPartialSignature, supportsPartialUtxoSigning: mockSupportsPartialSigning,
+  }),
+}));
+jest.mock("./useFeatureFlags", () => ({ useFeatureFlags: () => ({ isEnabled: () => mockFundingEnabled }) }));
+jest.mock("react-query", () => ({ useMutation: (_key: unknown, options: unknown) => options }));
+
+const account = paymentFixture.address;
+const transfer: ITransfer = {
+  id: "fixture-burn", type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX,
+  utxoAddress: account, utxoXpub: account, nevmAddress: "0x" + "11".repeat(20),
+  amount: "0.1", logs: [], createdAt: 1, version: "v2", agreedToTerms: true, utxoAssetType: "sysx",
+};
+const run = () => (burnSysxHook(transfer) as unknown as { mutationFn(): Promise<string> }).mutationFn();
+const script = syscoinUtils.bitcoinjs.address.toOutputScript(account, network);
+const parent = (tag: number, value: number) => {
+  const tx = new syscoinUtils.bitcoinjs.Transaction();
+  tx.addInput(Buffer.alloc(32, tag), 0);
+  tx.addOutput(script, BigInt(value));
+  return tx;
+};
+
+describe("user-paid outbound P2MR burn", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.clearAllMocks();
+    mockFundingEnabled = true;
+    mockSupportsPartialSigning = true;
+  });
+
+  it.each([false, true])("builds all inputs from the payment account (fork during preparation=%s)", async (crossesFork) => {
+    const asset = parent(1, 546);
+    const fee = parent(2, 1_000_000);
+    const parents = new Map([[asset.getId(), asset], [fee.getId(), fee]]);
+    const intents: boolean[] = [];
+    const actions: string[] = [];
+    jest.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/signing-intent")) {
+        const active = !crossesFork || intents.length > 0;
+        intents.push(active);
+        return Response.json({ ...transfer, bridgeRequiresP2MR: active });
+      }
+      if (url.endsWith("/sponsored-utxo")) {
+        const { action } = JSON.parse(String(init?.body));
+        actions.push(action);
+        if (action === "prepare-wallet-burn") {
+          const psbt = await burnSysx(mockBuilder, transfer.amount, "123456", account, account, transfer.nevmAddress!.slice(2));
+          return Response.json({ sponsored: false, userFundingAuthorized: true, psbt });
+        }
+        if (crossesFork && actions.length === 1) {
+          return Response.json({ sponsored: true, status: "signature-required", psbt: { psbt: "pre-fork", assets: "[]" } });
+        }
+        return Response.json({ sponsored: false, reason: "Foundation fee funds unavailable" });
+      }
+      if (url === `https://blockbook.example/api/v2/utxo/${account}`) {
+        return Response.json([
+          { txid: asset.getId(), vout: 0, value: "546", confirmations: 6, assetInfo: { assetGuid: "123456", value: "10000000" } },
+          { txid: fee.getId(), vout: 0, value: "1000000", confirmations: 6 },
+        ]);
+      }
+      const previous = parents.get(url.split("/").pop());
+      if (previous && url.startsWith("/api/utxo/tx/")) return Response.json({ hex: previous.toHex() });
+      throw new Error(`Unexpected fixture request ${url}`);
+    });
+    mockPartialSignature.mockResolvedValue({ psbt: "signed", assets: "[]" } as never);
+    mockSend.mockResolvedValue({ tx: "user-burn" });
+    await expect(run()).resolves.toBe("user-burn");
+    expect(mockPartialSignature).toHaveBeenCalledTimes(crossesFork ? 1 : 0);
+    expect(actions).toEqual(crossesFork ? ["prepare-burn", "submit-burn", "prepare-burn", "prepare-wallet-burn"] : ["prepare-burn", "prepare-wallet-burn"]);
+    expect(intents[intents.length - 1]).toBe(true);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    const [envelope, selectedAccount] = mockSend.mock.calls[0];
+    expect(selectedAccount).toBe(account);
+    const { psbt } = syscoinUtils.importPsbtFromJson(envelope, network);
+    expect(psbt.version).toBe(141);
+    expect(psbt.txInputs).toHaveLength(2);
+    for (const [index, input] of psbt.txInputs.entries()) {
+      const previous = syscoinUtils.bitcoinjs.Transaction.fromBuffer(psbt.data.inputs[index].nonWitnessUtxo);
+      expect(previous.getHash()).toEqual(input.hash);
+      expect(previous.outs[input.index].script).toEqual(script);
+    }
+  });
+
+  it("partially signs the payment inputs and submits once when the fork activates after preparation", async () => {
+    const txid = "56".repeat(32);
+    const actions: string[] = [];
+    let reads = 0;
+    jest.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/signing-intent")) return Response.json({ ...transfer, bridgeRequiresP2MR: reads++ > 0 });
+      const body = JSON.parse(String(init?.body));
+      actions.push(body.action);
+      if (body.action === "prepare-burn") return Response.json({
+        sponsored: true, status: "signature-required", psbt: { psbt: "prepared", assets: "[]" },
+      });
+      expect(body.transaction).toEqual({ psbt: "signed-payment-input", assets: "[]" });
+      return Response.json({ sponsored: true, status: "pending", txid });
+    });
+    mockPartialSignature.mockResolvedValue({ psbt: "signed-payment-input", assets: "[]" } as never);
+    await expect(run()).resolves.toBe(txid);
+    expect(actions).toEqual(["prepare-burn", "submit-burn"]);
+    expect(mockPartialSignature).toHaveBeenCalledWith({ psbt: "prepared", assets: "[]" }, account);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a chain-status outage before any wallet prompt", async () => {
+    jest.spyOn(global, "fetch").mockResolvedValue(Response.json({ message: "Unable to verify current Syscoin bridge rules." }, { status: 503 }));
+    await expect(run()).rejects.toThrow("Unable to verify current Syscoin bridge rules");
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockPartialSignature).not.toHaveBeenCalled();
+  });
+
+  it.each(["disabled funding", "wallet without partial signing"])(
+    "recovers the same P2MR burn after a lost submit response and reload with %s", async change => {
+      const originalTxid = "42".repeat(32);
+      const actions: string[] = [];
+      let broadcast = false;
+      const prepared = { psbt: "sponsored", assets: "[]" };
+      mockPartialSignature.mockResolvedValue({ psbt: "signed", assets: "[]" } as never);
+      jest.spyOn(global, "fetch").mockImplementation(async (url, init) => {
+        if (String(url).endsWith("/signing-intent")) return Response.json({ ...transfer, bridgeRequiresP2MR: true });
+        const { action } = JSON.parse(String(init?.body));
+        actions.push(action);
+        if (action === "prepare-burn") return Response.json({ sponsored: true, status: "signature-required", psbt: prepared });
+        if (action === "submit-burn") {
+          broadcast = true;
+          throw new Error("submit response lost");
+        }
+        expect(action).toBe("prepare-wallet-burn");
+        expect(broadcast).toBe(true);
+        return Response.json({ sponsored: true, status: "pending", txid: originalTxid });
+      });
+      await expect(run()).rejects.toThrow("submit response lost");
+      mockFundingEnabled = change !== "disabled funding";
+      mockSupportsPartialSigning = change !== "wallet without partial signing";
+      await expect(run()).resolves.toBe(originalTxid);
+      expect(actions).toEqual(["prepare-burn", "submit-burn", "prepare-wallet-burn"]);
+      expect(mockPartialSignature).toHaveBeenCalledTimes(1);
+      expect(mockSend).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { status: 200, body: { sponsored: false, reason: "Foundation funding unavailable" }, message: "Unable to verify wallet funding" },
+    { status: 409, body: { message: "Sponsorship is already in progress" }, message: "already in progress" },
+    { status: 503, body: { message: "Unable to reconcile saved burn" }, message: "Unable to reconcile" },
+  ])("blocks wallet funding without explicit authorization ($status)", async ({ status, body, message }) => {
+    mockFundingEnabled = false;
+    jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(Response.json({ ...transfer, bridgeRequiresP2MR: true }))
+      .mockResolvedValueOnce(Response.json(body, { status }));
+    await expect(run()).rejects.toThrow(message);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockPartialSignature).not.toHaveBeenCalled();
+  });
+
+  it("resumes a wallet broadcast whose acknowledgement was lost without sending it twice", async () => {
+    mockFundingEnabled = false;
+    const txid = "77".repeat(32);
+    const psbt = walletBurn;
+    let sent = false;
+    jest.spyOn(global, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).endsWith("/signing-intent")) return Response.json({ ...transfer, bridgeRequiresP2MR: true });
+      expect(JSON.parse(String(init?.body)).action).toBe("prepare-wallet-burn");
+      return Response.json({ sponsored: false, userFundingAuthorized: true, ...(sent ? { txid } : { psbt }) });
+    });
+    mockSend.mockImplementationOnce(async () => { sent = true; throw new Error("wallet response lost"); });
+    await expect(run()).rejects.toThrow("wallet response lost");
+    await expect(run()).resolves.toBe(txid);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the same durable PSBT after a cancelled wallet prompt", async () => {
+    mockFundingEnabled = false;
+    const psbt = walletBurn;
+    jest.spyOn(global, "fetch").mockImplementation(async url => String(url).endsWith("/signing-intent")
+      ? Response.json({ ...transfer, bridgeRequiresP2MR: true })
+      : Response.json({ sponsored: false, userFundingAuthorized: true, psbt }));
+    mockSend.mockRejectedValueOnce(new Error("user declined")).mockResolvedValueOnce({ tx: "aa".repeat(32) });
+    await expect(run()).rejects.toThrow("user declined");
+    await expect(run()).resolves.toBe("aa".repeat(32));
+    expect(mockSend.mock.calls.map(call => call[0])).toEqual([psbt, psbt]);
+  });
+
+  it("resumes a confirmed pre-fork sponsored burn whose hash the browser never saved", async () => {
+    const txid = "aa".repeat(32);
+    const requests = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(Response.json({ message: "New bridge deposits require a native P2MR account." }, { status: 422 }))
+      .mockImplementationOnce(async (_input, init) => {
+        expect(JSON.parse(String(init?.body))).toEqual({ action: "recover-burn" });
+        return Response.json({ sponsored: true, status: "success", txid });
+      });
+    await expect(run()).resolves.toBe(txid);
+    expect(requests).toHaveBeenCalledTimes(2);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockPartialSignature).not.toHaveBeenCalled();
+  });
+});

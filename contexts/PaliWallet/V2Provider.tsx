@@ -9,7 +9,7 @@ import PaliWalletContextProvider, {
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import { PaliWallet } from "./types";
 import MetamaskProvider from "@contexts/Metamask/Provider";
-import { isValidSYSAddress } from "@sidhujag/sysweb3-utils";
+import { isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { useConstants } from "@contexts/useConstants";
 import {
   getSyscoinChainId,
@@ -21,6 +21,7 @@ import {
   PaliWalletNetworkType,
 } from "./network-query-policy";
 import {
+  assertSelectedPaymentAccount,
   discoverPaliUtxoAccount,
   getPaliSyscoinSwitchRequest,
   readPaliBitcoinBasedState,
@@ -41,6 +42,7 @@ export interface ProviderState {
 }
 
 export interface Account {
+  paymentCommitment?: string;
   address: string;
   id: number;
   isTrezorWallet: boolean;
@@ -80,6 +82,7 @@ interface Provider {
 }
 
 export interface IPaliWalletV2Context extends IPaliWalletContext {
+  paymentCommitment?: string;
   chainType: string | undefined;
   isBitcoinBased: boolean;
   switchTo: (networkType: PaliWalletNetworkType) => Promise<void>;
@@ -251,10 +254,8 @@ export const PaliWalletV2Provider: React.FC<{
   const sysAddress = useMemo(
     () =>
       finalAccount &&
-      isValidSYSAddress(
-        finalAccount.address,
-        getSyscoinChainId(isBridgeTestnet)
-      )
+      isValidSyscoinAddress(finalAccount.address, isBridgeTestnet) &&
+      isValidUtxoAccount(finalAccount.xpub, isBridgeTestnet, finalAccount.address)
         ? finalAccount.address
         : undefined,
     [finalAccount, isBridgeTestnet]
@@ -292,13 +293,17 @@ export const PaliWalletV2Provider: React.FC<{
     }
   }, [requestAccounts, utxoAccount, accountDetails]);
 
+  const requestUtxoSignature = useCallback(async (
+    method: "sys_sign" | "sys_signAndSend", transaction: UTXOTransaction, fundingAccount?: string
+  ) => {
+    bindWallet();
+    await assertSelectedPaymentAccount(fundingAccount, () => utxo!.request({ method: "wallet_getAccount" }));
+    return utxo!.request({ method, params: [transaction] });
+  }, [bindWallet, utxo]);
+
   const sendTransaction = useCallback(
-    async (transaction: UTXOTransaction) => {
-      bindWallet();
-      const response = await utxo!.request({
-        method: "sys_signAndSend",
-        params: [transaction],
-      });
+    async (transaction: UTXOTransaction, fundingAccount?: string) => {
+      const response = await requestUtxoSignature("sys_signAndSend", transaction, fundingAccount);
 
       if (response.success === false) {
         return Promise.reject("unable to sign transaction");
@@ -330,22 +335,18 @@ export const PaliWalletV2Provider: React.FC<{
         };
       }
     },
-    [bindWallet, isBridgeTestnet, utxo]
+    [isBridgeTestnet, requestUtxoSignature]
   );
 
-  const signTransaction = useCallback(async (transaction: UTXOTransaction) => {
-    bindWallet();
-    const response = await utxo!.request({
-      method: "sys_sign",
-      params: [transaction],
-    });
+  const signTransaction = useCallback(async (transaction: UTXOTransaction, fundingAccount?: string) => {
+    const response = await requestUtxoSignature("sys_sign", transaction, fundingAccount);
 
     if (response.success === false || !response.psbt) {
       return Promise.reject("unable to sign transaction");
     }
 
     return response as UTXOTransaction;
-  }, [bindWallet, utxo]);
+  }, [requestUtxoSignature]);
 
   const switchTo = useCallback(
     async (networkType: PaliWalletNetworkType) => {
@@ -615,6 +616,7 @@ export const PaliWalletV2Provider: React.FC<{
       isTestnet: isBridgeTestnet,
       balance,
       connectedAccount: sysAddress,
+      paymentCommitment: finalAccount?.paymentCommitment,
       xpubAddress,
       version: "v2",
       chainType:

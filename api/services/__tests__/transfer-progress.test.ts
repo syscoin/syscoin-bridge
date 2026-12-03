@@ -19,7 +19,9 @@ const mockWeb3 = {
 const mockFetchRawTx = jest.fn<any>();
 const mockFetchAccount = jest.fn<any>();
 const mockFetchProof = jest.fn<any>();
-const mockFetchHistoryAccount = jest.spyOn(globalThis, "fetch");
+const mockFetchHistoryAccount = jest.fn<any>();
+const mockFetchCoreTx = jest.fn<any>();
+const mockFetchHttp = jest.spyOn(globalThis, "fetch");
 
 jest.mock("@constants", () => ({
   ERC20_MANAGER_CONTRACT_ADDRESS: "0x2222222222222222222222222222222222222222",
@@ -38,7 +40,7 @@ jest.mock("syscoinjs-lib", () => {
 });
 
 import {
-  canonicalizeTransferProgress, verifiedTransferProgressStatus, verifyTransferHistoryEvidence,
+  canonicalizeTransferProgress, verifiedTransferProgressStatus, verifyConfirmedTransferMint, verifyTransferHistoryEvidence,
 } from "../transfer-progress";
 import { encodedTransactionIndex, UtxoTransaction } from "../transfer-completion";
 import { TransferValidationError } from "../transfer-validation";
@@ -141,7 +143,7 @@ const mixedNativeConversion = (): UtxoTransaction => {
     }] },
     new Map([[SYSX_ASSET_GUID, {
       changeAddress: address, outputs: [{ address, value: new BN(amount) }],
-    }]]), address, new BN(10)
+    }]]), address, new BN(10), syscoinUtils.syscoinNetworks.mainnet
   );
   expect(result.success).toBe(true);
   const raw = new bitcoin.Transaction();
@@ -211,11 +213,11 @@ const mixedConversionTransaction = (options: {
   };
 };
 
-const freeze = (changes: Record<string, unknown> = {}) => ({
+const freeze = (changes: Record<string, unknown> = {}, destination = address) => ({
   hash: freezeHash, from: recipient, to: manager, value: "100000000000000000",
   blockNumber: 100, blockHash, transactionIndex: 0,
   input: mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find((method) => method.name === "freezeBurn")!,
-    ["100000000000000000", "0x0000000000000000000000000000000000000000", "0", address]),
+    ["100000000000000000", "0x0000000000000000000000000000000000000000", "0", destination]),
   ...changes,
 });
 const legacyFreezeMethod: AbiItem = {
@@ -226,14 +228,14 @@ const legacyFreezeMethod: AbiItem = {
 const legacyFreeze = (values = ["100000000000000000", SYSX_ASSET_GUID, address]) => freeze({
   input: mockWeb3.eth.abi.encodeFunctionCall(legacyFreezeMethod, values),
 });
-const freezeReceipt = (changes: Record<string, unknown> = {}) => ({
+const freezeReceipt = (changes: Record<string, unknown> = {}, destination = address) => ({
   transactionHash: freezeHash, status: true, to: manager, blockNumber: 100,
   blockHash, transactionIndex: 0,
   logs: [{ address: manager, topics: [
     mockWeb3.eth.abi.encodeEventSignature(managerAbi.find((method) => method.name === "TokenFreeze")!),
     mockWeb3.eth.abi.encodeParameter("uint64", SYSX_ASSET_GUID),
     mockWeb3.eth.abi.encodeParameter("address", recipient),
-  ], data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], [amount, address]) }],
+  ], data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], [amount, destination]) }],
   ...changes,
 });
 const canonicalProof = (burn: UtxoTransaction): SPVProof => ({
@@ -249,6 +251,12 @@ const relaySubmission = (burn: UtxoTransaction, changes: Record<string, unknown>
 const installUtxo = (...transactions: UtxoTransaction[]) => {
   const byHash = new Map(transactions.map((tx) => [tx.txid, tx]));
   mockFetchRawTx.mockImplementation(async (_url: string, hash: string) => byHash.get(hash));
+  mockFetchCoreTx.mockImplementation(async (hash: string) => {
+    const tx = byHash.get(hash);
+    return tx ? Response.json({ txid: tx.txid, hex: tx.hex,
+      ...(tx.confirmations > 0 && { blockhash: "b".repeat(64), confirmations: tx.confirmations }),
+    }) : Response.json({error: `Transaction '${hash}' not found`}, {status: 400});
+  });
 };
 const freezeLogs = (): ITransferLog[] => [
   log("freeze-burn-sys", { hash: freezeHash }),
@@ -273,6 +281,8 @@ describe("canonical transfer progress", () => {
     mockFetchAccount.mockResolvedValue(undefined);
     mockFetchProof.mockResolvedValue(undefined);
     mockFetchHistoryAccount.mockResolvedValue(new Response(null, { status: 404 }));
+    mockFetchHttp.mockImplementation((url, init) => String(url).includes("/api/v2/tx-specific/")
+      ? mockFetchCoreTx(new URL(String(url), "https://blockbook.example").pathname.split("/").pop()) : mockFetchHistoryAccount(url, init));
     mockWeb3.eth.getTransaction.mockResolvedValue(null);
     mockWeb3.eth.getTransactionReceipt.mockResolvedValue(null);
     mockWeb3.eth.getChainId.mockResolvedValue(57);
@@ -384,6 +394,20 @@ describe("canonical transfer progress", () => {
       status: "confirm-freeze-burn-sys", logs: [log("freeze-burn-sys", { hash: freezeHash, fake: true })],
     }));
     expect(result.logs[0].payload.data).toEqual({ hash: freezeHash });
+    expect(mockWeb3.eth.getTransactionReceipt).not.toHaveBeenCalled();
+  });
+
+  it("accepts a pending commitment freeze for the saved recipient", async () => {
+    const commitment = "12".repeat(32);
+    const utils = jest.requireActual<any>("syscoinjs-lib").utils;
+    const address = utils.paymentAddressFromCommitment(commitment, utils.syscoinNetworks.mainnet);
+    const tx = freeze();
+    tx.input = mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find(v => v.name === "freezeBurnP2MR")!,
+      [tx.value, "0x0000000000000000000000000000000000000000", "0", "0x" + commitment]);
+    mockWeb3.eth.getTransaction.mockResolvedValue(tx);
+    const value = nevmTransfer({ utxoAddress: address, utxoXpub: address, paymentCommitment: commitment,
+      status: "confirm-freeze-burn-sys", logs: [log("freeze-burn-sys", { hash: freezeHash })] });
+    await expect(canonicalizeTransferProgress(value)).resolves.toEqual(value);
     expect(mockWeb3.eth.getTransactionReceipt).not.toHaveBeenCalled();
   });
 
@@ -628,12 +652,101 @@ describe("canonical transfer progress", () => {
     expect(mockFetchAccount).not.toHaveBeenCalled();
   });
 
+  it("rejects a payment account on the wrong network before backfilling history", async () => {
+    const payment = bitcoin.address.toBech32(Buffer.alloc(32, 17), 2, "tsys");
+    await expect(verifyTransferHistoryEvidence(transfer({ utxoXpub: payment, utxoAddress: payment })))
+      .rejects.toThrow("payment account for this network");
+    expect(mockFetchRawTx).not.toHaveBeenCalled();
+    expect(mockFetchHistoryAccount).not.toHaveBeenCalled();
+  });
+
+  it("captures the validated signed bytes for exactly the outbound burn awaiting confirmation", async () => {
+    const burn = wireTransaction("burn-sysx-nevm");
+    installUtxo(burn);
+    const signed = bitcoin.Transaction.fromHex(burn.hex);
+    signed.setWitness(0, [Buffer.from([81])]);
+    expect(signed.getId()).toBe(burn.txid);
+    mockFetchCoreTx.mockImplementation(async () => Response.json({txid:burn.txid, hex:signed.toHex()}));
+    const archive = jest.fn();
+    await canonicalizeTransferProgress(transfer({
+      status: "confirm-burn-sysx", logs: [log("burn-sysx", { tx: burn.txid, hex: "untrusted" })],
+    }), undefined, undefined, archive);
+    expect(archive).toHaveBeenCalledTimes(1);
+    expect(archive).toHaveBeenCalledWith(signed.toHex());
+  });
+
+  it.each(["outbound burn", "return mint"])("rechecks %s confirmation when Core changes after the wallet saw a cached receipt", async stage => {
+    const outbound = stage === "outbound burn";
+    const tx = wireTransaction(outbound ? "burn-sysx-nevm" : "mint-sysx", {confirmations: 6});
+    installUtxo(tx);
+    mockWeb3.eth.getTransaction.mockResolvedValue(freeze());
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue(freezeReceipt());
+    const saving = outbound ? transfer({status: "generate-proofs", logs: [log("burn-sysx",{tx:tx.txid}),log("burn-sysx",tx,2)]}) :
+      nevmTransfer({status: "burn-sysx", logs: [...freezeLogs(),log("mint-sysx",{tx:tx.txid},3),log("mint-sysx",tx,4)]});
+    mockFetchCoreTx.mockImplementation(async () => Response.json({txid:tx.txid,hex:tx.hex,blockhash:"b".repeat(64),confirmations:0}));
+    await expect(canonicalizeTransferProgress(saving)).rejects.toThrow("not live on Syscoin");
+    mockFetchCoreTx.mockImplementation(async () => Response.json({txid:tx.txid,hex:tx.hex}));
+    await expect(canonicalizeTransferProgress(saving)).rejects.toThrow("not confirmed on Syscoin");
+    mockFetchCoreTx.mockImplementation(async () => Response.json({txid:tx.txid,hex:tx.hex,blockhash:"a".repeat(64),confirmations:1}));
+    const saved = await canonicalizeTransferProgress(saving);
+    expect(saved.logs[saved.logs.length-1].payload.data.confirmations).toBe(1);
+  });
+
+  it("requires Core confirmation for the return SYSX-to-SYS payout even if a completion request omits its confirmation log", async () => {
+    const mint = wireTransaction("mint-sysx", {confirmations: 2});
+    const payout = wireTransaction("burn-sysx-sys", {confirmations: 3});
+    installUtxo(mint, payout);
+    mockWeb3.eth.getTransaction.mockResolvedValue(freeze());
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue(freezeReceipt());
+    const logs = [...freezeLogs(), log("mint-sysx", {tx: mint.txid}, 3), log("burn-sysx", {tx: payout.txid}, 4)];
+    const waiting = nevmTransfer({status:"confirm-burn-sysx", logs});
+    const completed = nevmTransfer({status:"completed", logs});
+    for (const depth of [undefined, 0, 1]) {
+      mockFetchCoreTx.mockImplementation(async (hash: string) => {
+        if (hash === mint.txid) return Response.json({txid: hash, hex: mint.hex, blockhash:"ab".repeat(32), confirmations:2});
+        return Response.json({txid: hash, hex: payout.hex, ...(depth === 0 ? {} : {blockhash:"bc".repeat(32),confirmations:depth ?? 0})});
+      });
+      if (depth === undefined) await expect(canonicalizeTransferProgress(waiting)).rejects.toThrow("not live on Syscoin");
+      else await expect(canonicalizeTransferProgress(waiting)).resolves.toMatchObject({status:"confirm-burn-sysx"});
+      if (depth === 1) await expect(canonicalizeTransferProgress(completed)).resolves.toMatchObject({status:"completed"});
+      else await expect(canonicalizeTransferProgress(completed)).rejects.toThrow(/not (live|confirmed) on Syscoin/);
+    }
+  });
+
   it("does not advance past the burn confirmation without a real confirmation", async () => {
     const burn = wireTransaction("burn-sysx-nevm");
     installUtxo(burn);
     await expect(canonicalizeTransferProgress(transfer({
       status: "generate-proofs", logs: [log("burn-sysx", { tx: burn.txid })],
     }))).rejects.toThrow("not confirmed on Syscoin");
+  });
+
+  it.each(["sys-to-nevm", "nevm-to-sys"])("attributes %s payment history to the exact address without an HD lookup", async (route) => {
+    const payment = bitcoin.address.toBech32(Buffer.alloc(32, 17), 2, "sys");
+    const addresses = { utxoAddress: payment, utxoXpub: payment };
+    const burn = wireTransaction("burn-sysx-nevm", { confirmations: 1, sourceAddress: payment });
+    const mint = wireTransaction("mint-sysx", { recipient: payment, confirmations: 1 });
+    const convert = wireTransaction("burn-sysx-sys", { recipient: payment, sourceAddress: payment });
+    installUtxo(burn, mint, convert);
+    mockWeb3.eth.getTransaction.mockResolvedValue(freeze({}, payment));
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue(freezeReceipt({}, payment));
+    const value = route === "sys-to-nevm"
+      ? transfer({ ...addresses, status: "generate-proofs", logs: [log("burn-sysx", { tx: burn.txid })] })
+      : nevmTransfer({ ...addresses, status: "confirm-burn-sysx", logs: [
+        ...freezeLogs(), log("mint-sysx", { tx: mint.txid }, 3), log("burn-sysx", { tx: convert.txid }, 4),
+      ] });
+    const indexed = jest.fn();
+    await canonicalizeTransferProgress(value, undefined, indexed);
+    expect(indexed).toHaveBeenCalledWith({
+      sourceTransactionHash: route === "sys-to-nevm" ? burn.txid : freezeHash,
+      utxoAddresses: [payment], nevmAddress: recipient,
+      utxoAccountHash: createHash("sha256").update(payment).digest("hex"),
+    });
+    const source = route === "sys-to-nevm" ? burn : convert;
+    source.vin[0].addresses = [olderAddress];
+    await expect(canonicalizeTransferProgress(value)).rejects.toThrow("transfer account");
+    expect(mockFetchHistoryAccount).not.toHaveBeenCalled();
+    expect(mockFetchAccount).not.toHaveBeenCalled();
   });
 
   it("accepts a zero-conf SYSX mint linked to the confirmed freeze and refreshes its receipt", async () => {
@@ -645,6 +758,41 @@ describe("canonical transfer progress", () => {
     expect(result.logs[1].payload.data).toEqual(freezeReceipt());
     expect(result.logs[2].payload.data).toEqual({ tx: mint.txid });
     expect(result.status).toBe("confirm-mint-sysx");
+  });
+
+  describe("recovery of an already-paid legacy mint", () => {
+    const paidTransfer = () => nevmTransfer({ status: "mint-sysx", logs: freezeLogs() });
+    const observe = (options: WireOptions = {}, confirmations?: number) => {
+      const mint = wireTransaction("mint-sysx", { ...options, confirmations: 4 });
+      installUtxo(mint);
+      mockWeb3.eth.getTransaction.mockResolvedValue(legacyFreeze());
+      mockWeb3.eth.getTransactionReceipt.mockResolvedValue(freezeReceipt());
+      mockFetchCoreTx.mockImplementation(async () => Response.json({ txid: mint.txid, hex: mint.hex,
+        ...(confirmations !== undefined && { blockhash: "b".repeat(64), confirmations }) }));
+      return mint.txid;
+    };
+
+    it("recovers a canonical mint with its matching source, recipient and amount", async () => {
+      const txid = observe({}, 1);
+      await expect(verifyConfirmedTransferMint(paidTransfer(), txid)).resolves.toBe(txid);
+    });
+    it("refuses recovery when a confirmed mint returns to the mempool during verification", async () => {
+      const mint = wireTransaction("mint-sysx", { confirmations: 4 });
+      const txid = observe({});
+      mockFetchCoreTx.mockResolvedValueOnce(Response.json({ txid, hex: mint.hex, confirmations: 1, blockhash: "b".repeat(64) }));
+      await expect(verifyConfirmedTransferMint(paidTransfer(), txid)).rejects.toThrow("not confirmed");
+    });
+    it.each([undefined, 0])("rejects a cached payment when Core reports %s confirmations", async confirmations => {
+      const txid = observe({}, confirmations);
+      await expect(verifyConfirmedTransferMint(paidTransfer(), txid)).resolves.toBeUndefined();
+      expect(mockFetchRawTx).not.toHaveBeenCalled();
+    });
+    it.each([{ recipient: olderAddress }, { amount: "1" }, { txpath: "01" }])(
+      "rejects a canonical mint for a different payment %o", async changes => {
+        const txid = observe(changes, 2);
+        await expect(verifyConfirmedTransferMint(paidTransfer(), txid)).rejects.toBeInstanceOf(TransferValidationError);
+      }
+    );
   });
 
   it.each([0, 1, 127, 128, 256])("binds mint proof to RLP transaction index %i", async (index) => {
@@ -790,7 +938,7 @@ describe("canonical transfer progress", () => {
   describe("verified progress high-water mark", () => {
     const native = wireTransaction("burn-sys");
     const burn = wireTransaction("burn-sysx-nevm", { confirmations: 1 });
-    const mint = wireTransaction("mint-sysx");
+    const mint = wireTransaction("mint-sysx", { confirmations: 1 });
     const conversion = wireTransaction("burn-sysx-sys", { confirmations: 1 });
     const burnLogs = [log("burn-sysx", { tx: burn.txid })];
     const proofLogs = [...burnLogs, log("generate-proofs", canonicalProof(burn), 2)];

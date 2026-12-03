@@ -2069,20 +2069,20 @@
   dependencies:
     "@sentry/bundler-plugins" "^10.76.0"
 
-"@sidhujag/sysweb3-network@^1.0.109":
-  version "1.0.109"
-  resolved "https://registry.yarnpkg.com/@sidhujag/sysweb3-network/-/sysweb3-network-1.0.109.tgz#dc25e4e0938403ef18661d7874d2d8186be7ee98"
-  integrity sha512-ivHoiFMNeCeOIqMofDF0o9+zrEP1Zgq+IoIXGLdqltUoZluQb78ga63mKTeGivZjy3GZ6niMBFVIeSSSFswDog==
+"@sidhujag/sysweb3-network@2.0.1":
+  version "2.0.1"
+  resolved "https://registry.yarnpkg.com/@sidhujag/sysweb3-network/-/sysweb3-network-2.0.1.tgz#ec7851667d46a82115b6e71e1999bc33fbd66f9e"
+  integrity sha512-UnwaJZZR7lekD2vqaqNaccK3o4nITCRbRSvPJiQglvPiNpivTH8VC163Rgchovc4ds47IsAxqe9WOgjyOrgQFg==
   dependencies:
     eth-chains "^1.0.0"
     ethers "^6.17.0"
 
-"@sidhujag/sysweb3-utils@^1.1.280":
-  version "1.1.280"
-  resolved "https://registry.yarnpkg.com/@sidhujag/sysweb3-utils/-/sysweb3-utils-1.1.280.tgz#1a29c758e7dd40fbe18a9ad9f8cd5afc319c5656"
-  integrity sha512-q/bEBhIW9HLoX0WoDQ1LId6zqEBlLioqkir8B0JafCGBFUX9PkzUVrck+7tMLJNlL/rj/q3MY86ZjKphdsWARg==
+"@sidhujag/sysweb3-utils@1.1.283":
+  version "1.1.283"
+  resolved "https://registry.yarnpkg.com/@sidhujag/sysweb3-utils/-/sysweb3-utils-1.1.283.tgz#3bcaf201704144e6e8608867b023ae84536dfd70"
+  integrity sha512-X/NqZK2i1aJnBmesFt16KAL4KS0kuEoRv9Op9Zg5veTUflbeM09aMmGLqjhUVND1rjKMaVdUAGpi1qeQ76iZ6g==
   dependencies:
-    "@sidhujag/sysweb3-network" "^1.0.109"
+    "@sidhujag/sysweb3-network" "2.0.1"
     bech32 "^2.0.0"
     crypto-js "^4.1.1"
     ethers "^6.17.0"
@@ -3185,7 +3185,7 @@ bitcoin-proof@^2.0.0:
   resolved "https://registry.yarnpkg.com/bitcoin-proof/-/bitcoin-proof-2.0.0.tgz#fc11b3ce104d49e5217c5f8166caaabb6dedcdb3"
   integrity sha512-50CcD89a/7sM+uOPMjxuW5Q+YGavbXAL8Vr87bj2DATSMhmmwhPUpfXGMtRbT7nZsoC5XMF2J+dXG/xPbyRArQ==
 
-bitcoinjs-lib@^7.0.1, bitcoinjs-lib@^7.0.5:
+bitcoinjs-lib@^7.0.5:
   version "7.0.5"
   resolved "https://registry.yarnpkg.com/bitcoinjs-lib/-/bitcoinjs-lib-7.0.5.tgz#ef7175e79e50faae69c9ca61c273efd966a60c33"
   integrity sha512-xH24P1ile3QtyChzX1ITitcgpfZgDzG986gy1glbGXFsvcSnRX0P6p4m3nuTQfJ+j97va8py0leEK7xG8oxMqQ==
@@ -3587,10 +3587,9 @@ co@^4.6.0:
   resolved "https://registry.yarnpkg.com/co/-/co-4.6.0.tgz#6ea6bdf3d853ae54ccb8e47bfa0bf3f9031fb184"
   integrity sha512-QVb0dM5HvG+uaxitm8wONl7jltx8dqhfU33DcqtOZcLSVIKSDDLDi7+0LbAKiyI8hD9u42m2YxXSkMGWThaecQ==
 
-coinselectsyscoin@^1.1.12:
+"coinselectsyscoin@git+https://github.com/syscoin/coinselectsyscoin.git#f2e274841ceabe7928b85089eac6420a99442374":
   version "1.1.12"
-  resolved "https://registry.npmjs.org/coinselectsyscoin/-/coinselectsyscoin-1.1.12.tgz#2f8715735d59ab91beab85957da737ead33feccc"
-  integrity sha512-eQ/zZGaHRSvJ5Z8cNt3tEjH77WhRl2yBN0Dl/xMJXWa1Cj4S5x3/SlQB9ZaVfrxFFCmtpptDcQi0eMPT2mq1bQ==
+  resolved "git+https://github.com/syscoin/coinselectsyscoin.git#f2e274841ceabe7928b85089eac6420a99442374"
   dependencies:
     bn.js "^5.2.4"
 
@@ -8263,10 +8262,9 @@ swarm-js@^0.1.40:
     tar "^4.0.2"
     xhr-request "^1.0.1"
 
-syscoinjs-lib@^1.0.275:
-  version "1.0.275"
-  resolved "https://registry.yarnpkg.com/syscoinjs-lib/-/syscoinjs-lib-1.0.275.tgz#e70379458953b55e82b4656bdfad4bef7ff6976a"
-  integrity sha512-el+6wWDxVObR/f7+Q1aZTgg7goUEEQTfNYoF+CSMvv/VZKd8I2qqImb4LV1opkIPXTwydRBhaFpM7wE+93J8XA==
+"syscoinjs-lib@git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d":
+  version "2.0.0"
+  resolved "git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     axios "^1.18.1"
@@ -8280,19 +8278,18 @@ syscoinjs-lib@^1.0.275:
     eth-object "https://github.com/syscoin/eth-object.git"
     eth-proof "^2.1.6"
     ethers "^6.17.0"
-    syscointx-js "^1.0.128"
+    syscointx-js "git+https://github.com/syscoin/syscointx-js.git#b6bdf6b2a007e31d9a620b6d05ebe887217d1501"
     varuint-bitcoin "^2.0.0"
 
-syscointx-js@^1.0.128:
-  version "1.0.128"
-  resolved "https://registry.npmjs.org/syscointx-js/-/syscointx-js-1.0.128.tgz#60795c81430eacafe1bbc3233d69c8e8baa75ef0"
-  integrity sha512-43dgrnCgRCWcM6PIMU7mvV9t2thjLhtm9yMqmvZvMPWuqRGbWG7yxC6Ix+bsvd/NDIFri26npR5xPdRlXPSO9g==
+"syscointx-js@git+https://github.com/syscoin/syscointx-js.git#b6bdf6b2a007e31d9a620b6d05ebe887217d1501":
+  version "2.0.0"
+  resolved "git+https://github.com/syscoin/syscointx-js.git#b6bdf6b2a007e31d9a620b6d05ebe887217d1501"
   dependencies:
     "@bitcoinerlab/secp256k1" "^1.2.0"
     bitcoin-ops "^1.4.1"
-    bitcoinjs-lib "^7.0.1"
+    bitcoinjs-lib "^7.0.5"
     bn.js "^5.2.4"
-    coinselectsyscoin "^1.1.12"
+    coinselectsyscoin "git+https://github.com/syscoin/coinselectsyscoin.git#f2e274841ceabe7928b85089eac6420a99442374"
     ecpair "^3.0.1"
     typeforce "^1.18.0"
     varuint-bitcoin "^2.0.0"

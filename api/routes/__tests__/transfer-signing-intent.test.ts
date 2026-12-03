@@ -4,8 +4,16 @@ import { createHash } from "crypto";
 import TransferModel from "models/transfer";
 import type { NextApiRequest, NextApiResponse } from "next";
 import handler from "pages/api/transfer/[id]/signing-intent";
+import bridgeStatus from "api/services/__tests__/fixtures/blockbook-bridge-status.json";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 
+const mockVaultCall = jest.fn<any>();
+jest.mock("@constants", () => ({ ...jest.requireActual<any>("@constants"), ERC20_MANAGER_CONTRACT_ADDRESS: "0x2222222222222222222222222222222222222222" }));
+jest.mock("utils/get-web3", () => ({ __esModule: true, default: { eth: {
+  getChainId: jest.fn(async () => 57), getBlockNumber: jest.fn(async () => 100),
+  get call() { return mockVaultCall; },
+  abi: new (jest.requireActual<any>("web3"))().eth.abi,
+} } }));
 jest.mock("lib/mongodb", () => ({ __esModule: true, default: jest.fn() }));
 
 const token = "private-capability";
@@ -43,6 +51,10 @@ const originalTestnet = process.env.IS_TESTNET;
 
 beforeEach(() => {
   process.env.IS_TESTNET = "false";
+  mockVaultCall.mockReset().mockResolvedValue("0x" + "0".repeat(64));
+  jest.spyOn(global, "fetch").mockImplementation(async () => Response.json({
+    ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeActivationHeight: 0, nevmStartHeight: 1 } },
+  }));
 });
 
 afterEach(() => {
@@ -52,6 +64,41 @@ afterEach(() => {
 });
 
 describe("GET transfer signing intent", () => {
+  it("binds the commitment, destination, payer and amount before requesting a payment freeze", async () => {
+    mockVaultCall.mockResolvedValue("0x" + (101).toString(16).padStart(64, "0"));
+    jest.mocked(fetch).mockResolvedValueOnce(Response.json({
+      ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr,
+        bridgeActivationHeight: 101, nevmStartHeight: 1, bridgeRequiresP2MR: true } },
+    }));
+    const commitment = "12".repeat(32);
+    const payment = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
+    const row = { ...transfer, type: "nevm-to-sys", status: "freeze-burn-sys", progressStatus: "freeze-burn-sys",
+      paymentCommitment: commitment, utxoAddress: payment, utxoXpub: payment };
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => row) as any);
+    const res = makeResponse();
+    await handler(makeRequest({ authorization: `Bearer ${token}` }), res);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      paymentCommitment: commitment, utxoAddress: payment, utxoXpub: payment, nevmAddress: transfer.nevmAddress, amount: transfer.amount,
+    }));
+  });
+  it.each([
+    ["sys-to-nevm", "burn-sysx"], ["nevm-to-sys", "mint-sysx"],
+  ])("binds the saved payment address to the private %s intent", async (type, status) => {
+    const payment = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 17), 2, "sys");
+    const row = { ...transfer, type, status, progressStatus: status, utxoAddress: payment, utxoXpub: payment };
+    const find = jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => row) as any);
+    const request = makeRequest({ authorization: `Bearer ${token}` });
+    const res = makeResponse();
+    await handler(request, res);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ type, status, utxoXpub: payment, utxoAddress: payment }));
+    find.mockImplementation((async () => ({ ...row, utxoAddress: transfer.utxoAddress })) as any);
+    const mismatched = makeResponse();
+    await handler(request, mismatched);
+    expect(mismatched.status).toHaveBeenCalledWith(409);
+  });
+
   it.each([
     { authorization: `Bearer ${token}` },
     { cookie: `transfer-write-token=${token}` },
@@ -73,6 +120,8 @@ describe("GET transfer signing intent", () => {
       nevmAddress: transfer.nevmAddress,
       utxoAddress: transfer.utxoAddress,
       utxoXpub: transfer.utxoXpub,
+      bridgeRequiresP2MR: false,
+      returnVault: { address: "0x2222222222222222222222222222222222222222", chainId: 57 },
     });
   });
 
@@ -85,6 +134,55 @@ describe("GET transfer signing intent", () => {
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith({ message: "Transfer write is not authorized" });
     expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+  });
+
+  it.each([
+    ["sys-to-nevm", "burn-sys"], ["sys-to-nevm", "burn-sysx"], ["nevm-to-sys", "freeze-burn-sys"],
+  ])("rechecks an existing %s deposit immediately before signing %s", async (type, status) => {
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => ({
+      ...transfer, type, status, progressStatus: status,
+    })) as any);
+    const request = makeRequest({ authorization: `Bearer ${token}` });
+    const first = makeResponse();
+    await handler(request, first);
+    expect(first.status).toHaveBeenCalledWith(200);
+    jest.mocked(fetch).mockResolvedValueOnce(Response.json({
+      ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeRequiresP2MR: true } },
+    }));
+    const denied = makeResponse();
+    await handler(request, denied);
+    expect(denied.status).toHaveBeenCalledWith(422);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["nevm-to-sys", "burn-sysx"], ["sys-to-nevm", "submit-proofs"],
+  ])("preserves the historical %s claim at %s", async (type, status) => {
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => ({
+      ...transfer, type, status, progressStatus: status,
+    })) as any);
+    const res = makeResponse();
+    await handler(makeRequest({ authorization: `Bearer ${token}` }), res);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ utxoXpub: transfer.utxoXpub, type, status }));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("permits a legacy return mint before activation and rejects the same saved receipt at the cutoff", async () => {
+    const status = ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX;
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => ({ ...transfer, status, progressStatus: status })) as any);
+    const req = makeRequest({ authorization: `Bearer ${token}` });
+    const before = makeResponse();
+    await handler(req, before);
+    expect(before.status).toHaveBeenCalledWith(200);
+    expect(mockVaultCall).not.toHaveBeenCalled();
+    jest.mocked(fetch).mockResolvedValueOnce(Response.json({
+      ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeRequiresP2MR: true } },
+    }));
+    const after = makeResponse();
+    await handler(req, after);
+    expect(after.status).toHaveBeenCalledWith(422);
+    expect(after.json).toHaveBeenCalledWith({ message: expect.stringContaining("Legacy SYSX mints closed") });
   });
 
   it("fails closed for a malformed saved transfer", async () => {

@@ -7,7 +7,8 @@ import {
 } from "@contexts/Transfer/types";
 import TransferModel from "models/transfer";
 import { verifyTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
-import { isValidUtxoAccount } from "utils/utxo-account";
+import { checkBridgeDepositAccount } from "./bridge-activation";
+import { isP2mrPaymentAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { createHash, timingSafeEqual } from "crypto";
 import { SponsorWalletService } from "./sponsor-wallet";
 import {
@@ -43,8 +44,8 @@ export class TransferNotFoundError extends Error {
 }
 
 export class TransferWriteConflictError extends Error {
-  constructor() {
-    super("Transfer changed while saving; refresh before retrying");
+  constructor(message = "Transfer changed while saving; refresh before retrying") {
+    super(message);
     this.name = "TransferWriteConflictError";
     Object.setPrototypeOf(this, TransferWriteConflictError.prototype);
   }
@@ -93,6 +94,7 @@ const toTransferUpdate = (transfer: ITransfer) => ({
   status: transfer.status,
   logs: transfer.logs,
   utxoAddress: transfer.utxoAddress,
+  paymentCommitment: transfer.paymentCommitment,
   utxoXpub: transfer.utxoXpub,
   nevmAddress: transfer.nevmAddress,
   amount: transfer.amount,
@@ -119,6 +121,7 @@ const projectTransfer = (transfer: unknown, options: {
       : { ...(transfer as Record<string, unknown>) };
   const logs: ITransferLog[] = Array.isArray(source.logs) ? source.logs : [];
   source.logs = logs;
+  if (source.paymentCommitment === null) delete source.paymentCommitment;
   // Only persisted server data may supply the hidden progress checkpoint.
   const checkpoint = knownTransferProgressStatus(source as ITransfer, source.progressStatus);
   const continuation = continueNevmTransferAfterError(source as ITransfer, checkpoint);
@@ -136,6 +139,13 @@ const projectTransfer = (transfer: unknown, options: {
     source.utxoAddress = historyEvidence.utxoAddresses[0];
   }
   delete source.historyEvidence;
+  delete source.pendingOutboundBurnRaw;
+  delete source.freezeAttemptPending;
+  if (options.diagnostics && source.freezeAttemptId && continuation.status === ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS) {
+    source.freezeAttemptPending = true;
+  }
+  delete source.freezeReservationId;
+  delete source.freezeAttemptId;
   delete source.__v;
   if (!options.privateAccount) delete source.utxoXpub;
   if (options.summary) {
@@ -167,10 +177,12 @@ export class TransferService {
     if (typeof params.nevmAddress === "string") {
       queryConstraints.push({ "historyEvidence.nevmAddress": params.nevmAddress.toLowerCase() });
     }
-    if (typeof params.utxoAddress === "string") {
-      queryConstraints.push({ "historyEvidence.utxoAddresses": params.utxoAddress });
+    const paymentAccount = isP2mrPaymentAddress(params.utxoXpub) ? params.utxoXpub : undefined;
+    const address = paymentAccount ?? params.utxoAddress;
+    if (typeof address === "string") {
+      queryConstraints.push({ "historyEvidence.utxoAddresses": address });
     }
-    if (typeof params.utxoXpub === "string") {
+    if (!paymentAccount && typeof params.utxoXpub === "string") {
       const accountHash = createHash("sha256").update(params.utxoXpub).digest("hex");
       queryConstraints.push({ "historyEvidence.utxoAccountHash": accountHash });
     }
@@ -192,7 +204,7 @@ export class TransferService {
     }
     const transfer = await TransferModel.findOne({ id: { $eq: id } }).select(
       writeTokens?.length
-        ? "+progressStatus +historyEvidence +writeTokenHash"
+        ? "+progressStatus +historyEvidence +writeTokenHash +freezeAttemptId"
         : "+progressStatus +historyEvidence"
     );
 
@@ -213,7 +225,7 @@ export class TransferService {
     writeTokens?: WriteTokenCandidates
   ): Promise<ITransfer> {
     const transfer = await TransferModel.findOne({ id: { $eq: id } }).select(
-      "+writeTokenHash +progressStatus +historyEvidence"
+      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId"
     );
 
     if (!transfer) throw new TransferNotFoundError();
@@ -231,6 +243,50 @@ export class TransferService {
     return authorized;
   }
 
+  async updateFreezeAttempt(id: string, action: "reserve" | "dispatch" | "cancel", attemptId: string, writeTokens?: WriteTokenCandidates) {
+    const transfer = await this.getAuthorizedTransfer(id, writeTokens);
+    const freezeStatus = ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS;
+    if (transfer.version !== "v2" || transfer.type !== "nevm-to-sys" ||
+        (isP2mrPaymentAddress(transfer.utxoAddress) && !transfer.paymentCommitment) ||
+        transfer.status !== freezeStatus || verifiedTransferProgressStatus(transfer) !== freezeStatus) {
+      throw new TransferWriteConflictError("Transfer is not at its V2 NEVM freeze step.");
+    }
+    // A reservation is replaceable until dispatch atomically consumes it. Once
+    // dispatched, only its owner can cancel after establishing no wallet send occurred.
+    const undispatched = { freezeAttemptId: { $exists: false } };
+    let filter, update;
+    switch (action) {
+      case "reserve":
+        filter = undispatched;
+        update = { $set: { freezeReservationId: attemptId } };
+        break;
+      case "dispatch":
+        filter = { ...undispatched, freezeReservationId: attemptId };
+        update = { $set: { freezeAttemptId: attemptId }, $unset: { freezeReservationId: 1 } };
+        break;
+      case "cancel":
+        filter = { $or: [
+          { ...undispatched, freezeReservationId: attemptId },
+          { freezeAttemptId: attemptId },
+        ] };
+        update = { $unset: { freezeAttemptId: 1, freezeReservationId: 1 } };
+        break;
+      default:
+        throw new TransferValidationError("Unknown freeze attempt action.");
+    }
+    const result = await TransferModel.updateOne({
+      id, writeTokenHash: { $in: normalizeWriteTokens(writeTokens).map(hashWriteToken) },
+      type: transfer.type, version: transfer.version, paymentCommitment: transfer.paymentCommitment ?? null,
+      status: freezeStatus, progressStatus: { $in: [freezeStatus, null] },
+      "logs.payload.data.hash": { $exists: false }, "logs.payload.data.transactionHash": { $exists: false },
+      ...filter,
+    }, { ...update, $inc: { __v: 1 } }, { writeConcern: { w: "majority", j: true } });
+    if (result.matchedCount !== 1) {
+      throw new TransferWriteConflictError(action === "reserve" ? "An existing freeze submission must be recovered." :
+        "The freeze attempt no longer owns this action.");
+    }
+  }
+
   async recoverFreezeBurn(
     id: string, suppliedHash: string, writeTokens?: WriteTokenCandidates
   ): Promise<ITransfer> {
@@ -245,17 +301,17 @@ export class TransferService {
     const receiptLogs = existing.logs.filter((log) =>
       log.status === ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_FREEZE_BURN_SYS && log.payload.data.transactionHash
     );
-    if ([...sourceLogs.map((log) => log.payload.data.hash),
-      ...receiptLogs.map((log) => log.payload.data.transactionHash)]
-      .some((value) => String(value).toLowerCase() !== hash)) {
-      throw new TransferWriteConflictError();
-    }
+    const savedHashes = new Set([...sourceLogs.map(log => log.payload.data.hash), ...receiptLogs.map(log => log.payload.data.transactionHash)]
+      .map(value => String(value).toLowerCase()));
+    if (savedHashes.size > 1) throw new TransferWriteConflictError();
+    const savedHash = savedHashes.values().next().value;
     if (existing.type !== "nevm-to-sys" || existing.version !== "v2") {
       throw new TransferValidationError("Recovery is only available for V2 NEVM to SYS transfers");
     }
     if (existing.status === COMMON_STATUS.ERROR && existing.freezeRecoveryAllowed !== true) {
       throw new TransferWriteConflictError();
     }
+    if (savedHash && savedHash !== hash) throw new TransferWriteConflictError();
     // A repeated recovery must not reset later progress or rewrite any logs.
     const recoverable = new Set<string>([ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS,
       ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_FREEZE_BURN_SYS, COMMON_STATUS.ERROR]);
@@ -268,9 +324,10 @@ export class TransferService {
     if (!recoverable.has(existing.status)) {
       throw new TransferWriteConflictError();
     }
-    let receipt;
-    try { receipt = await getVerifiedFreezeBurnReceipt(existing, hash); }
-    catch (error) {
+    let receipt: Awaited<ReturnType<typeof getVerifiedFreezeBurnReceipt>>;
+    try {
+      receipt = await getVerifiedFreezeBurnReceipt(existing, hash);
+    } catch (error) {
       throw new TransferValidationError(error instanceof Error ? error.message : "Unable to verify freeze and burn");
     }
     const date = Date.now();
@@ -312,7 +369,7 @@ export class TransferService {
   ): Promise<TransferWriteResult> {
     assertValidTransferPayload(transfer);
     const existing = await TransferModel.findOne({ id: transfer.id }).select(
-      "+writeTokenHash +progressStatus +historyEvidence"
+      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId"
     );
 
     if (!existing) {
@@ -327,9 +384,13 @@ export class TransferService {
         creation.chargeContractVerification ?? creation.charge
       ))) {
         throw new TransferWriteUnauthorizedError(
-          "Transfer authorization is invalid or expired. Sign with the selected NEVM wallet. Smart wallets must be deployed."
+          transfer.type === "nevm-to-sys" && transfer.paymentCommitment !== undefined
+            ? "Start the transfer again and sign with the ordinary NEVM account sending the deposit."
+            : "Transfer authorization is invalid or expired. Sign with the selected NEVM wallet. Smart wallets must be deployed."
         );
       }
+      // A challenge can straddle activation while the NEVM wallet is signing.
+      await checkBridgeDepositAccount(transfer);
       await creation.charge();
       const created = await TransferModel.create({
         ...toTransferUpdate(transfer),
@@ -357,10 +418,9 @@ export class TransferService {
       throw new TransferWriteConflictError();
     }
 
-    // Public responses never include the account xpub. Restore the stored
-    // account after authenticating the writer, and validate supplied values.
+    // Public responses omit the funding account. Restore it only for an authenticated writer.
     if (transfer.utxoXpub === undefined && existing.utxoXpub !== undefined) {
-      if (existing.utxoXpub && !isValidUtxoAccount(existing.utxoXpub)) {
+      if (existing.utxoXpub && !isValidUtxoAccount(existing.utxoXpub, undefined, transfer.utxoAddress)) {
         throw new TransferValidationError("Invalid stored UTXO account");
       }
       transfer = { ...transfer, utxoXpub: existing.utxoXpub };
@@ -372,6 +432,7 @@ export class TransferService {
     } as ITransfer;
     assertNewTransferLogs(transfer.logs, priorProgress.logs);
     let historyEvidence: TransferHistoryEvidence | undefined;
+    let pendingOutboundBurnRaw: string | undefined;
     transfer = await canonicalizeTransferProgress(transfer, priorProgress, (evidence) => {
       const previous = existing.historyEvidence;
       historyEvidence = previous?.sourceTransactionHash === evidence.sourceTransactionHash &&
@@ -382,11 +443,15 @@ export class TransferService {
             utxoAddresses: Array.from(new Set([...evidence.utxoAddresses, ...previous.utxoAddresses])),
           }
         : evidence;
-    });
+    }, hex => { pendingOutboundBurnRaw = hex; });
     if (transfer.status === COMMON_STATUS.COMPLETED) {
       await assertTransferCompleted(transfer);
     }
     await this.updateSponsorStatuses(transfer.logs);
+    const unset: Record<string, 1> = {};
+    if (!historyEvidence && existing.historyEvidence) unset.historyEvidence = 1;
+    if (priorProgress.status === "confirm-burn-sysx" && transfer.status !== "confirm-burn-sysx" &&
+        transfer.status !== COMMON_STATUS.ERROR) unset.pendingOutboundBurnRaw = 1;
     const updatedTransfer = await TransferModel.findOneAndUpdate(
       {
         id: transfer.id,
@@ -398,11 +463,12 @@ export class TransferService {
           ...toTransferUpdate(transfer),
           progressStatus: verifiedTransferProgressStatus(transfer, priorProgress),
           ...(historyEvidence ? { historyEvidence } : {}),
+          ...(pendingOutboundBurnRaw ? { pendingOutboundBurnRaw } : {}),
         },
-        ...(!historyEvidence && existing.historyEvidence ? { $unset: { historyEvidence: 1 } } : {}),
+        ...(Object.keys(unset).length ? { $unset: unset } : {}),
         $inc: { __v: 1 },
       },
-      { new: true }
+      { new: true, ...(existing.freezeAttemptId && { select: "+freezeAttemptId" }) }
     );
     if (!updatedTransfer) {
       throw new TransferWriteConflictError();

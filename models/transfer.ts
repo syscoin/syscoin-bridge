@@ -7,6 +7,9 @@ export type Transfer = mongoose.Document &
     writeTokenHash?: string;
     progressStatus?: ITransfer["status"];
     historyEvidence?: TransferHistoryEvidence;
+    pendingOutboundBurnRaw?: string;
+    freezeReservationId?: string;
+    freezeAttemptId?: string;
   };
 
 const TransferLogSchema = new mongoose.Schema<ITransferLog>({
@@ -47,6 +50,7 @@ const TransferSchema = new mongoose.Schema<Transfer>({
   updatedAt: {
     type: Number,
   },
+  paymentCommitment: String,
   utxoAddress: {
     type: String,
   },
@@ -81,6 +85,9 @@ const TransferSchema = new mongoose.Schema<Transfer>({
     type: String,
     select: false,
   },
+  pendingOutboundBurnRaw: { type: String, select: false },
+  freezeReservationId: { type: String, select: false },
+  freezeAttemptId: { type: String, select: false },
   historyEvidence: {
     type: TransferHistoryEvidenceSchema,
     select: false,

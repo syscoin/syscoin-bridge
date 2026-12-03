@@ -1,6 +1,17 @@
 import { AbiItem } from "web3-utils";
 const SyscoinERC20ManagerABI: AbiItem[] = [
   {
+    type: "function", name: "freezeBurnP2MR", stateMutability: "payable",
+    inputs: [{ name: "value", type: "uint256" }, { name: "assetAddr", type: "address" },
+      { name: "tokenId", type: "uint256" }, { name: "paymentCommitment", type: "bytes32" }],
+    outputs: [{ name: "", type: "bool" }],
+  },
+  {
+    type: "event", name: "TokenFreezeP2MR", anonymous: false,
+    inputs: [{ name: "assetGuid", type: "uint64", indexed: true }, { name: "freezer", type: "address", indexed: true },
+      { name: "satoshiValue", type: "uint256", indexed: false }, { name: "paymentCommitment", type: "bytes32", indexed: false }],
+  },
+  {
     inputs: [
       {
         internalType: "address",

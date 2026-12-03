@@ -107,6 +107,7 @@ const createTransfer = (
     agreedToTerms: false,
     nevmAddress: draft.nevmAddress || undefined,
     utxoAddress: draft.utxoAddress || undefined,
+    paymentCommitment: type === "nevm-to-sys" ? draft.paymentCommitment : undefined,
     utxoXpub: draft.utxoXpub || undefined,
     utxoAssetType: draft.utxoAssetType,
   };

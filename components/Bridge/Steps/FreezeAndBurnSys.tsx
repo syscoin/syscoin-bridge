@@ -2,6 +2,7 @@ import { Alert, Box, Button, Typography } from "@mui/material";
 import NEVMStepWrapper from "../NEVMStepWrapepr";
 import { useTransfer } from "../context/TransferContext";
 import { useFreezeAndBurn } from "../hooks/useFreezeAndBurn";
+import { FreezeRecoveryRequired } from "../pending-freeze-burn";
 import RecoverFreezeBurn from "./RecoverFreezeBurn";
 import { useIsMutating, useQueryClient } from "react-query";
 import {
@@ -22,6 +23,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
 
   const {
     mutate: freezeAndBurn,
+    pendingHash,
     isLoading: isSigning,
     isError: isSignError,
     error: signError,
@@ -52,14 +54,28 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
     if (isRecovering || queryClient.isMutating(recoveryFilter) > 0) return;
     freezeAndBurn(undefined, {
       onSuccess: onSignatureSuccess,
+      onError: () => {
+        if (transfer.version === "v2") void queryClient.invalidateQueries(["transfer", transfer.id]);
+      },
     });
   };
 
   if (isSigning) {
     return (
       <Alert severity="info">
-        Confirm the transaction in your NEVM wallet.
+        {pendingHash ? "Checking the submitted burn." : "Confirm the transaction in your NEVM wallet."}
       </Alert>
+    );
+  }
+
+  if (!pendingHash && (transfer.freezeAttemptPending || signError instanceof FreezeRecoveryRequired)) {
+    return (
+      <>
+        <Alert severity="warning">
+          A freeze request may already have reached your wallet. Check wallet activity for the transaction hash. If you cannot find it, contact bridge support with your transfer ID.
+        </Alert>
+        <RecoverFreezeBurn transferId={transfer.id} />
+      </>
     );
   }
 
@@ -71,7 +87,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
       errorMessage = signError.message;
     }
     return (
-      <><Alert severity="error" action={<Button disabled={isRecovering} onClick={sign}>Retry</Button>}>
+      <><Alert severity="error" action={<NEVMStepWrapper><Button disabled={isRecovering} onClick={sign}>Retry</Button></NEVMStepWrapper>}>
         Unable to freeze and burn SYS: {errorMessage}
       </Alert><RecoverFreezeBurn transferId={transfer.id} /></>
     );
@@ -85,20 +101,17 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
       <Typography variant="h6" sx={{ mb: 2 }}>
         {transfer.amount} SYS
       </Typography>
-      <Button color="primary" variant="contained" disabled={isRecovering} onClick={sign}>
-        Confirm
-      </Button>
+      {pendingHash ? (
+        <Button color="primary" variant="contained" disabled={isRecovering} onClick={sign}>Resume submitted burn</Button>
+      ) : (
+        <NEVMStepWrapper>
+          <Button color="primary" variant="contained" disabled={isRecovering} onClick={sign}>Confirm</Button>
+        </NEVMStepWrapper>
+      )}
+      {pendingHash && <Typography variant="body2" sx={{ mb: 1, overflowWrap: "anywhere" }}>Submitted burn: {pendingHash}</Typography>}
       <RecoverFreezeBurn transferId={transfer.id} />
     </Box>
   );
 };
 
-const BridgeStepFreezeAndBurnSys: React.FC<Props> = (props) => {
-  return (
-    <NEVMStepWrapper>
-      <FreezeAndBurn {...props} />
-    </NEVMStepWrapper>
-  );
-};
-
-export default BridgeStepFreezeAndBurnSys;
+export default FreezeAndBurn;

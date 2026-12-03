@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import type { UtxoBroadcastConflict } from "api/services/sponsor-utxo-conflict";
 
-export type SponsorWalletTransactionStatus = "pending" | "success" | "failed";
+export type SponsorWalletTransactionStatus = "pending" | "success" | "failed" | "user-funded";
 export type SponsorWalletTransactionAction =
   | "submit-proofs"
   | "mint-sysx"
@@ -15,11 +15,13 @@ export interface ISponsorWalletTransaction extends mongoose.Document {
   action: SponsorWalletTransactionAction;
   sourceTxHash?: string;
   sponsorProtocolVersion?: number;
+  walletBurnVersion?: number;
+  walletBurnPsbt?: string;
   walletId: string;
   status: SponsorWalletTransactionStatus;
   reservationOwner?: string;
   reservationExpiresAt?: Date;
-  reservationPhase?: "reserved" | "signing" | "broadcasting" | "conflicted";
+  reservationPhase?: "reserved" | "signing" | "broadcasting" | "submitted" | "conflicted";
   utxoReservationKey?: string;
   utxoBroadcastConflict?: UtxoBroadcastConflict & { sponsoredTxid: string };
   broadcastAt?: Date;
@@ -31,6 +33,8 @@ export interface ISponsorWalletTransaction extends mongoose.Document {
     rawData: string;
     confirmedHash: string;
     nonce: number;
+    /** Set on new outbound UTXO burns before the first possible network send. */
+    broadcastAttempted?: boolean;
   };
 }
 
@@ -52,6 +56,8 @@ const SponsorWalletTransactionSchema =
       sponsorProtocolVersion: {
         type: Number,
       },
+      walletBurnVersion: Number,
+      walletBurnPsbt: String,
       walletId: {
         type: String,
       },
@@ -71,7 +77,7 @@ const SponsorWalletTransactionSchema =
       },
       reservationPhase: {
         type: String,
-        enum: ["reserved", "signing", "broadcasting", "conflicted"],
+        enum: ["reserved", "signing", "broadcasting", "submitted", "conflicted"],
       },
       utxoReservationKey: {
         type: String,

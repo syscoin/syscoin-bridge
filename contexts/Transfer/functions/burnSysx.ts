@@ -1,17 +1,18 @@
 import { syscoin, utils as syscoinUtils } from "syscoinjs-lib";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
-import { SYSX_ASSET_GUID } from "../constants";
+import { SYSX_ASSET_GUID, WALLET_BURN_FEE_RATE } from "../constants";
 
 export const burnSysx = async (
   syscoinInstance: syscoin,
   amount: string,
   assetGuid = SYSX_ASSET_GUID,
   sysChangeAddress: string,
-  xpubAddress: string,
-  ethAddressStripped: string
+  fundingAccount: string,
+  ethAddressStripped: string,
+  fetchRawTransaction?: Parameters<typeof exportPsbtWithPrevouts>[2]
 ) => {
-  const feeRate = new syscoinUtils.BN(10);
+  const feeRate = new syscoinUtils.BN(WALLET_BURN_FEE_RATE);
   const txOpts = { rbf: true };
   const assetOpts = { ethaddress: Buffer.from(ethAddressStripped, "hex") };
   const assetChangeAddress = sysChangeAddress;
@@ -29,27 +30,20 @@ export const burnSysx = async (
       },
     ],
   ]);
-  console.log("burnSysx", {
-    feeRate,
-    txOpts,
-    assetOpts,
-    assetChangeAddress,
-    assetMap,
-  });
   const res = await syscoinInstance.assetAllocationBurn(
     assetOpts,
     txOpts,
     assetMap,
     sysChangeAddress,
     feeRate,
-    xpubAddress
+    fundingAccount
   );
   if (!res) {
     throw new Error("Unable to create the SYSX burn transaction", {
       cause: res,
     });
   }
-  return exportPsbtWithPrevouts(res.psbt, res.assets);
+  return exportPsbtWithPrevouts(res.psbt, res.assets, fetchRawTransaction);
 };
 
 export default burnSysx;

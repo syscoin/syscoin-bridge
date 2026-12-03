@@ -8,6 +8,7 @@ import TransferCreateQuota from "models/transfer-create-quota";
 import { getRequest, patchRequest } from "pages/api/transfer/[id]";
 import creationIntent from "pages/api/transfer/[id]/creation-intent";
 import { issueTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
+import bridgeStatus from "api/services/__tests__/fixtures/blockbook-bridge-status.json";
 
 jest.mock("utils/api/verify-nevm-contract-signature", () => ({
   __esModule: true,
@@ -55,6 +56,7 @@ const originalSecret = process.env.SECRET_COOKIE_PASSWORD;
 beforeEach(() => {
   process.env.IS_TESTNET = "false";
   process.env.SECRET_COOKIE_PASSWORD = "transfer-creation-test-secret-at-least-32-characters";
+  jest.spyOn(global, "fetch").mockImplementation(async () => Response.json(bridgeStatus));
 });
 afterEach(() => {
   jest.restoreAllMocks();
@@ -71,8 +73,7 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
       useSysx: true, utxoAssetType: "sysx" },
   ])("creates $type from a signed challenge and continues with the original token", async (candidate) => {
     let stored: any = null;
-    // Only the MongoDB driver boundary is replaced; routing, validation, capability
-    // checks, canonicalization, Mongoose casting and hydration remain real.
+    // Use the real signing challenge, authorization, validation and model.
     const charge = jest.spyOn(TransferCreateQuota, "updateOne")
       .mockResolvedValue({ acknowledged: true, modifiedCount: 1, upsertedCount: 0, matchedCount: 1, upsertedId: null });
     const find = jest.spyOn(TransferModel.collection, "findOne")
@@ -154,6 +155,85 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
     await getRequest(request(null, { token: otherToken, method: "GET" }), wrongTokenRead);
     expect(wrongTokenRead.status).toHaveBeenCalledWith(404);
     expect(wrongTokenRead.json).toHaveBeenCalledWith({ message: "Transfer not found" });
+  });
+
+  const forkStatus = {
+    ...bridgeStatus, backend: { blocks: 101, headers: 101,
+      p2mr: { ...bridgeStatus.backend.p2mr, nextBlockHeight: 102, bridgeRequiresP2MR: true } },
+  };
+  const outbound: ITransfer = { ...base, type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS };
+  it("withholds both the signing challenge and the insert when next-block rules are unavailable", async () => {
+    jest.mocked(fetch).mockImplementation(async () => Response.json({ backend: { blocks: 100 } }));
+    const prepared = response();
+    await creationIntent(request(base, { method: "POST" }), prepared);
+    expect(prepared.status).toHaveBeenCalledWith(503);
+    expect(prepared.json).not.toHaveBeenCalledWith(expect.objectContaining({ challenge: expect.anything() }));
+
+    const { challenge, message } = issueTransferCreationAuthorization(base, origin, token);
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => null) as any);
+    const insert = jest.spyOn(TransferModel.collection, "insertOne");
+    const charge = jest.spyOn(TransferCreateQuota, "updateOne");
+    const rejected = response();
+    await patchRequest(request({ ...base, creationAuthorization: {
+      challenge, signedMessage: signature(message),
+    } }), rejected);
+    expect(rejected.status).toHaveBeenCalledWith(503);
+    expect(charge).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+  });
+
+  it.each([base, outbound])("checks the fork again before inserting a signed $type transfer", async (candidate) => {
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => null) as any);
+    const insert = jest.spyOn(TransferModel.collection, "insertOne");
+    const charge = jest.spyOn(TransferCreateQuota, "updateOne");
+    const status = jest.mocked(fetch).mockImplementationOnce(async () => Response.json(bridgeStatus))
+      .mockImplementation(async () => Response.json(forkStatus));
+    const prepared = response();
+    await creationIntent(request(candidate, { method: "POST" }), prepared);
+    const { challenge, message } = prepared.json.mock.calls[0][0] as { challenge: string; message: string };
+    const denied = response();
+    await patchRequest(request({ ...candidate, bridgeRequiresP2MR: false, createdAt: 0,
+      creationAuthorization: { challenge, signedMessage: signature(message) },
+    }), denied);
+    expect(denied.status).toHaveBeenCalledWith(422);
+    expect(denied.json).toHaveBeenCalledWith({ message: expect.stringContaining("single-address") });
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(charge).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+
+    const lateChallenge = response();
+    await creationIntent(request(candidate, { method: "POST" }), lateChallenge);
+    expect(lateChallenge.status).toHaveBeenCalledWith(422);
+    expect(lateChallenge.json).not.toHaveBeenCalledWith(expect.objectContaining({ challenge: expect.anything() }));
+  });
+
+  it.each([base, outbound])("admits the selected P2MR account with ordinary NEVM authorization for $type", async (direction) => {
+    jest.mocked(fetch).mockImplementation(async () => Response.json(forkStatus));
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => null) as any);
+    const insert = jest.spyOn(TransferModel.collection, "insertOne")
+      .mockImplementation((async (doc: any) => ({ acknowledged: true, insertedId: doc._id })) as any);
+    jest.spyOn(TransferCreateQuota, "updateOne")
+      .mockResolvedValue({ acknowledged: true, modifiedCount: 1, upsertedCount: 0, matchedCount: 1, upsertedId: null });
+    const commitment = "11".repeat(32);
+    // Mainnet PAYMENT address for the public commitment above.
+    const payment = "sys1zxermul2p9yqra378jlsw4pmqvtnvag7laya7pd4cplzu8tljy47qdvp2w7";
+    const candidate = { ...direction, utxoAddress: payment, utxoXpub: payment,
+      ...(direction.type === "nevm-to-sys" && { paymentCommitment: commitment }) };
+    const prepared = response();
+    await creationIntent(request(candidate, { method: "POST" }), prepared);
+    expect(prepared.status).toHaveBeenCalledWith(200);
+    const { challenge, message } = prepared.json.mock.calls[0][0] as { challenge: string; message: string };
+
+    const unsigned = response();
+    await patchRequest(request(candidate), unsigned);
+    expect(unsigned.status).toHaveBeenCalledWith(401);
+    expect(insert).not.toHaveBeenCalled();
+    const created = response();
+    await patchRequest(request({ ...candidate, creationAuthorization: {
+      challenge, signedMessage: signature(message),
+    } }), created);
+    expect(created.status).toHaveBeenCalledWith(200);
+    expect(insert).toHaveBeenCalledTimes(1);
   });
 
   it.each([

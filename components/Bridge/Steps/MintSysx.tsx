@@ -7,7 +7,8 @@ import {
   TransferStatus,
 } from "@contexts/Transfer/types";
 
-import { useMintSysx } from "../hooks/useMintSysx";
+import { useFeatureFlags } from "../hooks/useFeatureFlags";
+import { MintSponsorUnavailable, useMintSysx } from "../hooks/useMintSysx";
 import { TransactionReceipt } from "web3-core";
 
 const isError = (error: unknown): error is Error => {
@@ -20,6 +21,8 @@ type Props = {
 
 const MintSysx: React.FC<Props> = ({ successStatus }) => {
   const { transfer, saveTransfer } = useTransfer();
+  const { isEnabled } = useFeatureFlags();
+  const sponsorEnabled = isEnabled("foundationFundingAvailable");
 
   const freezeBurnConfirmationLog = transfer.logs.find(
     (log) => log.status === "confirm-freeze-burn-sys"
@@ -33,6 +36,7 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
     isLoading: isSigning,
     isError: isSignError,
     error: signError,
+    variables: lastSubmission,
   } = useMintSysx(transfer);
   if (!transactionReceipt) {
     return (
@@ -63,52 +67,59 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
     });
   };
 
-  const sign = () => {
+  const submit = (funding: "wallet" | "sponsor" | "recovery", txid?: string) => {
     if (!transactionReceipt) {
       return;
     }
-    mintSysx(transactionReceipt.transactionHash, {
+    mintSysx({ transactionHash: transactionReceipt.transactionHash, funding, ...(txid && { txid }) }, {
       onSuccess: onSignatureSuccess,
     });
   };
 
   if (isSigning) {
-    return <Alert severity="info">Submitting the SYSX mint...</Alert>;
+    return <Alert severity="info">{lastSubmission?.funding === "recovery"
+      ? "Checking the confirmed SYSX mint..." : "Submitting the SYSX mint..."}</Alert>;
   }
 
-  if (isSignError) {
-    let errorMessage =
-      typeof signError === "string" ? signError : JSON.stringify(signError);
-
-    if (isError(signError)) {
-      errorMessage = signError.message;
-    }
-    return (
-      <Alert severity="error" action={<Button onClick={sign}>Retry</Button>}>
-        Unable to mint SYSX: {errorMessage}
-      </Alert>
-    );
-  }
+  const walletAction = (
+    <UTXOStepWrapper>
+      <Button color="primary" variant="contained" onClick={() => submit("wallet")}>
+        Mint with recipient wallet
+      </Button>
+    </UTXOStepWrapper>
+  );
+  const sponsorAction = (
+    <Button color="primary" variant="contained" onClick={() => submit("sponsor")}>
+      {isSignError ? "Retry sponsored mint" : "Confirm sponsored mint"}
+    </Button>
+  );
 
   return (
     <Box>
-      <Typography variant="body2" sx={{ mb: 1 }}>
-        Mint SYSX
-      </Typography>
-      <Typography variant="h6" sx={{ mb: 2 }}>
-        {transfer.amount} SYSX
-      </Typography>
-      <Button color="primary" variant="contained" onClick={sign}>
-        Confirm
-      </Button>
+      <Typography variant="body2" sx={{ mb: 1 }}>Mint SYSX</Typography>
+      <Typography variant="h6" sx={{ mb: 2 }}>{transfer.amount} SYSX</Typography>
+      {isSignError && (
+        <Alert severity="error" sx={{ mb: 1 }}>
+          Unable to mint SYSX: {isError(signError) ? signError.message : String(signError)}
+        </Alert>
+      )}
+      <details>
+        <summary>Recover an already confirmed mint</summary>
+        <form onSubmit={event => {
+          event.preventDefault();
+          const txid = String(new FormData(event.currentTarget).get("mintTxid") ?? "").trim().toLowerCase();
+          submit("recovery", txid || undefined);
+        }}>
+          <label>Syscoin transaction ID (optional for sponsored mints)
+            <input name="mintTxid" pattern="[0-9a-fA-F]{64}" maxLength={64} />
+          </label>
+          <Button type="submit">Check confirmed mint</Button>
+        </form>
+      </details>
+      {sponsorEnabled && sponsorAction}
+      {(!sponsorEnabled || signError instanceof MintSponsorUnavailable || lastSubmission?.funding === "wallet") && walletAction}
     </Box>
   );
 };
 
-const BridgeStepMintSysx: React.FC<Props> = (props) => (
-  <UTXOStepWrapper>
-    <MintSysx {...props} />
-  </UTXOStepWrapper>
-);
-
-export default BridgeStepMintSysx;
+export default MintSysx;

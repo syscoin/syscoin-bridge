@@ -52,6 +52,7 @@ jest.mock("models/sponsor-wallet-transactions", () => {
 jest.mock("models/sponsor-utxo-reservation", () => {
   const Model: any = jest.fn();
   Model.create = jest.fn();
+  Model.findOne = jest.fn();
   Model.find = jest.fn();
   Model.updateOne = jest.fn();
   Model.exists = jest.fn();
@@ -1157,17 +1158,19 @@ describe("SponsorWalletService", () => {
     });
 
     it("returns an existing sponsored mint without reserving another UTXO", async () => {
+      jest.spyOn(require("../bridge-activation"), "checkBridgeMintPayout").mockResolvedValue({});
       SponsorWalletTransactionsMock.findOne.mockResolvedValue({
         status: "pending",
         transaction: { hash: "mint-txid" },
       });
 
-      const service = new SponsorWalletService();
+      const service = new SponsorWalletService() as any;
+      jest.spyOn(service, "liveSponsorTransaction").mockResolvedValue({ txid: "mint-txid", confirmations: 1 });
       await expect(
         service.sponsorUtxoMint(transfer, "0xfreeze")
       ).resolves.toEqual({
         sponsored: true,
-        status: "pending",
+        status: "success",
         txid: "mint-txid",
       });
       expect(SponsorUtxoReservationMock.create).not.toHaveBeenCalled();
@@ -1314,7 +1317,7 @@ describe("SponsorWalletService", () => {
         .mockResolvedValue(undefined);
       jest.spyOn(service, "markSponsorUtxoSpent").mockResolvedValue(undefined);
       jest
-        .spyOn(service, "commitUtxoSponsorTransaction")
+        .spyOn(service, "recordUtxoSponsorSubmission")
         .mockResolvedValue(placeholder);
 
       await expect(
@@ -1336,15 +1339,18 @@ describe("SponsorWalletService", () => {
       );
     });
 
-    it("stores a signed mint before making its sponsor lease permanent", async () => {
+    it("reserves the direct deposit transaction and builds its mint", async () => {
+      const sourceKey = "0xfreeze";
       const service = new SponsorWalletService() as any;
       const placeholder = {
         _id: "placeholder-id",
+        sourceTxHash: sourceKey,
         reservationOwner: "owner",
         reservationExpiresAt: new Date(Date.now() + 60_000),
         transaction: {},
       };
       const signed = { txid: "mint-txid", rawTransaction: "00" };
+      jest.spyOn(require("../bridge-activation"), "checkBridgeMintPayout").mockResolvedValue({});
       const order: string[] = [];
 
       jest.spyOn(service, "getUtxoSponsorConfig").mockReturnValue({
@@ -1379,10 +1385,12 @@ describe("SponsorWalletService", () => {
       jest.spyOn(service, "broadcastPreparedUtxo").mockResolvedValue(undefined);
       jest.spyOn(service, "markSponsorUtxoSpent").mockResolvedValue(undefined);
       jest
-        .spyOn(service, "commitUtxoSponsorTransaction")
+        .spyOn(service, "recordUtxoSponsorSubmission")
         .mockResolvedValue(placeholder);
 
-      await service.sponsorUtxoMint(transfer, "0xfreeze");
+      await service.sponsorUtxoMint(transfer, sourceKey);
+      expect(service.getExistingUtxoSponsorship).toHaveBeenCalledWith(transfer.id, "mint-sysx", sourceKey);
+      expect(service.prepareSponsoredMint).toHaveBeenCalledWith(transfer, sourceKey, "sys1sponsor", expect.anything());
 
       expect(order).toEqual(["persist", "lock"]);
       expect(begin).toHaveBeenCalledWith(
@@ -1435,19 +1443,19 @@ describe("SponsorWalletService", () => {
           order.push("spent");
         });
       jest
-        .spyOn(service, "commitUtxoSponsorTransaction")
+        .spyOn(service, "recordUtxoSponsorSubmission")
         .mockImplementation(async () => {
           order.push("commit");
           return transaction;
         });
 
-      await service.recoverUtxoSponsorBroadcast(transaction);
+      await service.recoverUtxoSponsorBroadcast(transaction, transfer);
 
-      expect(order).toEqual(["lock", "broadcast", "spent", "commit"]);
+      expect(order).toEqual(["lock", "broadcast", "commit"]);
       expect(lock).toHaveBeenCalledWith(transaction);
     });
 
-    it("recreates an expired sponsor lease before recovering a broadcast", async () => {
+    it("recreates an expired sponsor lease from the public address before recovering a broadcast", async () => {
       const service = new SponsorWalletService() as any;
       const transaction = {
         transferId: transfer.id,
@@ -1457,10 +1465,9 @@ describe("SponsorWalletService", () => {
       };
       const order: string[] = [];
 
-      jest.spyOn(service, "getUtxoSponsorConfig").mockReturnValue({
-        sponsorAddress: "sys1sponsor",
-        sponsorWif: "sponsor-wif",
-      });
+      jest.spyOn(service, "liveSponsorTransaction").mockResolvedValue(undefined);
+      const signer = jest.spyOn(service, "getUtxoSponsorConfig");
+      delete process.env.UTXO_SPONSOR_WIF;
       jest
         .spyOn(service, "markSponsorUtxoBroadcasting")
         .mockImplementationOnce(async () => {
@@ -1486,12 +1493,13 @@ describe("SponsorWalletService", () => {
         });
       jest.spyOn(service, "markSponsorUtxoSpent").mockResolvedValue(undefined);
       jest
-        .spyOn(service, "commitUtxoSponsorTransaction")
+        .spyOn(service, "recordUtxoSponsorSubmission")
         .mockResolvedValue(transaction);
 
-      await service.recoverUtxoSponsorBroadcast(transaction);
+      await service.recoverUtxoSponsorBroadcast(transaction, transfer);
 
       expect(order).toEqual(["missing", "reserve", "lock", "broadcast"]);
+      expect(signer).not.toHaveBeenCalled();
       expect(reserve).toHaveBeenCalledWith(
         "sys1sponsor",
         transaction,
@@ -1500,14 +1508,7 @@ describe("SponsorWalletService", () => {
     });
 
     it("accepts an already-spent reservation while recovering a broadcast", async () => {
-      SponsorUtxoReservationMock.updateOne.mockResolvedValue({
-        matchedCount: 0,
-        modifiedCount: 0,
-      });
-      SponsorUtxoReservationMock.exists.mockResolvedValue({
-        _id: "reservation",
-      });
-
+      SponsorUtxoReservationMock.updateOne.mockResolvedValue({ matchedCount: 1 });
       const service = new SponsorWalletService() as any;
       const transaction = {
         transferId: transfer.id,
@@ -1519,16 +1520,11 @@ describe("SponsorWalletService", () => {
         service.markSponsorUtxoBroadcasting(transaction)
       ).resolves.toBeUndefined();
 
-      expect(SponsorUtxoReservationMock.exists).toHaveBeenCalledWith({
-        key: "sponsor-txid:0",
-        transferId: transfer.id,
+      expect(SponsorUtxoReservationMock.updateOne).toHaveBeenCalledWith(expect.objectContaining({
+        key: "sponsor-txid:0", transferId: transfer.id,
         reservationOwner: { $in: [null, "owner"] },
-        $or: [
-          { broadcastHash: "burn-txid" },
-          { broadcastHash: { $exists: false } },
-        ],
-        status: "spent",
-      });
+        status: { $in: ["reserved", "broadcasting", "spent"] },
+      }), expect.objectContaining({ $set: { status: "broadcasting", broadcastHash: "burn-txid" } }));
     });
 
     it("keeps a spent reservation durable for delayed recovery", async () => {
@@ -1570,7 +1566,7 @@ describe("SponsorWalletService", () => {
       await expect(service.finishUtxoSponsorBroadcast({
         utxoReservationKey: "sponsor-txid:0",
         transaction: { hash: "burn-txid", rawData: "00" },
-      })).rejects.toThrow("response timed out");
+      }, transfer)).rejects.toThrow("response timed out");
       expect(release).not.toHaveBeenCalled();
       expect(SponsorWalletTransactionsMock.findOneAndUpdate).not.toHaveBeenCalled();
     });
@@ -1662,7 +1658,7 @@ describe("SponsorWalletService", () => {
       ).not.toThrow();
     });
 
-    it("marks observed sponsored UTXO transactions successful", async () => {
+    it.each([0, 1])("requires a canonical confirmation to mark a sponsored transaction successful (%i)", async confirmations => {
       const record = {
         _id: "transaction-id",
         status: "pending",
@@ -1670,17 +1666,17 @@ describe("SponsorWalletService", () => {
         save: jest.fn<any>().mockResolvedValue(undefined),
       };
       SponsorWalletTransactionsMock.findOne.mockResolvedValue(record);
-      fetchBackendRawTxMock.mockResolvedValue({ txid: "utxo-txid" });
-
-      const service = new SponsorWalletService();
+      const service = new SponsorWalletService() as any;
+      jest.spyOn(service, "liveSponsorTransaction").mockResolvedValue({ txid: "utxo-txid", confirmations });
       await service.updateUtxoSponsorWalletTransactionStatus("utxo-txid");
 
       expect(SponsorWalletTransactionsMock.findOne).toHaveBeenCalledWith({
         "transaction.hash": "utxo-txid",
         action: { $in: ["mint-sysx", "burn-sysx"] },
       });
+      if (!confirmations) { expect(SponsorWalletTransactionsMock.updateOne).not.toHaveBeenCalled(); return; }
       expect(SponsorWalletTransactionsMock.updateOne).toHaveBeenCalledWith(
-        { _id: "transaction-id", status: "pending", "transaction.hash": "utxo-txid" },
+        { _id: "transaction-id", status: "pending", reservationPhase: { $exists: false }, "transaction.hash": "utxo-txid" },
         { $set: { status: "success", "transaction.confirmedHash": "utxo-txid" } }
       );
     });

@@ -5,10 +5,9 @@ import {
   ITransferLog,
   SYS_TO_ETH_TRANSFER_STATUS,
 } from "@contexts/Transfer/types";
-import { utils as syscoinUtils } from "syscoinjs-lib";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { isErrorLog } from "utils/transfer-progress";
-import { isValidUtxoAccount } from "utils/utxo-account";
+import { isP2mrPaymentAddress, matchesPaymentCommitment, isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { isAddress } from "web3-utils";
 
 export class TransferValidationError extends Error {
@@ -82,22 +81,14 @@ export const assertValidTransferPayload = (transfer: ITransfer): void => {
     typeof transfer.nevmAddress === "string" && isAddress(transfer.nevmAddress),
     "Invalid NEVM address"
   );
-  assertValid(typeof transfer.utxoAddress === "string", "Invalid UTXO address");
-  try {
-    syscoinUtils.bitcoinjs.address.toOutputScript(
-      transfer.utxoAddress,
-      process.env.IS_TESTNET === "true"
-        ? syscoinUtils.syscoinNetworks.testnet
-        : syscoinUtils.syscoinNetworks.mainnet
-    );
-  } catch {
-    throw new TransferValidationError("Invalid UTXO address for this network");
-  }
+  assertValid(isValidSyscoinAddress(transfer.utxoAddress), "Invalid UTXO address for this network");
   assertValid(
     transfer.utxoXpub === undefined || transfer.utxoXpub === "" ||
-      isValidUtxoAccount(transfer.utxoXpub),
+      isValidUtxoAccount(transfer.utxoXpub, undefined, transfer.utxoAddress),
     "Invalid UTXO account"
   );
+  assertValid(transfer.paymentCommitment === undefined || (transfer.type === "nevm-to-sys" &&
+    matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment)), "Payment commitment does not match destination");
   assertValid(typeof transfer.amount === "string", "Invalid transfer amount");
   try {
     toSyscoinBaseUnits(transfer.amount);
@@ -154,6 +145,9 @@ export const assertNewTransfer = (transfer: ITransfer): void => {
     ),
     "Invalid new transfer ID"
   );
+  if (transfer.type === "nevm-to-sys" && isP2mrPaymentAddress(transfer.utxoAddress)) {
+    assertValid(matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment), "Payment commitment does not match destination");
+  }
   const initialStatus =
     transfer.type === "nevm-to-sys"
       ? ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS
@@ -173,6 +167,7 @@ export const assertTransferIdentityUnchanged = (
   assertValid(
     transfer.type === existing.type &&
       transfer.utxoAddress === existing.utxoAddress &&
+      transfer.paymentCommitment === (existing.paymentCommitment ?? undefined) &&
       (transfer.utxoXpub || "") === (existing.utxoXpub || "") &&
       transfer.nevmAddress?.toLowerCase() === existing.nevmAddress?.toLowerCase() &&
       toSyscoinBaseUnits(transfer.amount) === toSyscoinBaseUnits(existing.amount) &&

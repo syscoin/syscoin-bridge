@@ -73,6 +73,8 @@ export interface ITransfer {
   createdAt: number;
   updatedAt?: number;
   utxoAddress?: string;
+  paymentCommitment?: string;
+  /** Pali funding identifier: an HD extended public key or this transfer's P2MR payment address. */
   utxoXpub?: string;
   nevmAddress?: string;
   version: "v1" | "v2";
@@ -81,6 +83,8 @@ export interface ITransfer {
   utxoAssetType?: "sys" | "sysx";
   /** Computed response-only recovery availability; never accepted as write authority. */
   freezeRecoveryAllowed?: boolean;
+  /** An authorized wallet request may have submitted this transfer's NEVM freeze. */
+  freezeAttemptPending?: boolean;
   /** Computed from verified source-chain evidence. */
   historyPublic?: boolean;
 }

@@ -1,3 +1,6 @@
+import { freezeSubmissionHash, submitFreezeBurn } from "components/Bridge/pending-freeze-burn";
+import { assertReturnSigningVault, verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
+import { paymentProofOptions, returnFreezeMethod } from "utils/bridge-payment";
 import { Dispatch } from "react";
 import Web3 from "web3";
 import { Contract } from "web3-eth-contract";
@@ -9,6 +12,7 @@ import { syscoin, utils } from "syscoinjs-lib";
 import { SendUtxoTransaction } from "@contexts/ConnectedWallet/Provider";
 import burnSysx from "./burnSysx";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
+import { assertMatchingPaymentAddress } from "utils/utxo-account";
 import { toWei } from "web3-utils";
 import { captureException } from "@sentry/nextjs";
 import { useErc20ManagerContract } from "components/Bridge/hooks/useErc20ManagerContract";
@@ -23,51 +27,27 @@ const freezeAndBurn = (
 ) => {
   const amount = toWei(transfer.amount.toString(), "ether");
 
-  return new Promise((resolve, reject) => {
-    contract.methods
-      .freezeBurnERC20(amount, SYSX_ASSET_GUID, transfer.utxoAddress)
-      .send({
-        from: transfer.nevmAddress,
-        gas: 400000,
-        value: amount,
-      })
-      .once("transactionHash", (result: string | any) => {
-        // Handle both string hash and transaction object formats
-        let hash: string | undefined;
-        
-        if (typeof result === "string") {
-          hash = result;
-        } else if (result && typeof result === "object") {
-          // Extract hash from transaction object
-          hash = result.hash;
-        }
-        
+  const method = returnFreezeMethod(contract, amount, transfer);
+  return submitFreezeBurn(transfer, async () => () => new Promise<string>((resolve, reject) => {
+    method
+      .send({ from: transfer.nevmAddress, gas: 400000, value: amount })
+      .once("transactionHash", (result: any) => {
+        const hash = transfer.version === "v2" ? freezeSubmissionHash(result) :
+          typeof result === "string" ? result : result?.hash;
         if (!hash) {
-          dispatch(
-            addLog(COMMON_STATUS.ERROR, "Freeze and Burn error - no hash", {
-              error: result,
-            })
-          );
+          dispatch(addLog(COMMON_STATUS.ERROR, "Freeze and Burn error - no hash", { error: result }));
           reject("Failed to freeze and burn - no transaction hash received");
         } else {
-          dispatch(
-            addLog(
-              ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS,
-              "Freeze and Burn SYS",
-              hash
-            )
-          );
           resolve(hash);
         }
       })
       .on("error", (error: { message: string }) => {
-        dispatch(
-          addLog(COMMON_STATUS.ERROR, "Freeze and Burn error", {
-            error,
-          })
-        );
-        reject(error.message);
+        dispatch(addLog(COMMON_STATUS.ERROR, "Freeze and Burn error", { error }));
+        reject(transfer.version === "v2" ? error : error.message);
       });
+  })).then((hash) => {
+    dispatch(addLog(ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS, "Freeze and Burn SYS", hash));
+    return hash;
   });
 };
 
@@ -133,6 +113,10 @@ const mintSysx = async (
     return;
   }
   const receipt = freezeBurnConfirmationLog.payload.data as TransactionReceipt;
+  const intent = await verifyTransferSigningIntent(transfer);
+  if (intent.mintSourceHash && intent.mintSourceHash !== receipt.transactionHash.toLowerCase()) {
+    throw new Error("Mint source changed. Refresh the transfer.");
+  }
 
   const feeRate = new utils.BN(10);
   const txOpts = { rbf: true };
@@ -140,6 +124,7 @@ const mintSysx = async (
   const assetOpts = {
     web3url: process.env.NEXT_PUBLIC_NEVM_RPC_URL || "https://rpc.syscoin.org",
     ethtxid: receipt.transactionHash,
+    ...paymentProofOptions(intent),
   };
   // will be auto filled based on ethtxid eth-proof
   const assetMap = null;
@@ -149,7 +134,7 @@ const mintSysx = async (
     assetMap,
     utxoAddress: transfer.utxoAddress,
     feeRate,
-    xpub: transfer.utxoXpub,
+    fundingAccount: transfer.utxoXpub,
   });
   const res = await syscoinInstance.assetAllocationMint(
     assetOpts,
@@ -175,7 +160,8 @@ const mintSysx = async (
     res,
   });
   const transaction = await exportPsbtWithPrevouts(res.psbt, res.assets);
-  const mintSysxTransactionReceipt = await sendUtxoTransaction(transaction);
+  await verifyTransferSigningIntent(intent);
+  const mintSysxTransactionReceipt = await sendUtxoTransaction(transaction, intent.utxoXpub);
   dispatch(
     addLog(
       ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX,
@@ -215,7 +201,7 @@ const burnSysxToSys = async (
     return Promise.reject(new Error("Unable to burn SYSX"));
   }
 
-  const burnSysxTransactionReceipt = await sendUtxoTransaction(transaction);
+  const burnSysxTransactionReceipt = await sendUtxoTransaction(transaction, transfer.utxoXpub);
   dispatch(
     addLog(
       ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX,
@@ -240,8 +226,11 @@ const runWithNevmToSysStateMachine = async (
   erc20Manager: ReturnType<typeof useErc20ManagerContract>,
   switchToUtxo?: () => Promise<string>
 ) => {
+  assertMatchingPaymentAddress(transfer.utxoXpub, transfer.utxoAddress);
   switch (transfer.status) {
     case "freeze-burn-sys": {
+      const intent = await verifyTransferSigningIntent(transfer);
+      assertReturnSigningVault(intent, erc20Manager.options.address, await web3.eth.getChainId());
       return freezeAndBurn(erc20Manager, transfer, dispatch);
     }
     case "confirm-freeze-burn-sys": {

@@ -3,6 +3,7 @@ export type ConnectValidateDraft = {
   nevmAddress: string;
   utxoAddress: string;
   utxoXpub: string;
+  paymentCommitment?: string;
   utxoAssetType?: "sys" | "sysx";
 };
 
@@ -41,6 +42,7 @@ export const readConnectValidateDraft = (
       ...(amount !== undefined && { amount }),
       ...(nevmAddress !== undefined && { nevmAddress }),
       ...(utxoAddress !== undefined && { utxoAddress }),
+      ...(typeof draft.paymentCommitment === "string" && /^[0-9a-f]{64}$/.test(draft.paymentCommitment) && { paymentCommitment: draft.paymentCommitment }),
       ...(utxoXpub !== undefined && { utxoXpub }),
       ...(utxoAssetType !== undefined && { utxoAssetType }),
     };

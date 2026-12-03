@@ -18,6 +18,14 @@ jobs:
       matrix:
         node-version: ["26.12.1"]
 
+    services:
+      mongo:
+        image: mongo:8.2.3
+        ports:
+          - 27017/tcp
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - name: Use Node.js ${{ matrix.node-version }}
@@ -32,6 +40,8 @@ jobs:
       - name: Lint Code
         run: yarn lint
       - name: Run Tests
+        env:
+          BRIDGE_TEST_MONGO_URL: mongodb://127.0.0.1:${{ job.services.mongo.ports[27017] }}
         run: yarn test --runInBand
       - name: Test Deployment Environment Validation
         run: |
