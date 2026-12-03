@@ -562,6 +562,94 @@ describe("observing a proof already paid on NEVM", () => {
     expect(mockEth.getPastLogs).toHaveBeenCalledTimes(1);
   });
 
+  it("resumes the interrupted transaction when the next poll returns reordered logs", async () => {
+    const pending = row("payout-discovery-deadline");
+    const ordered = ["1", "a", "3", "4"].map((digit, logIndex) => ({
+      ...event, logIndex, transactionHash: `0x${digit.repeat(64)}`,
+    }));
+    mockEth.getPastLogs.mockResolvedValueOnce(ordered).mockResolvedValue([...ordered].reverse());
+    headers(101);
+    const deadline = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      mockEth.getTransaction.mockResolvedValueOnce(null).mockImplementationOnce(async () => {
+        deadline.abort();
+        throw new Error("discovery deadline exceeded");
+      });
+      expect((await reconcileObservedPayouts([pending], mockEth as any)).has(pending.id)).toBe(false);
+      expect(mockEth.getTransaction.mock.calls).toEqual([[ordered[0].transactionHash], [hash]]);
+      expect(mockEth.getTransactionReceipt).not.toHaveBeenCalled();
+
+      clock.mockReturnValue(17_000);
+      mockEth.getTransaction.mockClear();
+      const recovered = (await reconcileObservedPayouts([pending], mockEth as any)).get(pending.id);
+      expect(mockEth.getTransaction.mock.calls).toEqual([[hash]]);
+      expect(recovered).toMatchObject({ transactionHash: hash, finalized: false });
+    } finally {
+      clock.mockRestore();
+      timeout.mockRestore();
+    }
+  });
+
+  it.each([
+    { name: "finds the ninth payout on the next discovery pass", outage: false, total: 9 },
+    { name: "revisits the ninth payout after a temporary transaction lookup failure", outage: true, total: 17 },
+  ])("$name", async ({ name, outage, total }) => {
+    const pending = row(name);
+    const indexed = Array.from({ length: total }, (_, index) => ({
+      ...event, logIndex: index, transactionHash: index === 8 ? hash : `0x${(index + 1).toString(16).padStart(64, "0")}`,
+    }));
+    const transactions = new Map(indexed.map((log, index) => {
+      const sourceBytes = index === 8 ? rawBurn : (index + 1).toString(16).padStart(8, "0");
+      const input = mockEth.abi.encodeFunctionCall(
+        relayAbi.find((item) => item.name === "relayTx")!, ["100", `0x${sourceBytes}`, "0", [], "0x", "0x", []] as any
+      );
+      return [log.transactionHash, { ...tx, hash: log.transactionHash, input }];
+    }));
+    let unavailable = outage;
+    mockEth.getTransaction.mockImplementation(async (id: string) => {
+      if (id === hash && unavailable) {
+        unavailable = false;
+        throw new Error("transaction temporarily unavailable");
+      }
+      return transactions.get(id);
+    });
+    mockEth.getPastLogs.mockResolvedValue(indexed);
+    mockEth.getTransactionReceipt.mockResolvedValue({ ...receipt, logs: [indexed[8]] });
+    headers(102);
+
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000);
+    const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
+    const refresh = async (pass: number) => {
+      clock.mockReturnValue(1_000 + pass * 16_000);
+      mockEth.getTransaction.mockClear();
+      const result = (await reconcileObservedPayouts([pending], mockEth as any)).get(pending.id);
+      expect(mockEth.getTransaction.mock.calls.length).toBeLessThanOrEqual(8);
+      return result;
+    };
+    try {
+      expect(await refresh(0)).toBeUndefined();
+      expect(mockEth.getTransaction.mock.calls).toEqual(indexed.slice(0, 8).map((log) => [log.transactionHash]));
+      expect(mockEth.getTransactionReceipt).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+
+      let result = await refresh(1);
+      expect(mockEth.getTransaction).toHaveBeenCalledWith(hash);
+      if (outage) {
+        expect(result).toBeUndefined();
+        expect(save).not.toHaveBeenCalled();
+        for (let pass = 2; pass <= 4 && !result; pass++) result = await refresh(pass);
+      }
+      expect(result).toMatchObject({ transactionHash: hash, finalized: true });
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(save.mock.calls[0][1]).toMatchObject({ $set: { "historyEvidence.payoutTransactionHash": hash } });
+    } finally {
+      save.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it("chooses the earliest confirmed proof header independent of draft creation order", async () => {
     const secondAnchor = "e".repeat(64);
     const headerBatch = jest.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify([
@@ -628,6 +716,57 @@ describe("observing a proof already paid on NEVM", () => {
       expect((await findObservedProofPayouts([row()], mockEth as any)).get("row")?.transactionHash).toBe(hash);
       expect(mockEth.getPastLogs).toHaveBeenCalledWith(expect.objectContaining({ fromBlock: 101, toBlock: 2148 }));
     } finally {
+      index.mockRestore();
+      if (explorer === undefined) delete process.env.NEVM_EXPLORER;
+      else process.env.NEVM_EXPLORER = explorer;
+    }
+  });
+
+  it.each(["offline", "saturated"])("scans later RPC windows when the historical explorer is %s", async (mode) => {
+    const explorer = process.env.NEVM_EXPLORER;
+    process.env.NEVM_EXPLORER = "https://explorer.example";
+    const fullPage = Array.from({ length: 1000 }, (_, index) => ({
+      ...event, logIndex: index, transactionHash: `0x${(index + 1).toString(16).padStart(64, "0")}`,
+      data: mockEth.abi.encodeParameter("uint256", "1"),
+    }));
+    const index = jest.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      if (mode === "offline") throw new Error("offline");
+      return new Response(JSON.stringify({ result: fullPage }));
+    });
+    const pending = row(`later-rpc-window-${mode}`);
+    const late = { ...event, blockNumber: 3100 };
+    headers(late.blockNumber);
+    mockEth.getBlockNumber.mockResolvedValue(4196);
+    mockEth.getPastLogs.mockImplementation(async ({ fromBlock, toBlock }: { fromBlock: number; toBlock: number }) =>
+      fromBlock <= late.blockNumber && late.blockNumber <= toBlock ? [late] : []);
+    mockEth.getTransactionReceipt.mockResolvedValue({ ...receipt, blockNumber: late.blockNumber, logs: [late] });
+    if (mode === "saturated") mockEth.getTransactionReceipt.mockResolvedValueOnce(null);
+
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000);
+    const save = jest.spyOn(TransferModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as any);
+    const readWindow = async (fromBlock: number, toBlock: number) => {
+      clock.mockReturnValue(Date.now() + 16_000);
+      mockEth.getPastLogs.mockClear();
+      const result = (await reconcileObservedPayouts([pending], mockEth as any)).get(pending.id);
+      expect(mockEth.getPastLogs.mock.calls).toEqual([[expect.objectContaining({ fromBlock, toBlock })]]);
+      return result;
+    };
+    try {
+      expect(await readWindow(101, 2148)).toBeUndefined();
+      expect(mockEth.getTransaction).not.toHaveBeenCalled();
+      let result = await readWindow(2149, 4196);
+      if (mode === "saturated") {
+        expect(result).toBeUndefined();
+        expect(mockEth.getTransactionReceipt).toHaveBeenCalledWith(hash);
+        expect(save).not.toHaveBeenCalled();
+        expect(await readWindow(101, 2148)).toBeUndefined();
+        result = await readWindow(2149, 4196);
+      }
+      expect(result).toMatchObject({ transactionHash: hash, blockNumber: late.blockNumber, finalized: true });
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+      clock.mockRestore();
       index.mockRestore();
       if (explorer === undefined) delete process.env.NEVM_EXPLORER;
       else process.env.NEVM_EXPLORER = explorer;

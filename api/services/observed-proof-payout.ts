@@ -9,8 +9,9 @@ import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { payoutMatches, relaySourceBurn, successfulRelayReceipt, unfreezeEvent } from "./transfer-completion";
 
 const LOG_WINDOW = 2048;
+const EXPLORER_LOG_LIMIT = 1000;
 const MAX_CANDIDATES = 8;
-type Candidate = { transactionHash: string; blockNumber: number; blockHash?: string; data: string; topics: string[] };
+type Candidate = { transactionHash: string; blockNumber: number; blockHash?: string; logIndex?: number; data: string; topics: string[] };
 type PayoutLocation = { transactionHash: string; blockNumber: number; blockHash: string };
 type PayoutCandidate = PayoutLocation & {
   state: "unverified" | "included" | "finalized" | "invalidated" | "conflicting";
@@ -18,6 +19,9 @@ type PayoutCandidate = PayoutLocation & {
 };
 type ObservedPayout = PayoutLocation & { finalized: boolean };
 type PayoutTarget = { id: string; burn: string; recipient: string; amount: string };
+type DiscoveryCursor = {
+  scan?: { fromBlock: number; head: number; windowEnd?: number; nextCandidate: number };
+};
 
 // All reads for a page share a deadline, including reading the response bodies.
 function observationRpc(signal: AbortSignal) {
@@ -59,17 +63,18 @@ async function earliestProofBlock(anchors: string[], rpc: Web3["eth"], signal: A
 
 // One indexed lookup serves the entire page. For an old proof use the explorer's
 // recipient index so a later payout can still be found without walking blocks.
-async function payoutCandidates(rpc: Web3["eth"], from: number, head: number, recipients: string[]): Promise<Candidate[]> {
+async function payoutCandidates(rpc: Web3["eth"], from: number, head: number, recipients: string[]) {
   const signature = web3.eth.abi.encodeEventSignature(unfreezeEvent);
   const guid = web3.eth.abi.encodeParameter("uint64", SYSX_ASSET_GUID);
   const topics = recipients.map((recipient) => web3.eth.abi.encodeParameter("address", recipient));
+  let limitedIndex: Candidate[] | undefined;
   if (head - from >= LOG_WINDOW && process.env.NEVM_EXPLORER) {
     try {
       const url = new URL("api", process.env.NEVM_EXPLORER.replace(/\/*$/, "/"));
       const filter = new URLSearchParams({
         module: "logs", action: "getLogs", fromBlock: String(from), toBlock: String(head),
         address: ERC20_MANAGER_CONTRACT_ADDRESS!, topic0: signature, topic1: guid,
-        topic0_1_opr: "and", page: "1", offset: "1000",
+        topic0_1_opr: "and", page: "1", offset: String(EXPLORER_LOG_LIMIT),
       });
       if (topics.length === 1) {
         filter.set("topic2", topics[0]);
@@ -80,19 +85,33 @@ async function payoutCandidates(rpc: Web3["eth"], from: number, head: number, re
       const res = await fetch(url, { signal: AbortSignal.timeout(2_500), redirect: "error" });
       if (res.ok) {
         const { result } = await res.json();
-        if (Array.isArray(result)) return result.slice(0, 1000).map((log) => ({
-          transactionHash: log.transactionHash, blockNumber: Number(log.blockNumber),
-          data: log.data, topics: log.topics,
-        }));
+        // A full index page may omit more events from its final block. Search
+        // bounded node ranges in that case, even if the explorer ignores page offsets.
+        if (Array.isArray(result)) {
+          const logs: Candidate[] = result.slice(0, EXPLORER_LOG_LIMIT).map((log) => ({
+            transactionHash: log.transactionHash, blockNumber: Number(log.blockNumber),
+            blockHash: log.blockHash, logIndex: Number(log.logIndex ?? NaN), data: log.data, topics: log.topics,
+          }));
+          if (logs.length < EXPLORER_LOG_LIMIT) return { logs, toBlock: head };
+          limitedIndex = logs;
+        }
       }
     } catch {
       // An unavailable explorer still permits a bounded search on the configured node.
     }
   }
-  return rpc.getPastLogs({
-    address: ERC20_MANAGER_CONTRACT_ADDRESS, fromBlock: from, toBlock: Math.min(head, from + LOG_WINDOW - 1),
-    topics: [signature, guid, topics],
-  });
+  const toBlock = Math.min(head, from + LOG_WINDOW - 1);
+  try {
+    const logs = await rpc.getPastLogs({
+      address: ERC20_MANAGER_CONTRACT_ADDRESS, fromBlock: from, toBlock,
+      topics: [signature, guid, topics],
+    });
+    return { logs, toBlock };
+  } catch (error) {
+    // A node can still serve individual transactions during a log-index outage.
+    if (limitedIndex) return { logs: limitedIndex, toBlock: head };
+    throw error;
+  }
 }
 
 export function canObserveProofPayout(row: Transfer) {
@@ -104,7 +123,7 @@ export function canObserveProofPayout(row: Transfer) {
 }
 
 async function verifyCandidate(
-  rpc: Web3["eth"], found: Map<string, PayoutCandidate>, hash: string, targets: PayoutTarget[], indexedLog?: Candidate
+  rpc: Web3["eth"], found: Map<string, PayoutCandidate>, hash: string, targets: PayoutTarget[], indexedLogs?: Candidate[]
 ) {
   try {
     const tx = await rpc.getTransaction(hash);
@@ -114,8 +133,9 @@ async function verifyCandidate(
     const receipt = await rpc.getTransactionReceipt(hash);
     if (!successfulRelayReceipt(receipt, hash) || tx.blockHash !== receipt.blockHash ||
       (tx.blockNumber != null && tx.blockNumber !== receipt.blockNumber) ||
-      (indexedLog && (indexedLog.blockNumber !== receipt.blockNumber ||
-        (indexedLog.blockHash && indexedLog.blockHash !== receipt.blockHash)))) return;
+      (indexedLogs && !indexedLogs.some((log) => log.blockNumber === receipt.blockNumber &&
+        (log.blockHash == null || (typeof log.blockHash === "string" &&
+          log.blockHash.toLowerCase() === receipt.blockHash.toLowerCase()))))) return;
     for (const target of targets) {
       if (target.burn === burn && receipt.logs.some((entry) => isPayoutLogInReceipt(receipt, entry) &&
         payoutMatches(entry, target.recipient, target.amount))) {
@@ -128,7 +148,8 @@ async function verifyCandidate(
 }
 
 export async function findObservedProofPayouts(
-  rows: Transfer[], providedRpc?: Web3["eth"], previous?: ReadonlyMap<string, PayoutCandidate[]>
+  rows: Transfer[], providedRpc?: Web3["eth"], previous?: ReadonlyMap<string, PayoutCandidate[]>,
+  cursor: DiscoveryCursor = {}
 ) {
   const found = new Map<string, PayoutCandidate>();
   const pending = rows.filter(canObserveProofPayout);
@@ -166,24 +187,61 @@ export async function findObservedProofPayouts(
     if (from == null || !Number.isSafeInteger(from) || !Number.isSafeInteger(head) || head <= from) return found;
     const remainingTargets = targets.filter((target) => !found.has(target.id));
     const recipients = Array.from(new Set(remainingTargets.map((target) => target.recipient)));
-    const logs = await payoutCandidates(rpc, from + 1, head, recipients);
-    let checked = 0;
-    const seen = new Set<string>();
-    for (const log of logs) {
-      if (checked >= MAX_CANDIDATES) break;
-      if (!/^0x[0-9a-f]{64}$/i.test(log.transactionHash) || seen.has(log.transactionHash) ||
-        !Number.isSafeInteger(log.blockNumber) || log.blockNumber <= from || log.blockNumber > head) continue;
-      const matches = remainingTargets.filter((target) => {
-        // Known candidates are checked directly. Leave discovery available for other relay hashes.
-        if (previous?.get(target.id)?.some((payout) => payout.transactionHash === log.transactionHash.toLowerCase())) return false;
-        return !found.has(target.id) &&
-          web3.eth.abi.encodeParameter("address", target.recipient) === log.topics?.[2]?.toLowerCase() &&
-          web3.eth.abi.encodeParameter("uint256", target.amount) === log.data?.toLowerCase();
-      });
+    // Finish a fixed head before wrapping so a growing chain cannot postpone
+    // retries forever. A shortened chain or changed proof anchor can restart the scan.
+    const scan = cursor.scan && cursor.scan.fromBlock > from && cursor.scan.fromBlock <= head ? cursor.scan : undefined;
+    const scanHead = Math.min(scan?.head ?? head, head);
+    const fromBlock = scan?.fromBlock ?? from + 1;
+    const windowEnd = Math.min(scan?.windowEnd ?? scanHead, scanHead);
+    const { logs, toBlock } = await payoutCandidates(rpc, fromBlock, windowEnd, recipients);
+    const indexedTargets = remainingTargets.map((target) => ({
+      target,
+      topic: web3.eth.abi.encodeParameter("address", target.recipient),
+      data: web3.eth.abi.encodeParameter("uint256", target.amount),
+    }));
+    const candidates = new Map<string, { logs: Candidate[]; targets: Set<PayoutTarget> }>();
+    // An explorer and a node can return the same logs in different orders.
+    // Rebuild the cursor's sequence from their chain positions on every lookup.
+    const logIndex = (log: Candidate) => Number.isSafeInteger(log.logIndex) ? log.logIndex! : Number.MAX_SAFE_INTEGER;
+    const orderedLogs = logs.filter((log) => typeof log?.transactionHash === "string" && /^0x[0-9a-f]{64}$/i.test(log.transactionHash) &&
+      typeof log.topics?.[2] === "string" && typeof log.data === "string" &&
+      Number.isSafeInteger(log.blockNumber) && log.blockNumber >= fromBlock && log.blockNumber <= toBlock
+    ).sort((a, b) => a.blockNumber - b.blockNumber || logIndex(a) - logIndex(b) ||
+      a.transactionHash.toLowerCase().localeCompare(b.transactionHash.toLowerCase()));
+    for (const log of orderedLogs) {
+      const hash = log.transactionHash.toLowerCase();
+      const recipient = log.topics[2].toLowerCase();
+      const amount = log.data.toLowerCase();
+      const matches = indexedTargets.filter(({ target, topic, data }) => topic === recipient && data === amount &&
+        !previous?.get(target.id)?.some((payout) => payout.transactionHash === hash));
       if (!matches.length) continue;
-      checked++;
-      seen.add(log.transactionHash);
-      await verifyCandidate(rpc, found, log.transactionHash.toLowerCase(), matches, log);
+      const candidate = candidates.get(hash) ?? { logs: [], targets: new Set<PayoutTarget>() };
+      candidate.logs.push(log);
+      matches.forEach(({ target }) => candidate.targets.add(target));
+      candidates.set(hash, candidate);
+    }
+    // Resume at the next distinct hash on a fresh lookup. Wrap after the last
+    // one so temporary RPC failures and logs changed by a reorg are retried.
+    const indexed = Array.from(candidates.entries());
+    let next = scan?.windowEnd === toBlock && scan.nextCandidate < indexed.length ? scan.nextCandidate : 0;
+    let checked = 0;
+    while (next < indexed.length && checked < MAX_CANDIDATES && !signal.aborted) {
+      const [hash, candidate] = indexed[next++];
+      const matches = Array.from(candidate.targets).filter((target) => !found.has(target.id));
+      if (matches.length) {
+        checked++;
+        await verifyCandidate(rpc, found, hash, matches, candidate.logs);
+        // Give the interrupted read a fresh deadline when earlier candidates
+        // consumed this one. A single slow read still lets the next hash proceed.
+        if (signal.aborted && checked > 1) next--;
+      }
+    }
+    if (next < indexed.length) {
+      cursor.scan = { fromBlock, head: scanHead, windowEnd: toBlock, nextCandidate: next };
+    } else if (toBlock < scanHead) {
+      cursor.scan = { fromBlock: toBlock + 1, head: scanHead, nextCandidate: 0 };
+    } else {
+      cursor.scan = undefined;
     }
   } catch {
     // The saved transfer remains available during an index or RPC outage.
@@ -248,7 +306,9 @@ async function recheckObservedPayout(node: Web3["eth"], candidate: PayoutCandida
 
 // A public read may record only an authoritative payout for the saved burn.
 // Compare the stored version so a concurrent save cannot be overwritten.
-const recentLookups = new Map<string, { expires: number; lookup: Promise<Map<string, PayoutCandidate[]>> }>();
+const recentLookups = new Map<string, {
+  expires: number; lookup: Promise<Map<string, PayoutCandidate[]>>; cursor: DiscoveryCursor;
+}>();
 // A detail request and a history page can see the same transfer. Share its
 // latest placement so an outage in one view cannot revive an orphan seen by the other.
 type PlacementCheck = { latest: PayoutCandidate; checking?: Promise<PayoutCandidate> };
@@ -277,19 +337,21 @@ export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth
   const key = JSON.stringify(pending.map((row) => [row.id, row.__v, row.historyEvidence!.sourceTransactionHash]));
   let recent = recentLookups.get(key);
   if (!recent || recent.expires <= Date.now()) {
-    if (recentLookups.size >= 128) recentLookups.delete(recentLookups.keys().next().value!);
+    if (recent) recentLookups.delete(key);
+    else if (recentLookups.size >= 128) recentLookups.delete(recentLookups.keys().next().value!);
     // Previously observed hashes remain discovery hints during provider outages.
     // Every positive still goes through a fresh receipt and placement check below.
     const previous = recent?.lookup;
+    const cursor = recent?.cursor ?? {};
     const lookup = Promise.resolve(previous).then(async (prior) => {
-      const fresh = await findObservedProofPayouts(pending, rpc, prior);
+      const fresh = await findObservedProofPayouts(pending, rpc, prior, cursor);
       const candidates = new Map(prior);
       fresh.forEach((payout, id) => {
         candidates.set(id, [payout, ...(prior?.get(id) ?? [])].slice(0, MAX_CANDIDATES));
       });
       return candidates;
     });
-    recent = { expires: Date.now() + 15_000, lookup };
+    recent = { expires: Date.now() + 15_000, lookup, cursor };
     recentLookups.set(key, recent);
   }
   const hints = await recent.lookup;
