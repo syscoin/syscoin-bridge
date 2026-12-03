@@ -138,6 +138,7 @@ const projectTransfer = (transfer: unknown, options: {
     source.utxoAddress = historyEvidence.utxoAddresses[0];
   }
   delete source.historyEvidence;
+  delete source.pendingOutboundBurnRaw;
   delete source.__v;
   if (!options.privateAccount) delete source.utxoXpub;
   if (options.summary) {
@@ -398,6 +399,7 @@ export class TransferService {
     } as ITransfer;
     assertNewTransferLogs(transfer.logs, priorProgress.logs);
     let historyEvidence: TransferHistoryEvidence | undefined;
+    let pendingOutboundBurnRaw: string | undefined;
     transfer = await canonicalizeTransferProgress(transfer, priorProgress, (evidence) => {
       const previous = existing.historyEvidence;
       historyEvidence = previous?.sourceTransactionHash === evidence.sourceTransactionHash &&
@@ -408,11 +410,15 @@ export class TransferService {
             utxoAddresses: Array.from(new Set([...evidence.utxoAddresses, ...previous.utxoAddresses])),
           }
         : evidence;
-    });
+    }, hex => { pendingOutboundBurnRaw = hex; });
     if (transfer.status === COMMON_STATUS.COMPLETED) {
       await assertTransferCompleted(transfer);
     }
     await this.updateSponsorStatuses(transfer.logs);
+    const unset: Record<string, 1> = {};
+    if (!historyEvidence && existing.historyEvidence) unset.historyEvidence = 1;
+    if (priorProgress.status === "confirm-burn-sysx" && transfer.status !== "confirm-burn-sysx" &&
+        transfer.status !== COMMON_STATUS.ERROR) unset.pendingOutboundBurnRaw = 1;
     const updatedTransfer = await TransferModel.findOneAndUpdate(
       {
         id: transfer.id,
@@ -424,8 +430,9 @@ export class TransferService {
           ...toTransferUpdate(transfer),
           progressStatus: verifiedTransferProgressStatus(transfer, priorProgress),
           ...(historyEvidence ? { historyEvidence } : {}),
+          ...(pendingOutboundBurnRaw ? { pendingOutboundBurnRaw } : {}),
         },
-        ...(!historyEvidence && existing.historyEvidence ? { $unset: { historyEvidence: 1 } } : {}),
+        ...(Object.keys(unset).length ? { $unset: unset } : {}),
         $inc: { __v: 1 },
       },
       { new: true }

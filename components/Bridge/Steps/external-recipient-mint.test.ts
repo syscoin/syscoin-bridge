@@ -95,6 +95,21 @@ describe("external recipient SYSX mint", () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
+  it("recovers a confirmed legacy mint after the cutoff with sponsorship disabled", async () => {
+    const original = mockTransfer.paymentCommitment;
+    delete mockTransfer.paymentCommitment;
+    mockEnabled = false;
+    try {
+      expect(renderMint()).toContain("Recover an already confirmed mint");
+      jest.mocked(verifyTransferSigningIntent).mockRejectedValueOnce(new TransferSigningIntentError("Legacy SYSX mints closed", 422));
+      jest.mocked(requestSponsoredUtxo).mockResolvedValue({ sponsored: false, reason: "Mint already confirmed", txid: mockTxid });
+      await expect(run("wallet")).resolves.toBe(mockTxid);
+      expect(requestSponsoredUtxo).toHaveBeenCalledWith(mockTransfer.id, "recover-mint", undefined, undefined);
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(mockSend).not.toHaveBeenCalled();
+    } finally { mockTransfer.paymentCommitment = original; }
+  });
+
   it("keeps the self-funded path behind the wallet gate when sponsorship is disabled", () => {
     mockEnabled = false;
     expect(renderMint()).toContain("Connect Pali Wallet");

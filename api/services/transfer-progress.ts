@@ -1,9 +1,10 @@
+import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
 import { assertMintFreezeEvent, MintEventProof } from "./mint-freeze-event";
 import { ERC20_MANAGER_CONTRACT_ADDRESS, RELAY_CONTRACT_ADDRESS } from "@constants";
 import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import relayAbi from "@contexts/Transfer/relay-abi";
-import { COMMON_STATUS, ITransfer, ITransferLog } from "@contexts/Transfer/types";
+import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer, ITransferLog } from "@contexts/Transfer/types";
 import { createHash } from "crypto";
 import { isDeepStrictEqual } from "util";
 import { SPVProof, utils as syscoinUtils } from "syscoinjs-lib";
@@ -89,7 +90,8 @@ const assertHistory = (transfer: ITransfer, existing?: ITransfer) => {
 
 /** Authorize progress from actual chain evidence, not client status/receipt claims. */
 export const canonicalizeTransferProgress = async (
-  transfer: ITransfer, existing?: ITransfer, onHistoryEvidence?: (evidence: TransferHistoryEvidence) => void
+  transfer: ITransfer, existing?: ITransfer, onHistoryEvidence?: (evidence: TransferHistoryEvidence) => void,
+  onPendingOutboundBurn?: (hex: string) => void
 ): Promise<ITransfer> => {
   try {
     requireEvidence(!isP2mrPaymentAddress(transfer.utxoXpub) || transfer.utxoXpub === transfer.utxoAddress,
@@ -253,6 +255,11 @@ export const canonicalizeTransferProgress = async (
           }
           await assertAccountSysxInputs(transfer, tx, lookupAccount);
         }
+        if (stage === "mint-sysx" || stage === "burn-sysx") {
+          const live = await getLiveUtxoTransaction(blockbookUrl(), hash, AbortSignal.timeout(5_000));
+          requireEvidence(live, "Transfer transaction is not live on Syscoin; retry once it propagates");
+          return { ...tx, confirmations: live!.confirmations, hex: live!.hex };
+        }
         return tx;
       })());
       const tx = await validatedTransactions.get(stage)!;
@@ -328,8 +335,10 @@ export const canonicalizeTransferProgress = async (
       if (!isErrorLog(log)) {
         if (["burn-sys", "burn-sysx", "mint-sysx"].includes(log.status)) {
           const isConfirmation = data.txid !== undefined;
-          const confirmations = isConfirmation && log.status === "burn-sysx" ? 1 : 0;
+          const confirmations = isConfirmation && (log.status === "burn-sysx" || log.status === "mint-sysx") ? 1 : 0;
           const tx = await utxoTransaction(log.status, confirmations);
+          if (!isConfirmation && log.status === "burn-sysx" && transfer.type === "sys-to-nevm" &&
+              transfer.status === "confirm-burn-sysx") onPendingOutboundBurn?.(tx.hex);
           data = isConfirmation ? tx : { tx: tx.txid };
         } else if (log.status === "freeze-burn-sys") data = await freezeSubmission();
         else if (log.status === "confirm-freeze-burn-sys") data = await freezeReceipt();
@@ -365,8 +374,8 @@ export const canonicalizeTransferProgress = async (
     } else {
       if (reached("freeze-burn-sys")) await freezeSubmission();
       if (reached("confirm-freeze-burn-sys")) await freezeReceipt();
-      if (reached("mint-sysx")) await utxoTransaction("mint-sysx");
-      if (reached("burn-sysx")) await utxoTransaction("burn-sysx");
+      if (reached("mint-sysx")) await utxoTransaction("mint-sysx", reached("confirm-mint-sysx") ? 1 : 0);
+      if (reached("burn-sysx")) await utxoTransaction("burn-sysx", reached("confirm-burn-sysx") ? 1 : 0);
     }
 
     if (onHistoryEvidence && transfer.type === "sys-to-nevm") {
@@ -428,3 +437,15 @@ export const verifyTransferHistoryEvidence = async (transfer: ITransfer): Promis
   });
   return historyEvidence;
 };
+
+/** Verify an already-paid mint from a wallet receipt or sponsor journal, without preparing another claim. */
+export async function verifyConfirmedTransferMint(transfer: ITransfer, hash: string) {
+  const live = await getLiveUtxoTransaction(blockbookUrl(), hash, AbortSignal.timeout(5_000));
+  if (!live || live.confirmations < 1) return;
+  await canonicalizeTransferProgress({
+    ...transfer, status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX,
+    logs: [...transfer.logs, { status: ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX, date: Date.now(),
+      payload: { message: "Mint SYSX", data: { tx: hash } } }],
+  }, transfer);
+  return hash;
+}

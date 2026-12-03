@@ -11,12 +11,13 @@ export type SponsoredUtxoResponse =
       txid?: string;
       psbt?: UTXOTransaction;
     }
-  | { sponsored: false; reason: string; userFundingAuthorized?: boolean; psbt?: UTXOTransaction; txid?: string };
+  | { sponsored: false; reason: string; walletFunded?: boolean; terminalConflict?: boolean; userFundingAuthorized?: boolean; psbt?: UTXOTransaction; txid?: string };
 
 export const requestSponsoredUtxo = async (
   transferId: string,
-  action: "mint" | "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn" | "prepare-wallet-burn",
-  transaction?: UTXOTransaction
+  action: "mint" | "recover-mint" | "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn" | "prepare-wallet-burn" | "reconcile-submission",
+  transaction?: UTXOTransaction,
+  txid?: string
 ): Promise<SponsoredUtxoResponse> => {
   const writeToken = getTransferWriteToken(transferId);
   const response = await fetch(
@@ -29,7 +30,7 @@ export const requestSponsoredUtxo = async (
         "Content-Type": "application/json",
         ...(writeToken ? { Authorization: `Bearer ${writeToken}` } : {}),
       },
-      body: JSON.stringify({ action, transaction }),
+      body: JSON.stringify({ action, transaction, txid }),
     }
   );
   const body = await response.json();

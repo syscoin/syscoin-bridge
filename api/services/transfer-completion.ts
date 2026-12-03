@@ -5,6 +5,7 @@ import relayAbi from "@contexts/Transfer/relay-abi";
 import { ITransfer } from "@contexts/Transfer/types";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
+import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
@@ -91,13 +92,16 @@ export const getHistoryUtxoAddresses = async (account: string, tokens: "used" | 
 };
 
 const fetchUtxoTransaction = async (hash: string, tokenType: string) => {
-  const tx = await syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as UtxoTransaction;
+  const [tx, live] = await Promise.all([
+    syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as Promise<UtxoTransaction>,
+    getLiveUtxoTransaction(blockbookUrl(), hash, AbortSignal.timeout(5_000)),
+  ]);
   requireEvidence(
-    tx && tx.txid?.toLowerCase() === hash && tx.confirmations >= 1 &&
+    live && live.confirmations >= 1 && tx && tx.txid?.toLowerCase() === hash &&
       tx.tokenType === tokenType && Array.isArray(tx.vin) && Array.isArray(tx.vout),
     "Transfer transaction is not confirmed on Syscoin"
   );
-  return tx;
+  return { ...tx, confirmations: live!.confirmations, hex: live!.hex };
 };
 
 const isSysx = (entry: UtxoEntry, amount?: string) =>

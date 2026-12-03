@@ -178,7 +178,7 @@ describe("TransferService write capabilities", () => {
       }),
       { new: true }
     );
-    expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(transfer, { ...transfer, historyPublic: false }, expect.any(Function));
+    expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(transfer, { ...transfer, historyPublic: false }, expect.any(Function), expect.any(Function));
   });
 
   it("returns a transfer only when its capability matches", async () => {
@@ -351,6 +351,27 @@ describe("TransferService write capabilities", () => {
     );
   });
 
+  it("persists only the chain-verified outbound burn bytes with the same versioned update as the submission log", async () => {
+    const token = "test-account-capability", writeTokenHash = createHash("sha256").update(token).digest("hex");
+    const outbound: ITransfer = { ...transfer, type: "sys-to-nevm", status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX };
+    findExisting({ ...outbound, writeTokenHash, __v: 2 });
+    const pending: ITransfer = { ...outbound, status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX };
+    const canonical = { ...pending, logs: [{date: 2, status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX,
+      payload: {message: "Burn SYSX", data: {tx: "ab".repeat(32)}}}] };
+    mockCanonicalizeTransferProgress.mockImplementationOnce(async (_input: ITransfer, _prior: ITransfer, _history: unknown, acceptRaw: (hex: string) => void) => {
+      acceptRaw("aabb");
+      return canonical;
+    });
+    TransferModelMock.findOneAndUpdate.mockResolvedValueOnce({ ...canonical, pendingOutboundBurnRaw: "aabb" });
+    const result = await new TransferService().upsertTransfer({ ...pending, pendingOutboundBurnRaw: "untrusted" } as ITransfer, token);
+    expect(TransferModelMock.findOneAndUpdate).toHaveBeenCalledWith(
+      {id: transfer.id, writeTokenHash, __v: 2},
+      expect.objectContaining({$set: expect.objectContaining({logs: canonical.logs, pendingOutboundBurnRaw: "aabb"})}),
+      {new: true}
+    );
+    expect(result.transfer).not.toHaveProperty("pendingOutboundBurnRaw");
+  });
+
   it("retains a proven account match when its unchanged source is reverified without an xpub result", async () => {
     const writeToken = "secret-capability";
     const writeTokenHash = createHash("sha256").update(writeToken).digest("hex");
@@ -394,7 +415,7 @@ describe("TransferService write capabilities", () => {
     const result = await new TransferService().upsertTransfer(errorTransfer, writeToken);
 
     expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(errorTransfer,
-      { ...transfer, status: priorStatus, historyPublic: false }, expect.any(Function));
+      { ...transfer, status: priorStatus, historyPublic: false }, expect.any(Function), expect.any(Function));
     const update = TransferModelMock.findOneAndUpdate.mock.calls[0][1] as { $set: { progressStatus: unknown } };
     expect(update.$set.progressStatus).toBe(priorStatus);
     expect(result.transfer).not.toHaveProperty("progressStatus");

@@ -7,7 +7,7 @@ import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { useConstants } from "@contexts/useConstants";
 import { requestSponsoredUtxo } from "./sponsored-utxo";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
-import { verifyTransferSigningIntent } from "../transfer-signing-intent";
+import { TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 export class MintSponsorUnavailable extends Error {
   constructor(reason: string) {
@@ -22,8 +22,26 @@ export const useMintSysx = (transfer: ITransfer) => {
   const { sendTransaction } = usePaliWalletV2();
   return useMutation(
     ["mintSysx", transfer.id],
-    async ({ transactionHash, funding }: { transactionHash: string; funding: "sponsor" | "wallet" }) => {
-      const intent = await verifyTransferSigningIntent(transfer);
+    async ({ transactionHash, funding, txid }: { transactionHash: string; funding: "sponsor" | "wallet" | "recovery"; txid?: string }) => {
+      const recover = async () => {
+        const result = await requestSponsoredUtxo(transfer.id, "recover-mint", undefined, txid);
+        return result.txid && /^[0-9a-f]{64}$/.test(result.txid) ? result.txid : undefined;
+      };
+      if (funding === "recovery") {
+        const paid = await recover();
+        if (!paid) throw new Error("No confirmed mint was found for this transfer.");
+        return paid;
+      }
+      let intent;
+      try {
+        intent = await verifyTransferSigningIntent(transfer);
+      } catch (error) {
+        if (!transfer.paymentCommitment && error instanceof TransferSigningIntentError && error.statusCode === 422) {
+          const paid = await recover();
+          if (paid) return paid;
+        }
+        throw error;
+      }
       if (intent.mintSource && intent.mintSource.transactionHash !== transactionHash.toLowerCase()) {
         throw new Error("Mint source changed. Refresh the transfer.");
       }

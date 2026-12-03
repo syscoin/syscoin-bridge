@@ -21,7 +21,7 @@ export interface ISponsorWalletTransaction extends mongoose.Document {
   status: SponsorWalletTransactionStatus;
   reservationOwner?: string;
   reservationExpiresAt?: Date;
-  reservationPhase?: "reserved" | "signing" | "broadcasting" | "conflicted";
+  reservationPhase?: "reserved" | "signing" | "broadcasting" | "submitted" | "conflicted";
   utxoReservationKey?: string;
   utxoBroadcastConflict?: UtxoBroadcastConflict & { sponsoredTxid: string };
   broadcastAt?: Date;
@@ -77,7 +77,7 @@ const SponsorWalletTransactionSchema =
       },
       reservationPhase: {
         type: String,
-        enum: ["reserved", "signing", "broadcasting", "conflicted"],
+        enum: ["reserved", "signing", "broadcasting", "submitted", "conflicted"],
       },
       utxoReservationKey: {
         type: String,

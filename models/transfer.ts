@@ -7,6 +7,7 @@ export type Transfer = mongoose.Document &
     writeTokenHash?: string;
     progressStatus?: ITransfer["status"];
     historyEvidence?: TransferHistoryEvidence;
+    pendingOutboundBurnRaw?: string;
   };
 
 const TransferLogSchema = new mongoose.Schema<ITransferLog>({
@@ -82,6 +83,7 @@ const TransferSchema = new mongoose.Schema<Transfer>({
     type: String,
     select: false,
   },
+  pendingOutboundBurnRaw: { type: String, select: false },
   historyEvidence: {
     type: TransferHistoryEvidenceSchema,
     select: false,

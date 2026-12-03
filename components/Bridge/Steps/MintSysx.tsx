@@ -67,11 +67,11 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
     });
   };
 
-  const submit = (funding: "wallet" | "sponsor") => {
+  const submit = (funding: "wallet" | "sponsor" | "recovery", txid?: string) => {
     if (!transactionReceipt) {
       return;
     }
-    mintSysx({ transactionHash: transactionReceipt.transactionHash, funding }, {
+    mintSysx({ transactionHash: transactionReceipt.transactionHash, funding, ...(txid && { txid }) }, {
       onSuccess: onSignatureSuccess,
     });
   };
@@ -101,6 +101,21 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
         <Alert severity="error" sx={{ mb: 1 }}>
           Unable to mint SYSX: {isError(signError) ? signError.message : String(signError)}
         </Alert>
+      )}
+      {!transfer.paymentCommitment && (
+        <details>
+          <summary>Recover an already confirmed mint</summary>
+          <form onSubmit={event => {
+            event.preventDefault();
+            const txid = String(new FormData(event.currentTarget).get("mintTxid") ?? "").trim().toLowerCase();
+            submit("recovery", txid || undefined);
+          }}>
+            <label>Syscoin transaction ID (optional for sponsored mints)
+              <input name="mintTxid" pattern="[0-9a-fA-F]{64}" maxLength={64} />
+            </label>
+            <Button type="submit">Check confirmed mint</Button>
+          </form>
+        </details>
       )}
       {sponsorEnabled && sponsorAction}
       {(!sponsorEnabled || signError instanceof MintSponsorUnavailable || lastSubmission?.funding === "wallet") && walletAction}

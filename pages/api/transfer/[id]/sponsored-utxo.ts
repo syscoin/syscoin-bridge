@@ -20,7 +20,8 @@ import { applyApiCors } from "utils/api/cors";
 import { getTransferWriteTokens } from "utils/api/transfer-write-capability";
 
 type SponsoredUtxoRequest = {
-  action?: "mint" | "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn" | "prepare-wallet-burn";
+  action?: "mint" | "recover-mint" | "prepare-burn" | "submit-burn" | "recover-burn" | "user-fund-burn" | "prepare-wallet-burn" | "reconcile-submission";
+  txid?: string;
   transaction?: UTXOTransaction;
 };
 
@@ -40,7 +41,7 @@ const handler: NextApiHandler = async (req, res) => {
   if (!id || Array.isArray(id)) {
     return res.status(400).json({ message: "Missing id" });
   }
-  const { action, transaction } = (req.body ?? {}) as SponsoredUtxoRequest;
+  const { action, transaction, txid } = (req.body ?? {}) as SponsoredUtxoRequest;
   const fundingEnabled = process.env.FOUNDATION_FUNDED === "true";
   const fundingUnavailable = { sponsored: false, reason: "Foundation funding is not available" };
   if (!fundingEnabled && action === "mint") return res.status(200).json(fundingUnavailable);
@@ -51,12 +52,30 @@ const handler: NextApiHandler = async (req, res) => {
       id,
       getTransferWriteTokens(req)
     );
+    if (action === "reconcile-submission") {
+      if (typeof txid !== "string" || !/^[a-f0-9]{64}$/.test(txid) ||
+          !transfer.logs.some(log => (log.status === "mint-sysx" || log.status === "burn-sysx") &&
+            log.payload?.data?.tx === txid)) {
+        return res.status(400).json({ message: "Missing recorded sponsored transaction hash" });
+      }
+      return res.status(200).json(await sponsorWalletService.reconcileSubmittedUtxo(transfer, txid, transaction));
+    }
     if (action === "user-fund-burn" || action === "prepare-wallet-burn" || (!fundingEnabled && transfer.type === "sys-to-nevm" &&
         (action === "prepare-burn" || action === "submit-burn"))) {
       if (transfer.type !== "sys-to-nevm" || transfer.status !== SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX) {
         throw new Error("Transfer is not at its outbound SYSX burn step");
       }
       return res.status(200).json(await sponsorWalletService.selectUserFundedOutboundBurn(transfer, action === "prepare-wallet-burn"));
+    }
+
+    if (action === "recover-mint") {
+      if (txid !== undefined && (typeof txid !== "string" || !/^[0-9a-f]{64}$/.test(txid))) {
+        return res.status(400).json({ message: "Invalid Syscoin mint transaction ID" });
+      }
+      const confirmed = await sponsorWalletService.getConfirmedMint(transfer, txid);
+      return res.status(200).json(confirmed
+        ? { sponsored: false, reason: "Mint already confirmed", txid: confirmed }
+        : { sponsored: false, reason: "No confirmed mint was found for this transfer." });
     }
 
     if (action === "recover-burn") {

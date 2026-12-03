@@ -36,6 +36,8 @@ it("durably selects one wallet-funded PSBT across tabs, rejection, propagation d
   let confirmedConflict: string | undefined;
   const transactions = new Map([asset, fee].map(tx => [tx.getId(), tx]));
   let unavailable = false;
+  const coreStates = new Map<string, Record<string, unknown>>();
+  const blockhash = "ab".repeat(32);
   let selections = 0;
   jest.spyOn(global, "fetch").mockImplementation(async url => {
     if (unavailable) throw new Error("offline");
@@ -46,6 +48,9 @@ it("durably selects one wallet-funded PSBT across tabs, rejection, propagation d
     }
     const id = String(url).split("/").pop()!.split("?")[0];
     const tx = transactions.get(id);
+    if (tx && String(url).includes("/tx-specific/")) {
+      return Response.json({ txid: id, hex: tx.toHex(), ...(coreStates.get(id) ?? { blockhash, confirmations: 6 }) });
+    }
     return tx ? Response.json({ txid: id, hex: tx.toHex(), confirmations: 6,
       vout: [{ n: 0, spentTxId: id === fee.getId() ? confirmedConflict : undefined }] }) :
       Response.json({ error: "Transaction '" + id + "' not found" }, { status: 400 });
@@ -90,7 +95,17 @@ it("durably selects one wallet-funded PSBT across tabs, rejection, propagation d
   expect(decoded.ethaddress.toString("hex")).toBe(transfer.nevmAddress!.slice(2));
   expect(decoded.allocation[0].values[0].value.toString()).toBe("10000000");
   transactions.set(included.getId(), included);
+  const confirmed = () => new SponsorWalletService().getConfirmedOutboundBurn(transfer.id);
+  coreStates.set(included.getId(), { blockhash, confirmations: 0 });
+  await expect(prepare()).resolves.toMatchObject({ psbt: saved, userFundingAuthorized: true });
+  expect(JSON.parse(row.walletBurnPsbt)).toEqual(saved);
+  await expect(confirmed()).resolves.toBeUndefined();
+  coreStates.set(included.getId(), {});
   await expect(prepare()).resolves.toMatchObject({ txid: included.getId() });
+  await expect(confirmed()).resolves.toBeUndefined();
+  coreStates.delete(included.getId());
+  await expect(prepare()).resolves.toMatchObject({ txid: included.getId() });
+  await expect(confirmed()).resolves.toBe(included.getId());
   expect(selections).toBe(selectionsAtDispatch);
 
   transactions.delete(included.getId());
@@ -101,6 +116,10 @@ it("durably selects one wallet-funded PSBT across tabs, rejection, propagation d
   transactions.set(confirmedConflict!, otherSpend);
   availableFee = parent(3, BigInt(1000000));
   transactions.set(availableFee.getId(), availableFee);
+  coreStates.set(confirmedConflict!, { blockhash, confirmations: 0 });
+  await expect(prepare()).resolves.toMatchObject({ psbt: saved });
+  expect(selections).toBe(selectionsAtDispatch);
+  coreStates.delete(confirmedConflict!);
   lostAck = true;
   await expect(prepare()).rejects.toThrow("write acknowledgement lost");
   const replacement = JSON.parse(row.walletBurnPsbt);
@@ -117,17 +136,25 @@ it("resolves legacy scriptSig txids and distinguishes a six-confirmation competi
   template.addInput(parent.getHash(), 0); template.addOutput(Buffer.from([81]), BigInt(10000));
   const psbt = { extractTransaction: () => template };
   let spender = template.clone(); spender.ins[0].script = Buffer.from([81]);
-  let confirmations = 0;
-  const reply = (tx: any, conf: number, vout?: any[]) => Response.json({ txid: tx.getId(), hex: tx.toHex(), confirmations: conf, vout });
+  const blockhash = "ab".repeat(32);
+  let coreState: Record<string, unknown> = {};
   jest.spyOn(global, "fetch").mockImplementation(async url => {
-    if (String(url).endsWith(parent.getId() + "?spending=true")) return reply(parent, 10, [{ n: 0, spentTxId: spender.getId() }]);
-    if (String(url).endsWith(spender.getId())) return reply(spender, confirmations);
-    return Response.json({}, { status: 404 });
+    if (String(url).endsWith(parent.getId() + "?spending=true")) return Response.json({
+      txid: parent.getId(), hex: parent.toHex(), confirmations: 10, vout: [{ n: 0, spentTxId: spender.getId() }],
+    });
+    if (new URL(String(url)).pathname.endsWith("/tx-specific/" + spender.getId())) return Response.json({
+      txid: spender.getId(), hex: spender.toHex(), ...coreState,
+    });
+    return Response.json({ error: `Transaction '${template.getId()}' not found` }, { status: 400 });
   });
-  await expect(findWalletBurnSpend(base, psbt)).resolves.toEqual({ txid: spender.getId() });
-  spender = spender.clone(); spender.outs[0].value = BigInt(9000);
-  confirmations = 5;
+  await expect(findWalletBurnSpend(base, psbt)).resolves.toEqual({ txid: spender.getId(), confirmations: 0 });
+  coreState = { blockhash, confirmations: 0 };
   await expect(findWalletBurnSpend(base, psbt)).resolves.toBeUndefined();
-  confirmations = 6;
+  coreState = { blockhash, confirmations: 1 };
+  await expect(findWalletBurnSpend(base, psbt)).resolves.toEqual({ txid: spender.getId(), confirmations: 1 });
+  spender = spender.clone(); spender.outs[0].value = BigInt(9000);
+  coreState = { blockhash, confirmations: 5 };
+  await expect(findWalletBurnSpend(base, psbt)).resolves.toBeUndefined();
+  coreState = { blockhash, confirmations: 6 };
   await expect(findWalletBurnSpend(base, psbt)).resolves.toEqual({ conflict: true });
 });
