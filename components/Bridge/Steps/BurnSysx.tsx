@@ -1,4 +1,5 @@
-import { Alert, Box, Button, Typography } from "@mui/material";
+import { useState } from "react";
+import { Alert, Box, Button, TextField, Typography } from "@mui/material";
 import UTXOStepWrapper from "../UTXOStepWrapper";
 import { useTransfer } from "../context/TransferContext";
 import {
@@ -18,6 +19,7 @@ type BurnSysProps = {
 
 const BurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
   const { transfer, saveTransfer } = useTransfer();
+  const [existingHash, setExistingHash] = useState("");
   const {
     mutate: signBurnSys,
     isLoading: isSigning,
@@ -64,9 +66,21 @@ const BurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
       errorMessage = signError.message;
     }
     return (
-      <Alert severity="error" action={<Button onClick={sign}>Retry</Button>}>
-        Unable to burn SYSX: {errorMessage}
-      </Alert>
+      <>
+        <Alert severity="error" action={<Button onClick={sign}>Retry</Button>}>
+          Unable to burn SYSX: {errorMessage}
+        </Alert>
+        {transfer.type === "sys-to-nevm" && (
+          <Box sx={{ mt: 2 }}>
+            <TextField fullWidth label="Existing SYSX burn transaction ID" value={existingHash}
+              onChange={event => setExistingHash(event.target.value)} />
+            <Button disabled={!/^[a-f0-9]{64}$/i.test(existingHash.trim())}
+              onClick={() => onSignatureSuccess(existingHash.trim().toLowerCase())}>
+              Recover existing burn
+            </Button>
+          </Box>
+        )}
+      </>
     );
   }
 

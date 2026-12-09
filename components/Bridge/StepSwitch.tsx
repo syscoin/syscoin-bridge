@@ -84,7 +84,6 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
           loadingMessage="Waiting for the SYSX mint transaction..."
           sourceStatus={ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX}
           successStatus={ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX}
-          confirmations={0}
         />
       );
     } else if (transfer.status === ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX) {

@@ -1,31 +1,55 @@
+import { paymentProofOptions } from "utils/bridge-payment";
 import { ITransfer } from "@contexts/Transfer/types";
 import { useMutation } from "react-query";
 import { utils } from "syscoinjs-lib";
 import { useSyscoin } from "../context/Syscoin";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { useConstants } from "@contexts/useConstants";
-import { useFeatureFlags } from "./useFeatureFlags";
 import { requestSponsoredUtxo } from "./sponsored-utxo";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
-import { verifyTransferSigningIntent } from "../transfer-signing-intent";
+import { TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
+
+export class MintSponsorUnavailable extends Error {
+  constructor(reason: string) {
+    super(reason);
+    Object.setPrototypeOf(this, MintSponsorUnavailable.prototype);
+  }
+}
 
 export const useMintSysx = (transfer: ITransfer) => {
   const syscoinInstance = useSyscoin();
   const { constants } = useConstants();
-  const { isEnabled } = useFeatureFlags();
   const { sendTransaction } = usePaliWalletV2();
   return useMutation(
     ["mintSysx", transfer.id],
-    async (transactionHash: string) => {
-      const intent = await verifyTransferSigningIntent(transfer);
-      if (isEnabled("foundationFundingAvailable")) {
-        const sponsored = await requestSponsoredUtxo(transfer.id, "mint");
-        if (sponsored.sponsored) {
-          if (!sponsored.txid) {
-            throw new Error("A sponsored SYSX mint is already in progress");
-          }
-          return sponsored.txid;
+    async ({ transactionHash, funding, txid }: { transactionHash: string; funding: "sponsor" | "wallet" | "recovery"; txid?: string }) => {
+      const recover = async () => {
+        const result = await requestSponsoredUtxo(transfer.id, "recover-mint", undefined, txid);
+        return result.txid && /^[0-9a-f]{64}$/.test(result.txid) ? result.txid : undefined;
+      };
+      if (funding === "recovery") {
+        const paid = await recover();
+        if (!paid) throw new Error("No confirmed mint was found for this transfer.");
+        return paid;
+      }
+      let intent;
+      try {
+        intent = await verifyTransferSigningIntent(transfer);
+      } catch (error) {
+        if (!transfer.paymentCommitment && error instanceof TransferSigningIntentError && error.statusCode === 422) {
+          const paid = await recover();
+          if (paid) return paid;
         }
+        throw error;
+      }
+      if (intent.mintSourceHash && intent.mintSourceHash !== transactionHash.toLowerCase()) {
+        throw new Error("Mint source changed. Refresh the transfer.");
+      }
+      if (funding === "sponsor") {
+        const sponsored = await requestSponsoredUtxo(transfer.id, "mint");
+        if (!sponsored.sponsored) throw new MintSponsorUnavailable(sponsored.reason);
+        if (!sponsored.txid) throw new Error("A sponsored SYSX mint is already in progress");
+        return sponsored.txid;
       }
 
       if (!intent.utxoXpub) {
@@ -36,6 +60,7 @@ export const useMintSysx = (transfer: ITransfer) => {
       const assetOpts = {
         web3url: constants?.rpc.nevm ?? "https://rpc.syscoin.org",
         ethtxid: transactionHash,
+        ...paymentProofOptions(intent),
       };
       const assetMap = null;
 
@@ -54,7 +79,7 @@ export const useMintSysx = (transfer: ITransfer) => {
 
       const psbt = await exportPsbtWithPrevouts(res.psbt, res.assets);
       await verifyTransferSigningIntent(intent);
-      const { tx, error } = await sendTransaction(psbt);
+      const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
 
       if (error) {
         throw new Error(error);

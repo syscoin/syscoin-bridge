@@ -9,6 +9,7 @@ import { UTXOTransaction } from "syscoinjs-lib";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import { PaliWallet } from "./types";
 import { captureException } from "@sentry/nextjs";
+import { assertSelectedPaymentAccount } from "./utxo-network";
 
 const tenMinutes = 10 * 60 * 1000;
 
@@ -38,10 +39,10 @@ export interface IPaliWalletContext {
   connectWallet: () => void;
   balance: number | undefined;
   sendTransaction: (
-    transaction: UTXOTransaction
+    transaction: UTXOTransaction, fundingAccount?: string
   ) => Promise<{ tx: string; error?: any }>;
   signTransaction: (
-    transaction: UTXOTransaction
+    transaction: UTXOTransaction, fundingAccount?: string
   ) => Promise<UTXOTransaction>;
   supportsPartialUtxoSigning: boolean;
   isTestnet: boolean;
@@ -49,6 +50,12 @@ export interface IPaliWalletContext {
 }
 
 export const PaliWalletContext = createContext({} as IPaliWalletContext);
+
+const checkControllerPaymentAccount = (controller: ConnectionsController, expected?: string) =>
+  assertSelectedPaymentAccount(expected, async () => {
+    const account = await controller.getConnectedAccount();
+    return account && { address: account.address.main, xpub: account.xpub };
+  });
 
 const PaliWalletContextProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
@@ -84,7 +91,7 @@ const PaliWalletContextProvider: React.FC<{ children: React.ReactNode }> = ({
     );
   }, [walletState, xpubAddress]);
 
-  const sendTransaction = async (transaction: UTXOTransaction) => {
+  const sendTransaction = async (transaction: UTXOTransaction, fundingAccount?: string) => {
     const windowController = loadWindowController();
     if (!windowController) {
       return Promise.reject("No controller");
@@ -114,6 +121,7 @@ const PaliWalletContextProvider: React.FC<{ children: React.ReactNode }> = ({
         await connectWallet();
       }
     }
+    await checkControllerPaymentAccount(windowController, fundingAccount);
     console.log("Sending transaction", transaction, new Date());
     const signedTransaction = await windowController
       .signAndSend(transaction)
@@ -133,12 +141,13 @@ const PaliWalletContextProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   };
 
-  const signTransaction = async (transaction: UTXOTransaction) => {
+  const signTransaction = async (transaction: UTXOTransaction, fundingAccount?: string) => {
     const windowController = loadWindowController();
     if (!windowController) {
       return Promise.reject("No controller");
     }
 
+    await checkControllerPaymentAccount(windowController, fundingAccount);
     return windowController.signPSBT(transaction).catch((error) => {
       captureException(error);
       return Promise.reject(error);

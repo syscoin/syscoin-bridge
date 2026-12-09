@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { applyApiCors } from "utils/api/cors";
 import { firstConfiguredUtxoBlockbookUrl } from "utils/syscoin-urls";
-import { isValidUtxoAccount } from "utils/utxo-account";
+import { getUtxoAccountKind } from "utils/utxo-account";
 
 const allowedDetails = new Set(["basic", "tokenBalances"]);
 
@@ -22,11 +22,12 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
     return res.status(405).json({ message: "Method not allowed" });
   }
 
-  const xpub = firstQueryValue(req.query.xpub);
-  if (!xpub) {
+  const account = firstQueryValue(req.query.xpub);
+  if (!account) {
     return res.status(400).json({ message: "Missing xpub" });
   }
-  if (!isValidUtxoAccount(xpub)) {
+  const kind = getUtxoAccountKind(account);
+  if (!kind) {
     return res.status(400).json({ message: "Invalid xpub" });
   }
 
@@ -49,9 +50,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
 
   try {
     const response = await fetch(
-      `${blockbookUrl}/api/v2/xpub/${encodeURIComponent(
-        xpub
-      )}?details=${details}`,
+      `${blockbookUrl}/api/v2/${kind}/${encodeURIComponent(account)}?details=${details}`,
       { headers: { Accept: "application/json" } }
     );
     const body = await response.text();

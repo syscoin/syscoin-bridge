@@ -4,7 +4,11 @@ import {
   TransferWriteUnauthorizedError,
 } from "api/services/transfer";
 import { TransferValidationError } from "api/services/transfer-validation";
+import { BridgeActivationError, checkBridgeDepositAccount, checkBridgeMintPayout, isBridgeDepositSigningStep } from "api/services/bridge-activation";
+import { assertFreezeBurnMatchesTransfer } from "api/services/sponsor-utxo-eligibility";
 import type { TransferSigningIntent } from "components/Bridge/transfer-signing-intent";
+import { isP2mrPaymentAddress, matchesPaymentCommitment } from "utils/utxo-account";
+import { checkReturnDepositFormat } from "api/services/vault-activation";
 import dbConnect from "lib/mongodb";
 import type { NextApiHandler } from "next";
 import { getTransferWriteTokens } from "utils/api/transfer-write-capability";
@@ -37,11 +41,30 @@ const handler: NextApiHandler = async (req, res) => {
       type,
       useSysx,
       utxoAddress,
+      paymentCommitment,
       utxoAssetType,
       utxoXpub,
     } = transfer;
     if (!nevmAddress || !utxoAddress) {
       throw new TransferValidationError("Transfer addresses are missing");
+    }
+    const rules = isBridgeDepositSigningStep(transfer) ? await checkBridgeDepositAccount(transfer) : undefined;
+    if (rules && type === "nevm-to-sys" && isP2mrPaymentAddress(utxoAddress) &&
+        !matchesPaymentCommitment(utxoAddress, paymentCommitment)) {
+      throw new TransferValidationError("Payment commitment does not match destination");
+    }
+    const returnVault = rules && type === "nevm-to-sys"
+      ? await checkReturnDepositFormat(rules, isP2mrPaymentAddress(utxoAddress)) : undefined;
+    const minting = type === "nevm-to-sys" && status === "mint-sysx";
+    if (minting) await checkBridgeMintPayout(transfer);
+    let mintSourceHash;
+    if (minting && paymentCommitment) {
+      try {
+        const freeze = await assertFreezeBurnMatchesTransfer(transfer);
+        mintSourceHash = freeze.transactionHash;
+      } catch (error) {
+        throw new BridgeActivationError(503, error instanceof Error ? error.message : "Unable to verify the deposit transaction");
+      }
     }
     const intent: TransferSigningIntent = {
       id: transfer.id,
@@ -51,11 +74,18 @@ const handler: NextApiHandler = async (req, res) => {
       type,
       useSysx,
       utxoAddress,
+      paymentCommitment,
       utxoAssetType,
       utxoXpub,
+      ...(returnVault && { returnVault }),
+      ...(mintSourceHash && { mintSourceHash }),
+      ...(rules && { bridgeRequiresP2MR: rules.bridgeRequiresP2MR }),
     };
     return res.status(200).json(intent);
   } catch (error) {
+    if (error instanceof BridgeActivationError) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
     if (error instanceof TransferWriteUnauthorizedError) {
       return res.status(401).json({ message: error.message });
     }

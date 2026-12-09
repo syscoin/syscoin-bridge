@@ -7,24 +7,10 @@ import {
 import type { ITransfer } from "@contexts/Transfer/types";
 import dbConnect from "lib/mongodb";
 import { applyApiCors } from "utils/api/cors";
-import { isValidUtxoAccount } from "utils/utxo-account";
-import { utils as syscoinUtils } from "syscoinjs-lib";
+import { isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { isAddress } from "web3-utils";
 
 const transferService = new TransferService();
-
-const validUtxoAddress = (value: unknown): value is string => {
-  if (typeof value !== "string" || value.length > 100) return false;
-  try {
-    syscoinUtils.bitcoinjs.address.toOutputScript(value,
-      process.env.IS_TESTNET === "true"
-        ? syscoinUtils.syscoinNetworks.testnet
-        : syscoinUtils.syscoinNetworks.mainnet);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 const handler: NextApiHandler = async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
@@ -50,8 +36,8 @@ const handler: NextApiHandler = async (req, res) => {
   if (!Number.isInteger(page) || page < 1 || page > MAX_TRANSFER_HISTORY_PAGE ||
       (version !== undefined && version !== "v1" && version !== "v2") ||
       (nevm !== undefined && (typeof nevm !== "string" || !isAddress(nevm))) ||
-      (utxo !== undefined && !validUtxoAddress(utxo)) ||
-      (xpub !== undefined && !isValidUtxoAccount(xpub))) {
+      (utxo !== undefined && !isValidSyscoinAddress(utxo)) ||
+      (xpub !== undefined && !isValidUtxoAccount(xpub, undefined, utxo))) {
     return res.status(400).json({ message: "Invalid transfer history lookup" });
   }
 

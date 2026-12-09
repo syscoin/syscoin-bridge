@@ -19,7 +19,8 @@ import { useSyscoin } from "components/Bridge/context/Syscoin";
 import { useConstants } from "@contexts/useConstants";
 
 export type SendUtxoTransaction = (
-  transaction: UTXOTransaction
+  transaction: UTXOTransaction,
+  fundingAccount?: string
 ) => Promise<{ tx: string; error?: any }>;
 
 interface IConnectedWalletContext {
@@ -80,11 +81,9 @@ const ConnectedWalletProvider: React.FC<{ children: ReactNode }> = ({
     if (type === nevmWalletType) nevm.connect();
   };
 
-  const sendUtxoTransaction: SendUtxoTransaction = (
-    transaction: UTXOTransaction
-  ) => {
+  const sendUtxoTransaction: SendUtxoTransaction = (transaction, fundingAccount) => {
     if (utxoWalletType === "pali-wallet") {
-      return paliWallet.sendTransaction(transaction);
+      return paliWallet.sendTransaction(transaction, fundingAccount);
     }
     return Promise.reject(new Error("Pali Wallet is not connected"));
   };

@@ -3,18 +3,21 @@ import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
+import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getNevmPayoutFinality } from "utils/nevm-payout-finality";
 import { isSysxPayoutLog } from "utils/sysx-payout-log";
 import { decodeRelaySourceBurn } from "utils/relay-source-burn";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
+import { isP2mrPaymentAddress } from "utils/utxo-account";
+import { assertMintTransactionHash, MintTransactionProof } from "./mint-transaction-proof";
 import { assertFreezeBurnMatchesTransfer } from "./sponsor-utxo-eligibility";
 import { TransferValidationError, transferVerificationError } from "./transfer-validation";
 
 // The Syscoin decoder is the same dependency used internally by syscoinjs-lib.
 const { bufferUtils } = require("syscointx-js") as {
   bufferUtils: {
-    deserializeMintSyscoin: (payload: Buffer) => { blockhash: Buffer; txpath: Buffer };
+    deserializeMintSyscoin: (payload: Buffer) => MintTransactionProof & { blockhash: Buffer; txpath: Buffer };
   };
 };
 
@@ -75,25 +78,30 @@ const derivedAddresses = (account?: UtxoAccount) => new Set(
   (account?.tokens ?? []).filter((token) => token.type === "XPUBAddress").map((token) => token.name)
 );
 
-export const getDerivedUtxoAddresses = async (xpub: string) =>
-  derivedAddresses(await fetchBackendAccount(blockbookUrl(), xpub, "details=tokens&tokens=used", true));
+export const getDerivedUtxoAddresses = async (account: string) =>
+  isP2mrPaymentAddress(account) ? new Set([account]) :
+    derivedAddresses(await fetchBackendAccount(blockbookUrl(), account, "details=tokens&tokens=used", true));
 
-export const getHistoryUtxoAddresses = async (xpub: string, tokens: "used" | "derived") => {
+export const getHistoryUtxoAddresses = async (account: string, tokens: "used" | "derived") => {
+  if (isP2mrPaymentAddress(account)) return new Set([account]);
   const response = await fetch(
-    `${blockbookUrl()}/api/v2/xpub/${encodeURIComponent(xpub)}?details=tokens&tokens=${tokens}`,
+    `${blockbookUrl()}/api/v2/xpub/${encodeURIComponent(account)}?details=tokens&tokens=${tokens}`,
     { signal: AbortSignal.timeout(2_000) }
   );
   return derivedAddresses(response.ok ? await response.json() as UtxoAccount : undefined);
 };
 
 const fetchUtxoTransaction = async (hash: string, tokenType: string) => {
-  const tx = await syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as UtxoTransaction;
+  const [tx, live] = await Promise.all([
+    syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as Promise<UtxoTransaction>,
+    getLiveUtxoTransaction(blockbookUrl(), hash, AbortSignal.timeout(5_000)),
+  ]);
   requireEvidence(
-    tx && tx.txid?.toLowerCase() === hash && tx.confirmations >= 1 &&
+    live && live.confirmations >= 1 && tx && tx.txid?.toLowerCase() === hash &&
       tx.tokenType === tokenType && Array.isArray(tx.vin) && Array.isArray(tx.vout),
     "Transfer transaction is not confirmed on Syscoin"
   );
-  return tx;
+  return { ...tx, confirmations: live!.confirmations, hex: live!.hex };
 };
 
 const isSysx = (entry: UtxoEntry, amount?: string) =>
@@ -105,6 +113,12 @@ export const assertAccountInputs = async (
   message = "Source transaction does not match the transfer account",
   lookupAccount: AccountAddressLookup = getDerivedUtxoAddresses
 ) => {
+  if (isP2mrPaymentAddress(transfer.utxoXpub)) {
+    requireEvidence(transfer.utxoXpub === transfer.utxoAddress && inputs.length > 0 &&
+      inputs.every((input) => input.addresses?.length === 1 && input.addresses[0] === transfer.utxoAddress),
+    message);
+    return;
+  }
   const addresses = new Set([transfer.utxoAddress]);
   const matches = () => inputs.length > 0 && inputs.every((input) =>
     input.addresses?.some((address) => addresses.has(address))
@@ -170,7 +184,8 @@ export const encodedTransactionIndex = (index: number): string => {
 };
 
 const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => {
-  const { transactionHash: freezeHash } = await assertFreezeBurnMatchesTransfer(transfer);
+  const freeze = await assertFreezeBurnMatchesTransfer(transfer);
+  const freezeHash = freeze.transactionHash;
   const mintHash = transactionHash(transfer, "mint-sysx", "tx");
   const burnHash = transactionHash(transfer, "burn-sysx", "tx");
   const [receipt, mint, burn] = await Promise.all([
@@ -190,6 +205,7 @@ const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => 
       mintProof.txpath.toString("hex") === encodedTransactionIndex(receipt.transactionIndex),
     "SYSX mint does not prove this freeze-burn transaction"
   );
+  if (transfer.paymentCommitment) assertMintTransactionHash(mintProof, freezeHash);
   const mintedOutputs = mint.vout.filter(
     (output) => isSysx(output, amount) && output.addresses?.includes(transfer.utxoAddress!)
   );

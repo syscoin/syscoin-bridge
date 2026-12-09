@@ -12,6 +12,7 @@ import { Contract } from "web3-eth-contract";
 import { getProof } from "bitcoin-proof";
 import { TransactionReceipt } from "web3-core";
 import { captureException } from "@sentry/nextjs";
+import { assertMatchingPaymentAddress } from "utils/utxo-account";
 
 type SysToNevmStateMachineParams = {
   transfer: ITransfer;
@@ -40,6 +41,7 @@ const runWithSysToNevmStateMachine = async (
     sendUtxoTransaction,
     confirmTransaction,
   } = params;
+  assertMatchingPaymentAddress(transfer.utxoXpub, transfer.utxoAddress);
   switch (transfer.status) {
     case "burn-sys": {
       if (transfer.logs.find((log) => log.status === "burn-sys")) {
@@ -51,7 +53,7 @@ const runWithSysToNevmStateMachine = async (
         transfer.utxoXpub!,
         transfer.utxoAddress!
       );
-      await sendUtxoTransaction(burnSysTransaction)
+      await sendUtxoTransaction(burnSysTransaction, transfer.utxoXpub)
         .then((burnSysTransactionReceipt) => {
           console.log(
             SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS,
@@ -96,7 +98,7 @@ const runWithSysToNevmStateMachine = async (
         transfer.utxoXpub!,
         transfer.nevmAddress!.replace(/^0x/g, "")
       );
-      await sendUtxoTransaction(burnSysxTransaction)
+      await sendUtxoTransaction(burnSysxTransaction, transfer.utxoXpub)
         .then((burnSysxTransactionReceipt) => {
           dispatch(
             addLog(

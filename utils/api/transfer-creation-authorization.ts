@@ -47,6 +47,7 @@ const formatIntent = (
     `Initial step: ${transfer.status}`,
     `UTXO asset: ${transfer.utxoAssetType ?? "unspecified"}`,
     `Use SYSX: ${transfer.useSysx === true ? "yes" : "no"}`,
+    ...(transfer.paymentCommitment === undefined ? [] : [`Payment commitment: ${transfer.paymentCommitment}`]),
     `UTXO account commitment: ${digest(transfer.utxoXpub ?? "")}`,
     `Transfer credential commitment: ${digest(writeToken)}`,
     `Nonce: ${nonce}`,
@@ -107,6 +108,7 @@ export const verifyTransferCreationAuthorization = async (
   try {
     if (signedMessage.length > 2 && verifySignature(message, signedMessage, transfer.nevmAddress!)) return true;
   } catch { /* A smart wallet may use a contract signature envelope. */ }
+  if (transfer.type === "nevm-to-sys" && transfer.paymentCommitment !== undefined) return false;
   await chargeContractVerification();
   return verifyNevmContractSignature(transfer.nevmAddress!, message, signedMessage, chainId);
 };

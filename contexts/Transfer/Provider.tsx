@@ -33,6 +33,7 @@ import { TransferStep, nevmToSysSteps, sysToNevmSteps } from "./Steps";
 import { captureException } from "@sentry/nextjs";
 import { useRelayContract } from "components/Bridge/hooks/useRelayContract";
 import { useErc20ManagerContract } from "components/Bridge/hooks/useErc20ManagerContract";
+import { verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
 
 interface ITransferContext {
   transfer: ITransfer;
@@ -207,7 +208,10 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
             syscoinInstance,
             web3,
             dispatch,
-            sendUtxoTransaction,
+            sendUtxoTransaction: async (transaction, fundingAccount) => {
+              await verifyTransferSigningIntent(transfer);
+              return sendUtxoTransaction(transaction, fundingAccount);
+            },
             relayContract,
             confirmTransaction,
           })

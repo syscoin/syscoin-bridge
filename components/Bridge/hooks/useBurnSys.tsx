@@ -34,7 +34,7 @@ export const useBurnSys = (transfer: ITransfer) => {
         await verifyTransferSigningIntent(intent);
         const broadcast = readPendingNativeConversion(intent.id);
         if (broadcast) return broadcast;
-        const { tx, error } = await sendTransaction(psbt);
+        const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
         if (error) throw new Error(error);
         if (typeof tx !== "string" || !/^[a-f0-9]{64}$/i.test(tx)) {
           throw new Error("Pali Wallet did not return a valid SYS conversion transaction ID.");
