@@ -196,8 +196,9 @@ const PaliWalletContextProvider: React.FC<{
     return windowController.connectWallet();
   };
 
+  const useLegacyProvider = !override;
   useEffect(() => {
-    if (controller) {
+    if (!useLegacyProvider || controller) {
       return;
     }
 
@@ -232,13 +233,19 @@ const PaliWalletContextProvider: React.FC<{
       }
     }, 100);
 
-    setTimeout(() => {
+    const stop = setTimeout(() => {
       if (!window.ConnectionsController) {
         setIsInstalled(false);
       }
       clearInterval(check);
     }, 10000);
-  }, [controller, loadWindowController]);
+
+    return () => {
+      clearTimeout(stop);
+      clearInterval(check);
+      window.removeEventListener("SyscoinStatus", callback);
+    };
+  }, [controller, loadWindowController, useLegacyProvider]);
 
   return (
     <PaliWalletContext.Provider
