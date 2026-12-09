@@ -46,6 +46,7 @@ const MAX_SPONSORED_BURN_INPUTS = 24;
 const MAX_SPONSOR_UTXO_CANDIDATES = 24;
 const MAX_PROOF_RECOVERY_BATCH = 16;
 const SPONSOR_PROTOCOL_VERSION = 2;
+const SPONSOR_DURABLE_WRITE = { w: "majority", j: true } as const;
 
 export class SponsorshipInProgressError extends Error {
   constructor() {
@@ -1364,6 +1365,13 @@ export class SponsorWalletService {
       paymentProfile = await this.checkSponsoredOutboundProfile(transfer);
       assertPreparedSponsorProfile(paymentProfile, transaction.transaction.p2mrPaymentSuite);
     } catch (error) {
+      // A gated relay is distinct from observing an already-confirmed exact
+      // attempt whose submission acknowledgment was lost.
+      if (error instanceof BridgeActivationError && error.statusCode === 503 &&
+          transfer.type === "sys-to-nevm" && transaction.transaction.broadcastAttempted !== false) {
+        this.verifySubmittedUtxo(transaction, transaction.utxoReservationKey ?? "");
+        if (await this.isConfirmedUtxoTransaction(expectedTxid).catch(() => false)) return true;
+      }
       if (!(error instanceof SponsorUnavailableError ||
             (error instanceof BridgeActivationError && error.statusCode === 422))) throw error;
       if (await this.cancelUnsentOutboundBurn(transaction)) throw error;
@@ -1380,7 +1388,8 @@ export class SponsorWalletService {
       const attempt = await SponsorWalletTransactions.updateOne(
         { _id: transaction._id, status: { $in: ["pending", "success"] }, reservationPhase: { $in: ["broadcasting", "submitted"] },
           reservationOwner: transaction.reservationOwner, "transaction.hash": expectedTxid },
-        { $set: { "transaction.broadcastAttempted": true } }
+        { $set: { "transaction.broadcastAttempted": true } },
+        { writeConcern: SPONSOR_DURABLE_WRITE }
       );
       if (attempt.matchedCount !== 1) throw new SponsorshipInProgressError();
     }
@@ -1990,7 +1999,7 @@ export class SponsorWalletService {
           },
         },
       },
-      { new: true }
+      { new: true, writeConcern: SPONSOR_DURABLE_WRITE }
     );
 
     if (!renewed) {

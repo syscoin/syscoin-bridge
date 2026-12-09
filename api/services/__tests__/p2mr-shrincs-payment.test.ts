@@ -230,6 +230,8 @@ describe("outbound sponsor release capability", () => {
         } else {
           expect(savedHash).toMatch(/^[0-9a-f]{64}$/);
           expect(fence).toHaveBeenCalledTimes(1);
+          expect(fence).toHaveBeenCalledWith(expect.anything(),
+            { $set: { "transaction.broadcastAttempted": true } }, { writeConcern: { w: "majority", j: true } });
           expect(fail).not.toHaveBeenCalled();
           expect(release).not.toHaveBeenCalled();
         }
@@ -238,4 +240,55 @@ describe("outbound sponsor release capability", () => {
     },
     20_000,
   );
+  it.each(["confirmed", "confirmed-without-p2mr", "mempool", "unsent"] as const)(
+    "reconciles only an already confirmed fenced burn after the capability changes (%s)",
+    async scenario => {
+      process.env.IS_TESTNET = "true";
+      syscoinUtils.bitcoinjs.initEccLib(secp256k1);
+      const { psbt, witness, sponsor, genesis, paymentAddress } = makePaymentPsbt();
+      psbt.updateInput(0, { finalScriptWitness: serializeWitness(witness) });
+      const fee = psbt.txInputs[1];
+      const sponsorKey = `${Buffer.from(fee.hash).reverse().toString("hex")}:${fee.index}`;
+      const service = new SponsorWalletService() as any;
+      const signed = await service.signPreparedUtxo(psbt, sponsor.toWIF(), { isTestnet: true, suite: "shrincs-sha256-v1" });
+      const record = { _id: "saved", action: "burn-sysx", status: "pending", reservationPhase: "broadcasting",
+        reservationOwner: "synthetic", utxoReservationKey: sponsorKey,
+        transaction: { hash: signed.txid, rawData: signed.rawTransaction, p2mrPaymentSuite: "shrincs-sha256-v1",
+          broadcastAttempted: scenario !== "unsent" } };
+      const confirmed = scenario === "confirmed" || scenario === "confirmed-without-p2mr";
+      const fetch = jest.spyOn(globalThis, "fetch").mockImplementation(async request => {
+        if (String(request).includes("/tx-specific/")) {
+          expect(String(request)).toContain(signed.txid);
+          return Response.json({ txid: signed.txid, hex: signed.rawTransaction,
+            ...(confirmed ? { blockhash: "1".repeat(64), confirmations: 1, in_active_chain: true } : {}) });
+        }
+        if (scenario === "confirmed-without-p2mr") {
+          const { p2mr: _omitted, ...backend } = status.backend;
+          return Response.json({ ...status, backend });
+        }
+        return Response.json({ ...status, backend: { ...status.backend, p2mr: { ...status.backend.p2mr,
+          genesisHash: genesis, bridgeRequiresP2MR: true, shrincsPaymentActive: false } } });
+      });
+      jest.spyOn(SponsorWalletTransactions, "findOne").mockResolvedValue(record as any);
+      const promote = jest.spyOn(service, "recordUtxoSponsorSubmission").mockResolvedValue(undefined);
+      const finalize = jest.spyOn(service, "confirmUtxoSponsorTransaction").mockResolvedValue(undefined);
+      jest.spyOn(service, "markSponsorUtxoBroadcasting").mockResolvedValue(undefined);
+      const send = jest.spyOn(syscoinUtils, "sendRawTransaction").mockRejectedValue(new Error("unexpected relay"));
+      const result = service.reconcileSubmittedUtxo({ id: "saved", type: "sys-to-nevm",
+        utxoAddress: paymentAddress, utxoXpub: paymentAddress }, signed.txid);
+      if (confirmed) {
+        await expect(result).resolves.toEqual({ sponsored: true, status: "success", txid: signed.txid });
+        expect(promote).toHaveBeenCalledWith(record, signed.txid);
+        expect(finalize).toHaveBeenCalledWith(record);
+      } else {
+        await expect(result).rejects.toMatchObject({ statusCode: 503 });
+        expect(promote).not.toHaveBeenCalled();
+        expect(finalize).not.toHaveBeenCalled();
+      }
+      expect(fetch).toHaveBeenCalledTimes(scenario === "unsent" ? 1 : 2);
+      expect(send).not.toHaveBeenCalled();
+    },
+    20_000,
+  );
+
 });
