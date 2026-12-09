@@ -1,4 +1,6 @@
 import { Alert, Box, Button, Typography } from "@mui/material";
+import { ERC20_MANAGER_CONTRACT_ADDRESS } from "@constants";
+import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import NEVMStepWrapper from "../NEVMStepWrapepr";
 import { useTransfer } from "../context/TransferContext";
 import { useFreezeAndBurn } from "../hooks/useFreezeAndBurn";
@@ -17,6 +19,7 @@ type Props = {
 
 const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
   const { transfer, saveTransfer } = useTransfer();
+  const { expectedChainId } = useNEVM();
   const queryClient = useQueryClient();
   const recoveryFilter = { mutationKey: ["recover-freeze-burn", transfer.id], exact: true };
   const isRecovering = useIsMutating(recoveryFilter) > 0;
@@ -72,8 +75,22 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
     return (
       <>
         <Alert severity="warning">
-          A freeze request may already have reached your wallet. Check wallet activity for the transaction hash. If you cannot find it, contact bridge support with your transfer ID.
+          This request may already have reached your wallet. Do not confirm another freeze.
+          Open the original wallet’s activity on the NEVM network and copy the transaction hash
+          for this deposit. If more than one deposit matches or you cannot find a hash, do not guess.
+          Give bridge support the transfer ID below.
         </Alert>
+        <Box component="dl" sx={{ mb: 0, overflowWrap: "anywhere" }} aria-label="Details for finding the original deposit">
+          <dt>Transfer ID</dt><dd>{transfer.id}</dd>
+          {expectedChainId && <><dt>NEVM chain ID</dt><dd>{Number(expectedChainId)}</dd></>}
+          <dt>NEVM sender</dt><dd>{transfer.nevmAddress}</dd>
+          {ERC20_MANAGER_CONTRACT_ADDRESS && <><dt>Bridge vault</dt><dd>{ERC20_MANAGER_CONTRACT_ADDRESS}</dd></>}
+          <dt>Amount</dt><dd>{transfer.amount} SYS</dd>
+          <dt>Syscoin destination</dt><dd>{transfer.utxoAddress}</dd>
+        </Box>
+        <Button disabled={isRecovering} onClick={() => { void queryClient.refetchQueries(["transfer", transfer.id], { exact: true }); }}>
+          Check saved status
+        </Button>
         <RecoverFreezeBurn transferId={transfer.id} />
       </>
     );
