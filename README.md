@@ -306,6 +306,41 @@ So a production build will pick up `.env.local` if it exists in the project root
 - [LinkedIn](https://www.linkedin.com/company/syscoin/)
 
 
+### SHA-256 SHRINCS sponsor verifier candidate
+
+This candidate adds an explicit `0xc4` verifier, not a route activation, an
+automatic fallback, or a new signer. Keep the existing bridge cutoff, NEVM
+creation authorization and mobile policy unchanged. Before wiring the sponsor
+route, obtain the authenticated next-block `shrincsPaymentActive: true` and
+`paymentSignatureSuite: "shrincs-sha256-v1"` from a matching Core/Blockbook
+snapshot (including canonical native genesis and height). Pass the same
+explicit profile through pre-sign and final verification. Verify that the
+wallet and SDK build the same SHA-256 payment commitment and supply full
+parents, and exercise the exact sponsored-burn PSBT through both passes.
+A recognized leaf or address alone cannot prove an active capability.
+
+The WASM bytes pin the existing Pali payment worker (Pali commit
+`bfae4548d8c9cb21248f4cb12d46e452969dae71`,
+`source/wallet/regtestShrincsPaymentBytes.ts`). Build at that commit
+with `scripts/shrincs-dev/build-worker.sh` (Rust 1.97.1; AppliedPQC
+shrincs-rs `0ba917d9f0a9989d033d9fc2a31b97de9e1de35f` with the pinned
+grind-padding patch). Decoded SHA-256:
+`9bb6a07ac81e8249a609c9478ef28c30d8de4c6ff2e5503be051fa0d5cbd4276`.
+The bridge uses only the public verification exports in payment context 0
+(`SYS_P2MR_SHRINCS_DEV`, also used for the named Core release suite).
+The pinned worker accepts the exact 5,777-byte stateless proof and the
+548/564/580-byte compact proofs, not all compact shapes that Core can parse.
+Software native payment signing currently uses the stateless path.
+
+Regression vectors come from the exact Core #634
+`0a8d0e034ef4c766e3ed4481eb50460b77b5ed7d`
+`src/test/data/shrincs_payment_vectors.h`. The bridge test checks the compact
+and stateless Core proofs in their original digest context and validates a
+locally generated, two-parent synthetic PSBT through the actual verifier.
+It verifies rejection when the suite or genesis is wrong or missing, or when
+the signature, role, control, unsigned outputs, or authenticated prevouts change.
+No broadcast or live deployment is required for these tests.
+
 ### Coordinating the return-deposit cutoff
 
 For a configured Syscoin PQ activation height `A`, the vault owner must schedule
