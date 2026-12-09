@@ -2,8 +2,10 @@ import { ITransfer } from "@contexts/Transfer/types";
 import { Alert, Box, Button, Typography } from "@mui/material";
 import { DataGrid } from "@mui/x-data-grid";
 import NextLink from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "react-query";
+import { ObservedPayoutWatch, observedPayoutPollInterval } from "utils/transfer-progress";
+import Web3 from "web3";
 import { TRANSFER_COLUMNS } from "./columns";
 
 type TransferDataGridProps = {
@@ -27,10 +29,11 @@ const TransferDataGrid: React.FC<TransferDataGridProps> = ({
   version,
 }) => {
   const [page, setPage] = useState(1);
+  const payoutWatch = useRef<ObservedPayoutWatch>({ ids: new Set() });
   const canLoadHistory =
     isFullyConnected && Boolean(nevm || utxoAddress || utxoXpub);
-  const { data, isFetching, error } = useQuery(
-    ["transfer-history", nevm, utxoAddress, Boolean(utxoXpub), version, page],
+  const { data, isFetching, isPreviousData, error } = useQuery(
+    ["transfer-history", nevm, utxoAddress, utxoXpub && Web3.utils.sha3(utxoXpub), version, page],
     async ({ signal }) => {
       const response = await fetch("/api/transfer", {
         method: "POST",
@@ -54,9 +57,14 @@ const TransferDataGrid: React.FC<TransferDataGridProps> = ({
         hasMore: response.headers.get("X-Bridge-Has-More") === "1",
       };
     },
-    { enabled: canLoadHistory, keepPreviousData: true }
+    {
+      enabled: canLoadHistory,
+      keepPreviousData: true,
+      // keepPreviousData can display the previous page before this query has data.
+      refetchInterval: (_, query) => observedPayoutPollInterval(payoutWatch.current, query, query.state.data?.transfers ?? []),
+    }
   );
-  const remoteHistory = canLoadHistory && !error ? data : undefined;
+  const remoteHistory = canLoadHistory ? data : undefined;
 
   return (
     <>
@@ -71,7 +79,7 @@ const TransferDataGrid: React.FC<TransferDataGridProps> = ({
         </Typography>
       )}
       <DataGrid
-        loading={isFetching}
+        loading={isFetching && (!remoteHistory || isPreviousData)}
         columns={[
           {
             field: "id",

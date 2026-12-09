@@ -12,6 +12,31 @@ export const buildTransferPath = (id: string) => {
   return `/api/transfer/${encodeURIComponent(id)}`;
 };
 
+// Reuse the serialized progress update, including its original transaction ID.
+// Wallet requests and transfer creation are outside this retry loop.
+export const patchTransferProgress = async (url: string, request: RequestInit): Promise<Response> => {
+  for (let attempt = 0; ; attempt++) {
+    let delay = 1000 * 2 ** attempt;
+    try {
+      const response = await fetch(url, request);
+      if (attempt === 3 || ![429, 502, 503, 504].includes(response.status)) return response;
+      const retryAfter = response.headers.get("Retry-After");
+      if (retryAfter) {
+        const requestedDelay = /^\d+$/.test(retryAfter)
+          ? Number(retryAfter) * 1000
+          : Date.parse(retryAfter) - Date.now();
+        if (requestedDelay > 60_000) return response;
+        if (Number.isFinite(requestedDelay)) delay = Math.max(delay, requestedDelay);
+      }
+      await response.body?.cancel();
+    } catch (error) {
+      // Browser fetch uses TypeError when the connection fails without a response.
+      if (!(error instanceof TypeError) || attempt === 3) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+};
+
 export class TransferReadError extends Error {
   constructor(readonly status: number) {
     super("Unable to load transfer");

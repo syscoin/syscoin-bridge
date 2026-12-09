@@ -16,7 +16,7 @@ jest.mock("react-query", () => ({
 }));
 
 import proofSponsorshipHook from "./useSyscoinSubmitProofs";
-import { TransferSigningIntentError } from "../transfer-signing-intent";
+import { TransferAccessError } from "utils/transfer-access";
 
 const transfer: ITransfer = {
   id: "saved-transfer",
@@ -72,7 +72,7 @@ describe("proof sponsorship client authorization", () => {
       json: async () => ({ message: "Transfer write is not authorized" }),
     } as Response);
 
-    await expect(submit()).rejects.toBeInstanceOf(TransferSigningIntentError);
+    await expect(submit()).rejects.toBeInstanceOf(TransferAccessError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

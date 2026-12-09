@@ -18,6 +18,7 @@ import {
   assertValidTransferPayload,
   TransferValidationError,
 } from "./transfer-validation";
+import { applyObservedPayout, canObserveProofPayout, reconcileObservedPayouts } from "./observed-proof-payout";
 import { assertTransferCompleted } from "./transfer-completion";
 import {
   canonicalizeTransferProgress,
@@ -119,7 +120,9 @@ const projectTransfer = (transfer: unknown, options: {
     typeof transfer.toObject === "function"
       ? transfer.toObject()
       : { ...(transfer as Record<string, unknown>) };
-  const logs: ITransferLog[] = Array.isArray(source.logs) ? source.logs : [];
+  delete source.payoutLookupAvailable;
+  if (canObserveProofPayout(source)) source.payoutLookupAvailable = true;
+  const logs: ITransferLog[] = !options.summary && Array.isArray(source.logs) ? source.logs : [];
   source.logs = logs;
   if (source.paymentCommitment === null) delete source.paymentCommitment;
   // Only persisted server data may supply the hidden progress checkpoint.
@@ -134,6 +137,10 @@ const projectTransfer = (transfer: unknown, options: {
   delete source.progressStatus;
   const historyEvidence: TransferHistoryEvidence | undefined = source.historyEvidence;
   source.historyPublic = Boolean(historyEvidence?.sourceTransactionHash);
+  delete source.payoutTransactionHash;
+  if (!options.summary && source.status === COMMON_STATUS.COMPLETED && historyEvidence?.payoutTransactionHash) {
+    source.payoutTransactionHash = historyEvidence.payoutTransactionHash;
+  }
   if (historyEvidence && !options.privateAccount && !options.diagnostics &&
       !historyEvidence.utxoAddresses.includes(source.utxoAddress)) {
     source.utxoAddress = historyEvidence.utxoAddresses[0];
@@ -190,12 +197,14 @@ export class TransferService {
     const transfers = await TransferModel.find({
       $or: queryConstraints,
       ...(params.version ? { version: params.version } : {}),
-    }).select("-logs -utxoXpub +progressStatus +historyEvidence")
+    }).select("id type status amount createdAt updatedAt utxoAddress nevmAddress version agreedToTerms useSysx utxoAssetType " +
+      "__v progressStatus historyEvidence logs.status logs.payload.data.nevm_blockhash logs.payload.data.hash")
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * TRANSFER_HISTORY_PAGE_SIZE)
       .limit(TRANSFER_HISTORY_PAGE_SIZE + 1)
       .maxTimeMS(2500);
-    return transfers.map((transfer) => projectTransfer(transfer, { summary: true }));
+    const payouts = await reconcileObservedPayouts(transfers.slice(0, TRANSFER_HISTORY_PAGE_SIZE));
+    return transfers.map((transfer) => applyObservedPayout(projectTransfer(transfer, { summary: true }), payouts.get(transfer.id), true));
   }
 
   async getTransfer(id: string, writeTokens?: WriteTokenCandidates): Promise<ITransfer> {
@@ -217,7 +226,8 @@ export class TransferService {
     if (!diagnostics && !transfer.historyEvidence?.sourceTransactionHash) {
       throw new TransferNotFoundError();
     }
-    return projectTransfer(transfer, { diagnostics });
+    const payouts = await reconcileObservedPayouts([transfer]);
+    return { ...applyObservedPayout(projectTransfer(transfer, { diagnostics }), payouts.get(transfer.id)), viewOnly: !diagnostics };
   }
 
   async getAuthorizedTransfer(
@@ -445,7 +455,13 @@ export class TransferService {
         : evidence;
     }, hex => { pendingOutboundBurnRaw = hex; });
     if (transfer.status === COMMON_STATUS.COMPLETED) {
-      await assertTransferCompleted(transfer);
+      const settlement = existing.historyEvidence?.payoutTransactionHash;
+      if (settlement && historyEvidence && historyEvidence.sourceTransactionHash === existing.historyEvidence?.sourceTransactionHash) {
+        historyEvidence.payoutTransactionHash = settlement;
+        await assertTransferCompleted(transfer, settlement);
+      } else {
+        await assertTransferCompleted(transfer);
+      }
     }
     await this.updateSponsorStatuses(transfer.logs);
     const unset: Record<string, 1> = {};

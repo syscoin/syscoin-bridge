@@ -1,7 +1,7 @@
 import { PaliWalletV2Provider } from "@contexts/PaliWallet/V2Provider";
 import { ThemeProvider } from "@mui/material";
 import type { AppProps } from "next/app";
-import { QueryClient, QueryClientProvider } from "react-query";
+import { MutationCache, QueryClient, QueryClientProvider } from "react-query";
 import theme from "../components/theme";
 import ConnectedWalletProvider from "../contexts/ConnectedWallet/Provider";
 import MetamaskProvider from "../contexts/Metamask/Provider";
@@ -9,8 +9,13 @@ import "../styles/globals.css";
 import NEVMProvider from "@contexts/ConnectedWallet/NEVMProvider";
 import WelcomeModal from "components/WelcomeModal";
 import { isAdminRoute } from "utils/app-route";
+import { handleTransferAccessError } from "utils/transfer-access";
 
-const queryClient = new QueryClient();
+const queryClient: QueryClient = new QueryClient({
+  mutationCache: new MutationCache({
+    onError: (error) => handleTransferAccessError(queryClient, error),
+  }),
+});
 
 function MyApp({ Component, pageProps, router }: AppProps) {
   const isAdmin = isAdminRoute(router.pathname, router.asPath);

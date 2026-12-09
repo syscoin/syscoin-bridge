@@ -8,6 +8,8 @@ import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 const mockWeb3 = {
   eth: {
     abi: new Web3().eth.abi,
+    getBlock: jest.fn<any>(),
+    getPastLogs: jest.fn<any>(),
     getTransaction: jest.fn<any>(),
     getTransactionReceipt: jest.fn<any>(),
   },
@@ -66,6 +68,7 @@ const transfer = (type: ITransfer["type"] = "sys-to-nevm"): ITransfer => ({
 const unfreeze = SyscoinERC20ManagerABI.find((item) => item.name === "TokenUnfreeze")!;
 const unfreezeLog = (amount = "10000000", to = recipient, assetGuid = "123456") => ({
   address: manager,
+  transactionHash: nevmHash, blockHash, blockNumber: 100, logIndex: 0, removed: false,
   topics: [
     mockWeb3.eth.abi.encodeEventSignature(unfreeze),
     mockWeb3.eth.abi.encodeParameter("uint64", assetGuid),
@@ -178,6 +181,7 @@ describe("canonical transfer completion", () => {
     mockFetchAccount.mockResolvedValue(undefined);
     mockAssertMintEligible.mockResolvedValue({ transactionHash: nevmHash, blockNumber: 100 });
     mockDecodeMint.mockReturnValue({ blockhash: Buffer.from(blockHash.slice(2), "hex"), txpath: Buffer.from("80", "hex") });
+    mockWeb3.eth.getBlock.mockResolvedValue({ number: 100, hash: blockHash });
   });
 
   it("does not add network checks or confirmations to intermediate stages", async () => {
@@ -191,6 +195,27 @@ describe("canonical transfer completion", () => {
     expect(mockFetchRawTx).toHaveBeenCalledWith(expect.any(String), burnHash);
     expect(mockWeb3.eth.getTransactionReceipt).toHaveBeenCalledWith(nevmHash);
     expect(mockFetchAccount).not.toHaveBeenCalled();
+  });
+
+  it("keeps a normal completion request pending while its payout is above the finalized height", async () => {
+    mockWeb3.eth.getBlock.mockImplementation(async (tag: string | number) => tag === "finalized"
+      ? { number: 99, hash: `0x${"a".repeat(64)}` } : { number: 100, hash: blockHash });
+    await expect(assertTransferCompleted(transfer())).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("rejects an orphaned ordinary payout even after NEVM finalized its height", async () => {
+    mockWeb3.eth.getBlock.mockImplementation(async (tag: string | number) => tag === "finalized"
+      ? { number: 103, hash: `0x${"e".repeat(64)}` } : { number: 100, hash: `0x${"a".repeat(64)}` });
+    await expect(assertTransferCompleted(transfer())).rejects.toThrow("canonical NEVM chain");
+  });
+
+  it("requires the specific relay payout in the finalized chain when RPC reads disagree", async () => {
+    mockWeb3.eth.getBlock.mockImplementation(async (tag: string | number) => tag === "finalized"
+      ? { number: 103, hash: `0x${"e".repeat(64)}` } : { number: 100, hash: blockHash });
+    mockWeb3.eth.getPastLogs.mockResolvedValue([{ ...unfreezeLog(), blockHash: `0x${"a".repeat(64)}` }]);
+    await expect(assertTransferCompleted(transfer())).rejects.toMatchObject({ status: 503 });
+    mockWeb3.eth.getPastLogs.mockResolvedValue([unfreezeLog()]);
+    await expect(assertTransferCompleted(transfer())).resolves.toBeUndefined();
   });
 
   it("accepts self-funded SYSX from another server-verified xpub address", async () => {
@@ -253,6 +278,11 @@ describe("canonical transfer completion", () => {
     it("accepts confirmed mint and conversion with the matching freeze proof", async () => {
       await expect(assertTransferCompleted(transfer("nevm-to-sys"))).resolves.toBeUndefined();
       expect(mockAssertMintEligible).toHaveBeenCalledWith(transfer("nevm-to-sys"));
+    });
+
+    it("reports Blockbook throttling at the final burn check as temporarily unavailable", async () => {
+      mockFetchRawTx.mockRejectedValue(Object.assign(new Error("Rate limited"), { status: 429 }));
+      await expect(assertTransferCompleted(transfer("nevm-to-sys"))).rejects.toMatchObject({ status: 503 });
     });
 
     it("accepts native payout with SYSX change created by overage coin selection", async () => {

@@ -131,9 +131,38 @@ describe("TransferService write capabilities", () => {
   it("uses explicit equality for a valid public transfer ID", async () => {
     findExisting({ ...transfer, historyEvidence });
     await expect(new TransferService().getTransfer(transfer.id)).resolves.toEqual({
-      ...transfer, historyPublic: true,
+      ...transfer, historyPublic: true, viewOnly: true,
     });
     expect(TransferModelMock.findOne).toHaveBeenCalledWith({ id: { $eq: transfer.id } });
+  });
+
+  it("grants access when either request credential matches and keeps other viewers read-only", async () => {
+    const writeTokenHash = createHash("sha256").update("valid-token").digest("hex");
+    findExisting({ ...transfer, historyEvidence, writeTokenHash, viewOnly: false });
+    const service = new TransferService();
+    for (const tokens of [["valid-token", "stale-cookie"], ["stale-bearer", "valid-token"]]) {
+      await expect(service.getTransfer(transfer.id, tokens)).resolves.toMatchObject({ viewOnly: false });
+    }
+    await expect(service.getTransfer(transfer.id, "invalid-token")).resolves.toMatchObject({ viewOnly: true });
+  });
+
+  it("links only the server-verified payout in completed transfer details", async () => {
+    const paid = `0x${"7".repeat(64)}`;
+    findExisting({ ...transfer, status: COMMON_STATUS.COMPLETED, payoutTransactionHash: "unverified",
+      historyEvidence: { ...historyEvidence, payoutTransactionHash: paid } });
+    expect((await new TransferService().getTransfer(transfer.id)).payoutTransactionHash).toBe(paid);
+    findExisting({ ...transfer, status: COMMON_STATUS.COMPLETED, payoutTransactionHash: "unverified", historyEvidence });
+    expect(await new TransferService().getTransfer(transfer.id)).not.toHaveProperty("payoutTransactionHash");
+  });
+
+  it("allows payout polling only for the eligible stage of a verified Syscoin burn", async () => {
+    const service = new TransferService();
+    const pending = { ...transfer, type: "sys-to-nevm", status: "error", progressStatus: "submit-proofs",
+      historyEvidence: { ...historyEvidence, sourceTransactionHash: "a".repeat(64) } };
+    findExisting(pending);
+    expect((await service.getTransfer(transfer.id)).payoutLookupAvailable).toBe(true);
+    findExisting({ ...pending, progressStatus: "burn-sys", payoutLookupAvailable: true });
+    expect(await service.getTransfer(transfer.id)).not.toHaveProperty("payoutLookupAvailable");
   });
 
   it("uses the proven UTXO address in public transfer details", async () => {
@@ -152,7 +181,7 @@ describe("TransferService write capabilities", () => {
     await expect(service.getTransfer(transfer.id)).rejects.toBeInstanceOf(TransferNotFoundError);
     await expect(service.getTransfer(transfer.id, "wrong-token")).rejects.toBeInstanceOf(TransferNotFoundError);
     await expect(service.getTransfer(transfer.id, writeToken)).resolves.toMatchObject({
-      id: transfer.id, historyPublic: false, status: COMMON_STATUS.COMPLETED,
+      id: transfer.id, historyPublic: false, status: COMMON_STATUS.COMPLETED, viewOnly: false,
     });
   });
 

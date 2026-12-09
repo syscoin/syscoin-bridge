@@ -85,6 +85,12 @@ export interface ITransfer {
   freezeRecoveryAllowed?: boolean;
   /** An authorized wallet request may have submitted this transfer's NEVM freeze. */
   freezeAttemptPending?: boolean;
+  /** Capability of the current detail request. */
+  viewOnly?: boolean;
   /** Computed from verified source-chain evidence. */
   historyPublic?: boolean;
+  /** The backend can find an NEVM payout for this verified source burn. */
+  payoutLookupAvailable?: boolean;
+  /** Receipt of the server-verified NEVM payout, including a replacement relay. */
+  payoutTransactionHash?: string;
 }
