@@ -26,11 +26,16 @@ function handler(req: NextApiRequest, res: NextApiResponse) {
     process.env.IS_TESTNET ?? process.env.NEXT_PUBLIC_IS_TESTNET;
   const isTestnet = resolveSyscoinIsTestnet({
     chain_id: chainId,
+    walletconnectProjectId,
     isTestnet:
       configuredIsTestnet === "true" ||
       (configuredIsTestnet === undefined &&
         isSyscoinTestnetHost(req.headers.host)),
   });
+
+  // A WalletConnect project ID is public; never put relay secrets here.
+  const projectId = process.env.BRIDGE_WALLETCONNECT_PROJECT_ID;
+  const walletconnectProjectId = /^[0-9a-f]{32}$/i.test(projectId ?? "") ? projectId : undefined;
 
   return res.status(200).json({
     contracts: {
@@ -63,6 +68,7 @@ function handler(req: NextApiRequest, res: NextApiResponse) {
     },
     isTestnet,
     chain_id: chainId,
+    walletconnectProjectId,
   });
 }
 

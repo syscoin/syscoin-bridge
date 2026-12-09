@@ -17,15 +17,17 @@
     "@mui/lab": "^5.0.0-alpha.89",
     "@mui/material": "^5.7.0",
     "@mui/x-data-grid": "^5.11.1",
+    "@sentry/nextjs": "^10.78.0",
     "@sidhujag/sysweb3-network": "2.0.1",
     "@sidhujag/sysweb3-utils": "1.1.283",
-    "@sentry/nextjs": "^10.78.0",
+    "@walletconnect/sign-client": "2.26.0",
     "bitcoin-proof": "^2.0.0",
     "buffer": "^6.0.3",
     "date-fns": "^2.30.0",
     "iron-session": "^6.3.1",
     "mongoose": "^7.8.13",
     "next": "16.4.6",
+    "qrcode.react": "4.2.0",
     "react": "18.2.0",
     "react-dom": "18.2.0",
     "react-hook-form": "^7.31.3",
@@ -51,5 +53,8 @@
     "node": ">=24.22.1 <25 || >=26.12.1 <27",
     "npm": ">=10.0.0"
   },
-  "packageManager": "yarn@1.22.22+sha1.ac34549e6aa8e7ead463a7407e1c7390f61a6610"
+  "packageManager": "yarn@1.22.22+sha1.ac34549e6aa8e7ead463a7407e1c7390f61a6610",
+  "resolutions": {
+    "@walletconnect/*/**/ws": "7.5.14"
+  }
 }

@@ -6,6 +6,7 @@ import { useConstants } from "@contexts/useConstants";
 import { Button } from "@mui/material";
 import { isP2mrPaymentAddress, isValidSyscoinAddress } from "utils/utxo-account";
 import { resolveSyscoinIsTestnet } from "utils/network-config";
+import PaliMobile from "components/WalletList/PaliMobile";
 import { useTransfer } from "./context/TransferContext";
 
 type UTXOStepWrapperProps = {
@@ -15,7 +16,7 @@ type UTXOStepWrapperProps = {
 const UTXOStepWrapper: React.FC<UTXOStepWrapperProps> = ({ children }) => {
   const { constants } = useConstants();
   const { transfer } = useTransfer();
-  const { version, connectedAccount, xpubAddress, connectWallet } = usePaliWallet();
+  const { version, connectedAccount, xpubAddress, connectWallet, mobileSelected } = usePaliWallet();
 
   const { isBitcoinBased, switchTo, changeAccount } = usePaliWalletV2();
 
@@ -29,7 +30,7 @@ const UTXOStepWrapper: React.FC<UTXOStepWrapperProps> = ({ children }) => {
 
   if (!connectedAccount) {
     return (
-      <Button onClick={() => connectWallet()}>Connect Pali Wallet</Button>
+      <>{!mobileSelected && <Button onClick={() => connectWallet()}>Connect Pali Wallet</Button>}<PaliMobile /></>
     );
   }
 

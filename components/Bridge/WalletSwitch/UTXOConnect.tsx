@@ -11,6 +11,7 @@ import {
   Typography,
 } from "@mui/material";
 import React, { useEffect } from "react";
+import PaliMobile from "components/WalletList/PaliMobile";
 import WalletSwitchCard from "./Card";
 import WalletSwitchConfirmCard from "./ConfirmCard";
 import { MIN_GAS_AMOUNT } from "@constants";
@@ -175,7 +176,7 @@ const UTXOConnectV1: React.FC<UTXOConnectProps> = (props) => {
 
 const UTXOConnect: React.FC<UTXOConnectProps> = (props) => {
   const { setUtxo, transfer } = props;
-  const { version } = usePaliWallet();
+  const { version, mobileSelected } = usePaliWallet();
   const isV2 = version === "v2";
   const {
     isBitcoinBased,
@@ -225,8 +226,10 @@ const UTXOConnect: React.FC<UTXOConnectProps> = (props) => {
   const hasUtxoAddress = Boolean(transfer.utxoAddress);
 
   if (!isV2) {
-    return <UTXOConnectV1 {...props} />;
+    return <><UTXOConnectV1 {...props} /><PaliMobile /></>;
   }
+
+  if (mobileSelected && !connectedAccount) return <PaliMobile />;
 
   // Show the connected wallet card if we have a UTXO address
   if (hasUtxoAddress) {
@@ -235,17 +238,17 @@ const UTXOConnect: React.FC<UTXOConnectProps> = (props) => {
 
   if (!isBitcoinBased) {
     return (
-      <Button variant="contained" onClick={() => switchTo("bitcoin")}>
+      <><Button variant="contained" onClick={() => switchTo("bitcoin")}>
         Select UTXO Account
-      </Button>
+      </Button><PaliMobile /></>
     );
   }
 
   if (!hasPaliUtxoAccountDetails(connectedAccount, xpubAddress)) {
     return (
-      <Button variant="contained" onClick={connect}>
+      <><Button variant="contained" onClick={connect}>
         Connect Pali Wallet
-      </Button>
+      </Button><PaliMobile /></>
     );
   }
 
