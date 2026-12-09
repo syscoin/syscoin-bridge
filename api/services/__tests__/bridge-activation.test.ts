@@ -86,6 +86,19 @@ describe("next-block bridge activation", () => {
     await expect(checkBridgeDepositAccount(legacy)).resolves.toMatchObject({ bridgeRequiresP2MR: false });
   });
 
+  it.each([
+    [{}, "legacy-shake"],
+    [{ shrincsPaymentActive: false }, "legacy-shake"],
+    [{ shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" }, "shrincs-sha256-v1"],
+    [{ bridgeRequiresP2MR: true }, "unavailable"],
+    [{ shrincsPaymentActive: true }, "unavailable"],
+    [{ shrincsPaymentActive: true, paymentSignatureSuite: "unknown" }, "unavailable"],
+    [{ shrincsPaymentActive: false, paymentSignatureSuite: "shrincs-sha256-v1" }, "unavailable"],
+  ])("uses an explicit, non-downgrading outbound sponsor profile for %j", async (fields, expected) => {
+    jest.mocked(fetch).mockResolvedValue(Response.json(withRules(fields)));
+    await expect(getBridgeActivation()).resolves.toMatchObject({ paymentProfile: expected });
+  });
+
   it("checks the mint recipient commitment at the payout height and allows an independent SYS fee payer", async () => {
     const commitment = "12".repeat(32);
     const address = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);

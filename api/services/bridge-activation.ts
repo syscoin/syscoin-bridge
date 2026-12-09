@@ -46,8 +46,17 @@ export async function getBridgeActivation() {
   if (rules.genesisHash !== (isTestnet ? testnetGenesis : mainnetGenesis)) {
     throw new BridgeActivationError(503, "Syscoin Blockbook genesis does not match the bridge network.");
   }
+  const paymentProfile: "shrincs-sha256-v1" | "legacy-shake" | "unavailable" = rules.preparationActive &&
+      info?.blockbook?.inSync === true && backend.headers === backend.blocks &&
+      rules.shrincsPaymentActive === true && rules.paymentSignatureSuite === "shrincs-sha256-v1"
+    ? "shrincs-sha256-v1"
+    : !rules.bridgeRequiresP2MR && (rules.shrincsPaymentActive === undefined || rules.shrincsPaymentActive === false) &&
+        rules.paymentSignatureSuite === undefined
+      ? "legacy-shake"
+      : "unavailable";
   return {
     isTestnet,
+    paymentProfile,
     bridgeActivationHeight: rules.bridgeActivationHeight as number | undefined,
     nevmStartHeight: rules.nevmStartHeight as number | undefined,
     nextBlockHeight: rules.nextBlockHeight as number,

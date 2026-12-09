@@ -12,7 +12,7 @@ jest.mock("utils/get-web3", () => ({ __esModule: true, default: { eth: {
 } } }));
 
 const rules = { isTestnet: false, nextBlockHeight: 110, nevmStartHeight: 100, bridgeActivationHeight: 111,
-  preparationActive: true, bridgeRequiresP2MR: false };
+  preparationActive: true, bridgeRequiresP2MR: false, paymentProfile: "legacy-shake" as const };
 const word = (n: number) => "0x" + n.toString(16).padStart(64, "0");
 
 describe("coordinated NEVM return-deposit signing", () => {
