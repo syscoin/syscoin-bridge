@@ -1,6 +1,15 @@
 import type { NextApiHandler } from "next";
 import { getBridgeActivation } from "api/services/bridge-activation";
 
+// Keep the qualification endpoint from creating one Core lookup per caller.
+const MAX_PENDING_POLICY_READS = 64;
+let pendingReads = 0;
+let loadingRules: ReturnType<typeof getBridgeActivation> | undefined;
+
+const currentRules = () => loadingRules ??= getBridgeActivation().finally(() => {
+  loadingRules = undefined;
+});
+
 const handler: NextApiHandler = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") {
@@ -10,8 +19,14 @@ const handler: NextApiHandler = async (req, res) => {
   if (!/^[0-9a-f]{32}$/i.test(process.env.BRIDGE_WALLETCONNECT_PROJECT_ID ?? "")) {
     return res.status(404).end();
   }
+  if (pendingReads >= MAX_PENDING_POLICY_READS) {
+    res.setHeader("Retry-After", "1");
+    return res.status(429).json({ message: "Mobile bridge policy is busy. Please try again." });
+  }
+  pendingReads++;
   try {
-    const rules = await getBridgeActivation();
+    // Share only overlapping requests. Never reuse a completed policy result.
+    const rules = await currentRules();
     // This transport still needs the Bridge's classical NEVM creation
     // authorization. Never advertise it when the network requires PQ.
     return res.status(200).json({
@@ -20,6 +35,8 @@ const handler: NextApiHandler = async (req, res) => {
     });
   } catch {
     return res.status(503).json({ message: "Unable to verify the current Syscoin bridge rules." });
+  } finally {
+    pendingReads--;
   }
 };
 

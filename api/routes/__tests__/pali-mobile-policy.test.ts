@@ -51,3 +51,27 @@ test("unconfigured opt-in never opens a policy", async () => {
   expect(fetchSpy).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(404);
 });
+
+test("bounds waiting callers, shares only in-flight reads and observes the next policy", async () => {
+  let release!: (value: Response) => void;
+  const inflight = new Promise<Response>(resolve => { release = resolve; });
+  const fetchSpy = jest.spyOn(global, "fetch").mockReturnValueOnce(inflight);
+  const accepted = Array.from({ length: 64 }, () => handler(request, response()));
+  const busy = response();
+  await handler(request, busy);
+  expect(busy.status).toHaveBeenCalledWith(429);
+  expect(busy.setHeader).toHaveBeenCalledWith("Retry-After", "1");
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  release(Response.json(bridgeStatus));
+  await Promise.all(accepted);
+
+  fetchSpy.mockResolvedValueOnce(Response.json({
+    ...bridgeStatus, backend: {
+      ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeRequiresP2MR: true },
+    },
+  }));
+  const next = response();
+  await handler(request, next);
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+  expect(next.json).toHaveBeenCalledWith({ chainId: 57, allowed: false });
+});
