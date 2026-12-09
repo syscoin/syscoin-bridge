@@ -7,10 +7,11 @@ const transfer = { id: "pending-burn-regression", version: "v2" as const };
 const records = new Map<string, string>();
 const reservations = new Map<string, string>();
 const dispatched = new Map<string, string>();
+const recorded = new Map<string, string>();
 const walletStep = (send: () => Promise<string>) => async () => send;
 const server = async (url: string | URL | Request, init?: RequestInit) => {
   const id = String(url).split("/")[3];
-  const { action, attemptId } = JSON.parse(String(init?.body));
+  const { action, attemptId, submittedHash } = JSON.parse(String(init?.body));
   expect(attemptId).toMatch(/^[a-f0-9]{32}$/);
   if (action === "reserve" && !dispatched.has(id)) {
     reservations.set(id, attemptId);
@@ -20,6 +21,10 @@ const server = async (url: string | URL | Request, init?: RequestInit) => {
     reservations.delete(id);
     dispatched.set(id, attemptId);
     return Response.json({ dispatched: true });
+  }
+  if (action === "record" && dispatched.get(id) === attemptId) {
+    recorded.set(id, submittedHash);
+    return Response.json({ recorded: true });
   }
   if (action === "cancel" && (dispatched.get(id) === attemptId || reservations.get(id) === attemptId)) {
     reservations.delete(id);
@@ -33,6 +38,7 @@ beforeEach(() => {
   records.clear();
   reservations.clear();
   dispatched.clear();
+  recorded.clear();
   jest.spyOn(global, "fetch").mockImplementation(server);
   Object.defineProperty(globalThis, "window", { configurable: true, value: Object.assign(new EventTarget(), { localStorage: {
     getItem: (key: string) => records.get(key) ?? null,
@@ -53,6 +59,7 @@ it("retains one transaction across concurrent confirmations, save failure and pa
   expect(await Promise.all([submitFreezeBurn(transfer, walletStep(wallet)), submitFreezeBurn(transfer, walletStep(wallet))]))
     .toEqual([firstTxHash, firstTxHash]);
   expect(wallet).toHaveBeenCalledTimes(1);
+  expect(recorded.get(transfer.id)).toBe(firstTxHash);
   jest.resetModules();
   const reopened = await import("./pending-freeze-burn");
   expect(await reopened.submitFreezeBurn(transfer, walletStep(wallet))).toBe(firstTxHash);
@@ -101,6 +108,7 @@ it.each([
     throw result;
   });
   await expect(submitFreezeBurn(transfer, walletStep(send))).rejects.toBeInstanceOf(FreezeRecoveryRequired);
+  expect(recorded.has(transfer.id)).toBe(false);
   records.clear();
   jest.resetModules();
   const separateProfile = await import("./pending-freeze-burn");

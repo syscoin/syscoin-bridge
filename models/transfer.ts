@@ -10,6 +10,7 @@ export type Transfer = mongoose.Document &
     pendingOutboundBurnRaw?: string;
     freezeReservationId?: string;
     freezeAttemptId?: string;
+    freezeSubmittedHash?: string;
   };
 
 const TransferLogSchema = new mongoose.Schema<ITransferLog>({
@@ -26,6 +27,7 @@ const TransferLogSchema = new mongoose.Schema<ITransferLog>({
 
 const TransferHistoryEvidenceSchema = new mongoose.Schema<TransferHistoryEvidence>({
   sourceTransactionHash: { type: String, required: true },
+  payoutTransactionHash: String,
   nevmAddress: { type: String, required: true },
   utxoAddresses: { type: [String], required: true },
   utxoAccountHash: String,
@@ -88,6 +90,7 @@ const TransferSchema = new mongoose.Schema<Transfer>({
   pendingOutboundBurnRaw: { type: String, select: false },
   freezeReservationId: { type: String, select: false },
   freezeAttemptId: { type: String, select: false },
+  freezeSubmittedHash: { type: String, select: false },
   historyEvidence: {
     type: TransferHistoryEvidenceSchema,
     select: false,

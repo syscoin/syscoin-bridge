@@ -120,6 +120,15 @@ describe("transfer PATCH binding", () => {
     expect(response.setHeader).not.toHaveBeenCalled();
   });
 
+  it("returns 503 when the chain evidence provider is temporarily unavailable", async () => {
+    mockUpsertTransfer.mockRejectedValueOnce(new TransferValidationError("Provider unavailable", 503));
+    const request = { query: { id: "transfer-id" }, body: { id: "transfer-id" }, headers: {} } as unknown as NextApiRequest;
+    const response = createResponse();
+    await patchRequest(request, response);
+    expect(response.status).toHaveBeenCalledWith(503);
+    expect(response.setHeader).not.toHaveBeenCalled();
+  });
+
   it("returns 429 and Retry-After when a new transfer is over quota", async () => {
     mockUpsertTransfer.mockRejectedValueOnce(new TransferCreateLimitError(30));
     const request = {

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, jest } from "@jest/globals"
 import { ECPairFactory } from "ecpair";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import SponsorWalletService from "../sponsor-wallet";
+import { createP2mrPaymentInputVerifier } from "../p2mr-payment-signature";
 import SponsorUtxoReservation from "models/sponsor-utxo-reservation";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import paymentFixture from "./fixtures/pali-p2mr-sponsored-burn.json";
@@ -93,6 +94,20 @@ describe("mixed-owner sponsored PSBT signing", () => {
   const sponsorAddress = syscoinUtils.bitcoinjs.payments.p2wpkh({ pubkey: sponsor.publicKey, network }).address;
   const inputKey = (input: { hash: Uint8Array; index: number }) =>
     `${Buffer.from(input.hash).reverse().toString("hex")}:${input.index}`;
+
+  it("authenticates the unsigned transaction and prevouts once per P2MR verification pass", () => {
+    const psbt = paliBurn();
+    const index = psbt.data.inputs.findIndex((input: any) => input.finalScriptWitness);
+    const service = new SponsorWalletService() as any;
+    const witness = service.readWitnessStack(psbt.data.inputs[index].finalScriptWitness);
+    const decode = jest.spyOn(syscoinUtils.bitcoinjs.Transaction, "fromBuffer");
+    const verifyInput = createP2mrPaymentInputVerifier(psbt, true);
+    expect(verifyInput(index, witness)).toBe(true);
+    const decodes = decode.mock.calls.length;
+    expect(decodes).toBe(1 + psbt.txInputs.length);
+    expect(verifyInput(index, witness)).toBe(true);
+    expect(decode).toHaveBeenCalledTimes(decodes);
+  });
 
   it("prepares an address-funded burn and co-signs Pali's real payment witness", async () => {
     const wallet = paliBurn();

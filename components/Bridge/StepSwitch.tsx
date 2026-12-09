@@ -15,6 +15,9 @@ import BridgeStepGenerateProofs from "./Steps/GenerateProofs";
 import BridgeStepMintSysx from "./Steps/MintSysx";
 import BridgeStepSubmitProofs from "./Steps/SubmitProofs";
 import RecoverFreezeBurn from "./Steps/RecoverFreezeBurn";
+import ReceivedNevmPayout from "./Steps/ReceivedNevmPayout";
+import { isObservedPayoutFinalizing, passivelyCheckingPayout } from "utils/transfer-progress";
+import { TRANSFER_VIEW_ONLY_MESSAGE } from "utils/transfer-access";
 import { Alert } from "@mui/material";
 import { useTransfer } from "./context/TransferContext";
 import type { ConnectValidateDraft } from "./connect-validate-draft";
@@ -26,7 +29,16 @@ type BridgeStepSwitchProps = {
 const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
   onConnectValidateDraftChange,
 }) => {
-  const { transfer } = useTransfer();
+  const { transfer, watchingPayout } = useTransfer();
+  if (transfer.payoutTransactionHash && isObservedPayoutFinalizing(transfer)) {
+    return <ReceivedNevmPayout transactionHash={transfer.payoutTransactionHash} />;
+  }
+  if (passivelyCheckingPayout(transfer, watchingPayout)) {
+    return <Alert severity="info">Checking NEVM for the payout.</Alert>;
+  }
+  if (transfer.viewOnly && transfer.status !== COMMON_STATUS.COMPLETED) {
+    return <Alert severity="info">{TRANSFER_VIEW_ONLY_MESSAGE}</Alert>;
+  }
   if (transfer.type === "nevm-to-sys") {
     if (transfer.status === COMMON_STATUS.ERROR) {
       return transfer.freezeRecoveryAllowed === true

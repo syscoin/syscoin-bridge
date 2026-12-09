@@ -4,7 +4,12 @@ import { join } from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-let hash = "", mutation: any, options: any;
+import { TRANSFER_COLUMNS } from "components/Transfer/columns";
+import ReceivedNevmPayout from "./ReceivedNevmPayout";
+jest.mock("@contexts/useConstants", () => ({
+  useConstants: () => ({ constants: { explorer: { nevm: "https://explorer.example" } } }),
+}));
+let hash: string | null = null, mutation: any, options: any;
 const recover = jest.fn<any>(), mutate = jest.fn<any>(), cache = jest.fn<any>();
 const compiled = ts.transpileModule(readFileSync(join(__dirname, "RecoverFreezeBurn.tsx"), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
@@ -29,7 +34,7 @@ new Function("require", "exports", compiled)((name: string) => {
   };
   return require(name);
 }, componentExports);
-beforeEach(() => { jest.clearAllMocks(); hash = ""; });
+beforeEach(() => { jest.clearAllMocks(); hash = null; });
 describe("user existing-hash recovery control", () => {
   it("shows an explicitly non-signing path and disables invalid hashes", () => {
     const element = componentExports.default({ transferId: "transfer-1" });
@@ -37,12 +42,22 @@ describe("user existing-hash recovery control", () => {
     expect(element.props.children[2].props.disabled).toBe(true);
     expect(recover).not.toHaveBeenCalled();
   });
+  it("offers a private recorded hash without automatically verifying or submitting it", async () => {
+    const savedHash = `0x${"a".repeat(64)}`;
+    const element = componentExports.default({ transferId: "transfer-1", savedHash });
+    expect(renderToStaticMarkup(element)).toContain(savedHash);
+    expect(mutate).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
+    element.props.children[2].props.onClick();
+    await mutation();
+    expect(recover).toHaveBeenCalledWith("transfer-1", savedHash);
+  });
   it("submits only recovery and caches the returned transfer identity", async () => {
     hash = ` 0x${"a".repeat(64)} `;
     const element = componentExports.default({ transferId: "transfer-1" });
     expect(element.props.children[2].props.disabled).toBe(false);
     element.props.children[2].props.onClick(); expect(mutate).toHaveBeenCalledTimes(1);
-    await mutation(); expect(recover).toHaveBeenCalledWith("transfer-1", hash.trim());
+    await mutation(); expect(recover).toHaveBeenCalledWith("transfer-1", hash!.trim());
     const result = { id: "transfer-1", status: "mint-sysx" }; options.onSuccess(result);
     expect(cache).toHaveBeenCalledWith(["transfer", "transfer-1"], result);
   });
@@ -50,6 +65,7 @@ describe("user existing-hash recovery control", () => {
 
 describe("freeze controls while recovery is pending", () => {
   const freeze = jest.fn<any>();
+  const refetchQueries = jest.fn();
   let count = 0, signError = false, freezeAttemptPending = false;
   let pendingHash: string | undefined;
   const code = ts.transpileModule(readFileSync(join(__dirname, "FreezeAndBurnSys.tsx"), "utf8"), {
@@ -57,7 +73,8 @@ describe("freeze controls while recovery is pending", () => {
   }).outputText;
   const freezeExports: any = {};
   new Function("require", "exports", code + "\nexports.TestFreeze = FreezeAndBurn;")((name: string) => {
-    if (name === "react-query") return { useIsMutating: () => count, useQueryClient: () => ({ isMutating: () => count }) };
+    if (name === "react-query") return { useIsMutating: () => count, useQueryClient: () => ({ isMutating: () => count, refetchQueries }) };
+    if (name === "@contexts/ConnectedWallet/NEVMProvider") return { useNEVM: () => ({ expectedChainId: "0x39" }) };
     if (name === "../context/TransferContext") return { useTransfer: () => ({ transfer: { id: "transfer-1", logs: [], freezeAttemptPending }, saveTransfer: jest.fn() }) };
     if (name === "../hooks/useFreezeAndBurn") return { useFreezeAndBurn: () => ({ mutate: freeze, isError: signError, pendingHash, isLoading: false, error: "RPC disconnected" }) };
     if (name === "../pending-freeze-burn") return require("../pending-freeze-burn");
@@ -80,9 +97,16 @@ describe("freeze controls while recovery is pending", () => {
   it.each([false, true])("offers only recovery for a server-recorded attempt (sign error=%s)", error => {
     freezeAttemptPending = true; signError = error;
     const element = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
-    expect(renderToStaticMarkup(element)).toContain("Check wallet activity");
-    expect(renderToStaticMarkup(element)).not.toContain("<button");
-    expect(element.props.children[1].props.transferId).toBe("transfer-1");
+    const html = renderToStaticMarkup(element);
+    expect(html).toContain("Do not confirm another freeze");
+    expect(html).toContain("NEVM chain ID");
+    expect(html).toContain("Check saved status");
+    expect(html).not.toContain(">Confirm<");
+    expect(html).not.toContain(">Retry<");
+    expect(element.props.children[3].props.transferId).toBe("transfer-1");
+    element.props.children[2].props.onClick();
+    expect(refetchQueries).toHaveBeenCalledWith(["transfer", "transfer-1"], { exact: true });
+    expect(freeze).not.toHaveBeenCalled();
     pendingHash = "0x" + "12".repeat(32); signError = false;
     expect(renderToStaticMarkup(freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" })))
       .toContain("Resume submitted burn");
@@ -99,19 +123,74 @@ describe("persisted error recovery routing", () => {
   const recover = () => null;
   const steps = new Map<string, () => null>();
   let transfer: any;
+  let watchingPayout: boolean;
+  beforeEach(() => { watchingPayout = false; });
   const code = ts.transpileModule(readFileSync(join(__dirname, "../StepSwitch.tsx"), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
   const switchExports: any = {};
   new Function("require", "exports", code)((name: string) => {
-    if (name === "./context/TransferContext") return { useTransfer: () => ({ transfer }) };
+    if (name === "./context/TransferContext") return { useTransfer: () => ({ transfer, watchingPayout }) };
     if (name === "./Steps/RecoverFreezeBurn") return { __esModule: true, default: recover };
+    if (name === "./Steps/ReceivedNevmPayout") return { __esModule: true, default: ReceivedNevmPayout };
     if (name.startsWith("./Steps/")) {
       if (!steps.has(name)) steps.set(name, () => null);
       return { __esModule: true, default: steps.get(name) };
     }
     return require(name);
   }, switchExports);
+  it.each([false, true])("shows an included payout and its explorer link without wallet or save controls (viewOnly=%s)", (viewOnly) => {
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing",
+      payoutTransactionHash: `0x${"a".repeat(64)}`, viewOnly, logs: [] };
+    const received = switchExports.default({});
+    expect(received.type).toBe(ReceivedNevmPayout);
+    const html = renderToStaticMarkup(received);
+    expect(html).toContain(">Received<");
+    expect(html).toContain(`href="https://explorer.example/tx/${transfer.payoutTransactionHash}"`);
+    expect(html).not.toContain("View only");
+    expect(html).not.toContain("<button");
+    transfer = { ...transfer, status: "completed" };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/CompleteSysToNevm"));
+  });
+
+  it("links Received in history only while a payout is observed", () => {
+    const row = { type: "sys-to-nevm", status: "finalizing", payoutTransactionHash: `0x${"a".repeat(64)}` };
+    const renderStatus = TRANSFER_COLUMNS.find((column) => column.field === "status")!.renderCell!;
+    const html = (current: typeof row | Omit<typeof row, "payoutTransactionHash">) =>
+      renderToStaticMarkup(renderStatus({ row: current, value: current.status } as any) as React.ReactElement);
+    expect(html(row)).toContain(`href="https://explorer.example/tx/${row.payoutTransactionHash}"`);
+    expect(html(row)).toContain(">Received<");
+    expect(html({ type: "sys-to-nevm", status: "submit-proofs" })).not.toContain("href=");
+    expect(html({ type: "sys-to-nevm", status: "finalizing" })).not.toContain(">Received<");
+  });
+
+  it("preserves the wallet's confirmation screen for an ordinary proof submission", () => {
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing", logs: [] };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/ConfirmNEVMTransaction"));
+  });
+
+  it("keeps read-only orphans passive and retains the submitted proof's explicit wallet action for its owner", () => {
+    watchingPayout = true;
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "submit-proofs", viewOnly: true, logs: [] };
+    const html = renderToStaticMarkup(switchExports.default({}));
+    expect(html).toContain("Checking NEVM for the payout");
+    expect(html).not.toContain("<button");
+    transfer = { ...transfer, viewOnly: false };
+    expect(switchExports.default({}).type).toBe(steps.get("./Steps/SubmitProofs"));
+    transfer = { ...transfer, status: "finalizing" };
+    expect(renderToStaticMarkup(switchExports.default({}))).toContain("Checking NEVM for the payout");
+  });
+
+  it("keeps a previously observed orphan off screen even when the owner has a saved proof hash", () => {
+    watchingPayout = true;
+    transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing", logs: [
+      { status: "submit-proofs", payload: { data: { hash: `0x${"b".repeat(64)}` } } },
+    ] };
+    expect(renderToStaticMarkup(switchExports.default({}))).toContain("Checking NEVM for the payout");
+    transfer.viewOnly = true;
+    expect(renderToStaticMarkup(switchExports.default({}))).toContain("Checking NEVM for the payout");
+  });
+
   it("offers only recovery, not new signing, for a persisted NEVM error", () => {
     transfer = { type: "nevm-to-sys", status: "error", id: "transfer-1", logs: [], freezeRecoveryAllowed: true };
     const element = switchExports.default({});

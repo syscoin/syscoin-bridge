@@ -1,3 +1,4 @@
+import { TransferAccessError } from "utils/transfer-access";
 import { ITransfer } from "@contexts/Transfer/types";
 import { useMutation } from "react-query";
 import {
@@ -39,10 +40,8 @@ const useSyscoinSubmitProofs = (
         if (res.ok) {
           return res.json();
         }
+        if (res.status === 401) throw new TransferAccessError(transfer.id);
         const error = await res.json();
-        if (res.status === 401) {
-          throw new TransferSigningIntentError(error.message ?? "Transfer write is not authorized");
-        }
         if (error.code === PROOF_BLOCK_PENDING_CODE) {
           throw new ProofBlockPendingError(error.message, error.retryAfterMs);
         }
@@ -59,6 +58,7 @@ const useSyscoinSubmitProofs = (
     {
       onSuccess,
       retry: (failureCount, error) =>
+        !(error instanceof TransferAccessError) &&
         !(error instanceof TransferSigningIntentError) &&
         !(error instanceof ProofSponsorshipUnavailableError) &&
         !isProofBlockPendingError(error) &&

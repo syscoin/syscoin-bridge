@@ -64,6 +64,23 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
     await expect(reloaded.updateFreezeAttempt(transfer.id, "cancel", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
   });
 
+  it("keeps a private recovery hint without granting progress or releasing the attempt", async () => {
+    const hash = "0x" + "ea".repeat(32);
+    await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
+    await expect(service.updateFreezeAttempt(transfer.id, "record", first, token, hash)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await service.updateFreezeAttempt(transfer.id, "dispatch", first, token);
+    await expect(service.updateFreezeAttempt(transfer.id, "record", second, token, hash)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await service.updateFreezeAttempt(transfer.id, "record", first, token, hash);
+    await service.updateFreezeAttempt(transfer.id, "record", first, token, hash);
+    await expect(service.updateFreezeAttempt(transfer.id, "record", first, token, "0x" + "ad".repeat(32))).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await expect(service.updateFreezeAttempt(transfer.id, "cancel", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    const reloaded = new TransferService();
+    const authorized = await reloaded.getTransfer(transfer.id, token);
+    expect(authorized).toMatchObject({ status: "freeze-burn-sys", logs: [], freezeAttemptPending: true, freezeSubmittedHash: hash });
+    expect(authorized).not.toHaveProperty("freezeAttemptId");
+    await expect(reloaded.getAuthorizedTransfer(transfer.id, "wrong")).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
+  });
+
   it("invalidates delayed dispatch when the owner cancels before dispatch is recorded", async () => {
     await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
     await expect(service.updateFreezeAttempt(transfer.id, "cancel", second, token)).rejects.toBeInstanceOf(TransferWriteConflictError);

@@ -52,9 +52,7 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
   });
   const allowChange = transfer.status === "initialize";
   let gasBalance = balance.data ?? 0;
-  const { version } = usePaliWallet();
-  const isV2 = version === "v2";
-  const { isBitcoinBased, supportsPartialUtxoSigning } = usePaliWalletV2();
+  const { supportsPartialUtxoSigning } = usePaliWalletV2();
   const { isEnabled } = useFeatureFlags();
   if (isNaN(gasBalance)) {
     gasBalance = 0;
@@ -93,7 +91,7 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
     if (
       !sysxBalance.isFetched ||
       !transfer.utxoAddress ||
-      (isV2 && !isBitcoinBased)
+      transfer.type !== "sys-to-nevm"
     ) {
       return;
     }
@@ -102,10 +100,7 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
 
     const sysxIsInvalid = sysxBalance.isError || emptySysxBalance;
 
-    if (
-      (sysxIsInvalid || transfer.type === "nevm-to-sys") &&
-      setSelectedAsset
-    ) {
+    if (sysxIsInvalid && setSelectedAsset) {
       setSelectedAsset("sys");
     }
   }, [
@@ -115,8 +110,6 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
     sysxBalance.isFetched,
     transfer.utxoAddress,
     transfer.type,
-    isBitcoinBased,
-    isV2,
   ]);
 
   return (
@@ -128,7 +121,7 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
           sysBalanceText
         ) : (
           <Select
-            value={selectedAsset}
+            value={selectedAsset ?? "none"}
             onChange={handleChange}
             disabled={Boolean(faucetLink)}
           >

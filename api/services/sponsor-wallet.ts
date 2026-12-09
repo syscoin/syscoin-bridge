@@ -21,7 +21,7 @@ import { getUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { TransactionConfig } from "web3-core";
 import { BridgeActivationError, checkBridgeDepositAccount, checkBridgeMintPayout } from "./bridge-activation";
 import { getConfirmedUtxoBroadcastConflict } from "./sponsor-utxo-conflict";
-import { verifyP2mrPaymentInput } from "./p2mr-payment-signature";
+import { createP2mrPaymentInputVerifier, type P2mrPaymentInputVerifier } from "./p2mr-payment-signature";
 import { assertMatchingPaymentAddress, isP2mrPaymentAddress } from "utils/utxo-account";
 export { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 
@@ -1193,13 +1193,14 @@ export class SponsorWalletService {
 
   private validatePreparedUserSignatures(psbt: any, sponsorKey: string) {
     const copy = psbt.clone();
+    const verifyPaymentInput = createP2mrPaymentInputVerifier(copy, process.env.IS_TESTNET === "true");
     copy.txInputs.forEach((input: { hash: Uint8Array; index: number }, index: number) => {
       if (this.psbtInputKey(input) === sponsorKey) return;
       const metadata = copy.data.inputs[index];
       if (!metadata.finalScriptSig && !metadata.finalScriptWitness) {
         copy.finalizeInput(index);
       }
-      if (!this.validateFinalizedInput(copy, index)) {
+      if (!this.validateFinalizedInput(copy, index, verifyPaymentInput)) {
         throw new Error("Sponsored UTXO transaction has an invalid user signature");
       }
     });
@@ -1241,13 +1242,12 @@ export class SponsorWalletService {
     return stack;
   }
 
-  private validateFinalizedInput(psbt: any, inputIndex: number) {
+  private validateFinalizedInput(psbt: any, inputIndex: number, verifyPaymentInput: P2mrPaymentInputVerifier) {
     const metadata = psbt.data.inputs[inputIndex];
     const script = metadata.witnessUtxo?.script ?? (metadata.nonWitnessUtxo &&
       syscoinUtils.bitcoinjs.Transaction.fromBuffer(metadata.nonWitnessUtxo).outs[psbt.txInputs[inputIndex].index]?.script);
     if (script?.length === 34 && script[0] === 0x52 && script[1] === 32) {
-      return Boolean(metadata.finalScriptWitness && verifyP2mrPaymentInput(psbt, inputIndex,
-        this.readWitnessStack(metadata.finalScriptWitness), process.env.IS_TESTNET === "true"));
+      return Boolean(metadata.finalScriptWitness && verifyPaymentInput(inputIndex, this.readWitnessStack(metadata.finalScriptWitness)));
     }
     const clone = psbt.clone();
     const validator = (
@@ -1303,8 +1303,9 @@ export class SponsorWalletService {
       sponsorWif,
       getUtxoNetwork()
     );
+    const verifyPaymentInput = createP2mrPaymentInputVerifier(signed, process.env.IS_TESTNET === "true");
     for (let index = 0; index < signed.txInputs.length; index += 1) {
-      if (!this.validateFinalizedInput(signed, index)) {
+      if (!this.validateFinalizedInput(signed, index, verifyPaymentInput)) {
         throw new Error("Sponsored UTXO transaction has an invalid signature");
       }
     }

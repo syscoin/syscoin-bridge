@@ -118,7 +118,7 @@ describe("transfer signing intent", () => {
   it("blocks wallet actions when the current browser has no valid capability", async () => {
     fetchMock.mockResolvedValue(response({}, 401));
 
-    await expect(runBurn()).rejects.toThrow("browser where it was started");
+    await expect(runBurn()).rejects.toMatchObject({ name: "TransferAccessError", transferId: publicTransfer.id });
     expect(mockBuildBurn).not.toHaveBeenCalled();
     expect(mockSendTransaction).not.toHaveBeenCalled();
   });

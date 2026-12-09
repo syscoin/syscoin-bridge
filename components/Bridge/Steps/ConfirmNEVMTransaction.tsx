@@ -1,10 +1,11 @@
-import { ITransferLog, TransferStatus } from "@contexts/Transfer/types";
+import { COMMON_STATUS, ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 import { useTransfer } from "../context/TransferContext";
 import { Alert, CircularProgress, Link } from "@mui/material";
-import { useNevmTransaction } from "../hooks/useNevmTransaction";
+import { useNevmTransferConfirmation } from "../hooks/useNevmTransaction";
 import { useEffect } from "react";
 import NEVMStepWrapper from "../NEVMStepWrapepr";
 import { useConstants } from "@contexts/useConstants";
+import ReceivedNevmPayout from "./ReceivedNevmPayout";
 
 type Props = {
   successStatus: TransferStatus;
@@ -28,12 +29,24 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
 
   const sourceTxHash = sourceLog?.payload.data.hash;
 
-  const { data, isFetched } = useNevmTransaction(sourceTxHash, {
+  const isPayout = successStatus === COMMON_STATUS.COMPLETED;
+  const query = useNevmTransferConfirmation(sourceTxHash, {
     refetch: true,
+    finalizedPayout: isPayout ? {
+      manager: constants?.contracts.ecr20ManagerContract.address,
+      relay: constants?.contracts.relayContract.address,
+      sourceBurn: transfer.logs.find((log) => log.status === "burn-sysx" && typeof log.payload?.data?.tx === "string")?.payload.data.tx,
+      recipient: transfer.nevmAddress,
+      amount: transfer.amount,
+    } : undefined,
   });
+  // The server can invalidate an observed payout while this wallet step is unmounted.
+  const confirmation = isPayout && !(query.isFetchedAfterMount && query.isSuccess) ? undefined : query.data;
+  const confirmedReceipt = confirmation?.confirmedReceipt;
+  const isFetched = query.isFetched;
 
   useEffect(() => {
-    if (!isFetched || !data) {
+    if (!isFetched || !confirmedReceipt) {
       return;
     }
     const updatedLogs: ITransferLog[] = [
@@ -41,17 +54,20 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
       {
         date: Date.now(),
         payload: {
-          data,
+          data: confirmedReceipt,
           message: "Confirm NEVM Transaction",
         },
         status: transfer.status,
       },
     ];
     saveTransfer({ ...transfer, logs: updatedLogs, status: successStatus });
-  }, [data, isFetched, saveTransfer, transfer, successStatus]);
+  }, [confirmedReceipt, isFetched, saveTransfer, transfer, successStatus]);
 
   if (!sourceTxHash) {
     return <Alert severity="error">{invalidStateMessage}</Alert>;
+  }
+  if (confirmation?.receivedPayoutHash) {
+    return <ReceivedNevmPayout transactionHash={confirmation.receivedPayoutHash} />;
   }
 
   return (

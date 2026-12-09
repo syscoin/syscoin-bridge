@@ -1,4 +1,5 @@
 import { NextApiRequest, NextApiResponse } from "next";
+import { ERC20_MANAGER_CONTRACT_ADDRESS } from "@constants";
 import { applyApiCors } from "utils/api/cors";
 import {
   isSyscoinTestnetHost,
@@ -40,7 +41,7 @@ function handler(req: NextApiRequest, res: NextApiResponse) {
     contracts: {
       relayContract: { address: process.env.RELAY_CONTRACT_ADDRESS },
       ecr20ManagerContract: {
-        address: process.env.ERC20_MANAGER_CONTRACT_ADDRESS,
+        address: ERC20_MANAGER_CONTRACT_ADDRESS,
       },
     },
     rpc: {

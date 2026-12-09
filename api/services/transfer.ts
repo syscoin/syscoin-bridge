@@ -18,6 +18,7 @@ import {
   assertValidTransferPayload,
   TransferValidationError,
 } from "./transfer-validation";
+import { applyObservedPayout, canObserveProofPayout, reconcileObservedPayouts } from "./observed-proof-payout";
 import { assertTransferCompleted } from "./transfer-completion";
 import {
   canonicalizeTransferProgress,
@@ -119,7 +120,9 @@ const projectTransfer = (transfer: unknown, options: {
     typeof transfer.toObject === "function"
       ? transfer.toObject()
       : { ...(transfer as Record<string, unknown>) };
-  const logs: ITransferLog[] = Array.isArray(source.logs) ? source.logs : [];
+  delete source.payoutLookupAvailable;
+  if (canObserveProofPayout(source)) source.payoutLookupAvailable = true;
+  const logs: ITransferLog[] = !options.summary && Array.isArray(source.logs) ? source.logs : [];
   source.logs = logs;
   if (source.paymentCommitment === null) delete source.paymentCommitment;
   // Only persisted server data may supply the hidden progress checkpoint.
@@ -134,6 +137,10 @@ const projectTransfer = (transfer: unknown, options: {
   delete source.progressStatus;
   const historyEvidence: TransferHistoryEvidence | undefined = source.historyEvidence;
   source.historyPublic = Boolean(historyEvidence?.sourceTransactionHash);
+  delete source.payoutTransactionHash;
+  if (!options.summary && source.status === COMMON_STATUS.COMPLETED && historyEvidence?.payoutTransactionHash) {
+    source.payoutTransactionHash = historyEvidence.payoutTransactionHash;
+  }
   if (historyEvidence && !options.privateAccount && !options.diagnostics &&
       !historyEvidence.utxoAddresses.includes(source.utxoAddress)) {
     source.utxoAddress = historyEvidence.utxoAddresses[0];
@@ -141,8 +148,13 @@ const projectTransfer = (transfer: unknown, options: {
   delete source.historyEvidence;
   delete source.pendingOutboundBurnRaw;
   delete source.freezeAttemptPending;
+  const submittedHash = source.freezeSubmittedHash;
+  delete source.freezeSubmittedHash;
   if (options.diagnostics && source.freezeAttemptId && continuation.status === ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS) {
     source.freezeAttemptPending = true;
+    if (typeof submittedHash === "string" && /^0x[0-9a-f]{64}$/.test(submittedHash)) {
+      source.freezeSubmittedHash = submittedHash;
+    }
   }
   delete source.freezeReservationId;
   delete source.freezeAttemptId;
@@ -190,12 +202,14 @@ export class TransferService {
     const transfers = await TransferModel.find({
       $or: queryConstraints,
       ...(params.version ? { version: params.version } : {}),
-    }).select("-logs -utxoXpub +progressStatus +historyEvidence")
+    }).select("id type status amount createdAt updatedAt utxoAddress nevmAddress version agreedToTerms useSysx utxoAssetType " +
+      "__v progressStatus historyEvidence logs.status logs.payload.data.nevm_blockhash logs.payload.data.hash")
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * TRANSFER_HISTORY_PAGE_SIZE)
       .limit(TRANSFER_HISTORY_PAGE_SIZE + 1)
       .maxTimeMS(2500);
-    return transfers.map((transfer) => projectTransfer(transfer, { summary: true }));
+    const payouts = await reconcileObservedPayouts(transfers.slice(0, TRANSFER_HISTORY_PAGE_SIZE));
+    return transfers.map((transfer) => applyObservedPayout(projectTransfer(transfer, { summary: true }), payouts.get(transfer.id), true));
   }
 
   async getTransfer(id: string, writeTokens?: WriteTokenCandidates): Promise<ITransfer> {
@@ -204,7 +218,7 @@ export class TransferService {
     }
     const transfer = await TransferModel.findOne({ id: { $eq: id } }).select(
       writeTokens?.length
-        ? "+progressStatus +historyEvidence +writeTokenHash +freezeAttemptId"
+        ? "+progressStatus +historyEvidence +writeTokenHash +freezeAttemptId +freezeSubmittedHash"
         : "+progressStatus +historyEvidence"
     );
 
@@ -217,7 +231,8 @@ export class TransferService {
     if (!diagnostics && !transfer.historyEvidence?.sourceTransactionHash) {
       throw new TransferNotFoundError();
     }
-    return projectTransfer(transfer, { diagnostics });
+    const payouts = await reconcileObservedPayouts([transfer]);
+    return { ...applyObservedPayout(projectTransfer(transfer, { diagnostics }), payouts.get(transfer.id)), viewOnly: !diagnostics };
   }
 
   async getAuthorizedTransfer(
@@ -225,7 +240,7 @@ export class TransferService {
     writeTokens?: WriteTokenCandidates
   ): Promise<ITransfer> {
     const transfer = await TransferModel.findOne({ id: { $eq: id } }).select(
-      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId"
+      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId +freezeSubmittedHash"
     );
 
     if (!transfer) throw new TransferNotFoundError();
@@ -243,7 +258,7 @@ export class TransferService {
     return authorized;
   }
 
-  async updateFreezeAttempt(id: string, action: "reserve" | "dispatch" | "cancel", attemptId: string, writeTokens?: WriteTokenCandidates) {
+  async updateFreezeAttempt(id: string, action: "reserve" | "dispatch" | "cancel" | "record", attemptId: string, writeTokens?: WriteTokenCandidates, submittedHash?: string) {
     const transfer = await this.getAuthorizedTransfer(id, writeTokens);
     const freezeStatus = ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS;
     if (transfer.version !== "v2" || transfer.type !== "nevm-to-sys" ||
@@ -267,9 +282,20 @@ export class TransferService {
       case "cancel":
         filter = { $or: [
           { ...undispatched, freezeReservationId: attemptId },
-          { freezeAttemptId: attemptId },
+          { freezeAttemptId: attemptId, freezeSubmittedHash: { $exists: false } },
         ] };
         update = { $unset: { freezeAttemptId: 1, freezeReservationId: 1 } };
+        break;
+      case "record":
+        if (typeof submittedHash !== "string" || !/^0x[0-9a-f]{64}$/.test(submittedHash)) {
+          throw new TransferValidationError("Invalid freeze submission transaction hash.");
+        }
+        // A wallet response is a locator, not a verified receipt. Allow the
+        // same attempt/hash again, but never replace a different hash or unlock it.
+        filter = { freezeAttemptId: attemptId, $or: [
+          { freezeSubmittedHash: { $exists: false } }, { freezeSubmittedHash: submittedHash },
+        ] };
+        update = { $set: { freezeSubmittedHash: submittedHash } };
         break;
       default:
         throw new TransferValidationError("Unknown freeze attempt action.");
@@ -369,7 +395,7 @@ export class TransferService {
   ): Promise<TransferWriteResult> {
     assertValidTransferPayload(transfer);
     const existing = await TransferModel.findOne({ id: transfer.id }).select(
-      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId"
+      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId +freezeSubmittedHash"
     );
 
     if (!existing) {
@@ -445,7 +471,13 @@ export class TransferService {
         : evidence;
     }, hex => { pendingOutboundBurnRaw = hex; });
     if (transfer.status === COMMON_STATUS.COMPLETED) {
-      await assertTransferCompleted(transfer);
+      const settlement = existing.historyEvidence?.payoutTransactionHash;
+      if (settlement && historyEvidence && historyEvidence.sourceTransactionHash === existing.historyEvidence?.sourceTransactionHash) {
+        historyEvidence.payoutTransactionHash = settlement;
+        await assertTransferCompleted(transfer, settlement);
+      } else {
+        await assertTransferCompleted(transfer);
+      }
     }
     await this.updateSponsorStatuses(transfer.logs);
     const unset: Record<string, 1> = {};
@@ -468,7 +500,7 @@ export class TransferService {
         ...(Object.keys(unset).length ? { $unset: unset } : {}),
         $inc: { __v: 1 },
       },
-      { new: true, ...(existing.freezeAttemptId && { select: "+freezeAttemptId" }) }
+      { new: true, ...(existing.freezeAttemptId && { select: "+freezeAttemptId +freezeSubmittedHash" }) }
     );
     if (!updatedTransfer) {
       throw new TransferWriteConflictError();

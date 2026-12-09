@@ -2,6 +2,7 @@ import { describe, expect, it, jest } from "@jest/globals";
 
 import {
   clearConnectValidateDraft,
+  getSelectedSourceAsset,
   readConnectValidateDraft,
   writeConnectValidateDraft,
 } from "./connect-validate-draft";
@@ -14,6 +15,20 @@ const createStorage = () => {
     removeItem: jest.fn((key: string) => values.delete(key)),
   };
 };
+
+describe("transfer source asset", () => {
+  it.each([undefined, "none", "sys", "sysx"])(
+    "uses native SYS for NEVM spending with UTXO draft selection %s",
+    (selection) => expect(getSelectedSourceAsset("nevm-to-sys", selection)).toBe("sys")
+  );
+
+  it.each([undefined, "none", "sys", "sysx"])(
+    "requires a spendable asset for UTXO spending with selection %s",
+    (selection) => expect(getSelectedSourceAsset("sys-to-nevm", selection)).toBe(
+      selection === "none" ? undefined : selection
+    )
+  );
+});
 
 describe("connect and validate draft storage", () => {
   it("restores both wallet selections together", () => {

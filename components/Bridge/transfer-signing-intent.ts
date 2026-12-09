@@ -1,3 +1,4 @@
+import { TransferAccessError } from "utils/transfer-access";
 import type { ITransfer } from "@contexts/Transfer/types";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getTransferWriteToken } from "utils/transfer-write-token";
@@ -78,9 +79,7 @@ export const verifyTransferSigningIntent = async (
   });
 
   if (response.status === 401) {
-    throw new TransferSigningIntentError(
-      "Open this transfer in the browser where it was started to continue."
-    );
+    throw new TransferAccessError(expected.id);
   }
   if (response.status === 404 || response.status === 409) {
     throw staleIntent();

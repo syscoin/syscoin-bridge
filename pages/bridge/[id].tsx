@@ -40,6 +40,7 @@ import BridgeTransferSwitchTypeCard from "components/Bridge/TransferSwitchTypeCa
 import BridgeNewTransferButton from "components/Bridge/NewTransferButton";
 import BridgeLoading from "components/Bridge/Loading";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
+import { isNevmPayoutSubmitted } from "utils/transfer-progress";
 
 const getDraftAmount = (amount?: string) => {
   if (amount === undefined) return undefined;
@@ -55,7 +56,7 @@ const getDraftAmount = (amount?: string) => {
 const NewTransferButton = () => {
   const { transfer } = useTransfer();
 
-  if (transfer.status !== "completed") {
+  if (transfer.status !== COMMON_STATUS.COMPLETED && !isNevmPayoutSubmitted(transfer)) {
     return null;
   }
 

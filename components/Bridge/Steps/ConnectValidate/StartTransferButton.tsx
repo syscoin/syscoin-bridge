@@ -11,6 +11,7 @@ import {
   useUtxoBalanceBaseUnits,
 } from "utils/balance-hooks";
 import { useFeatureFlags } from "../../hooks/useFeatureFlags";
+import { getSelectedSourceAsset } from "../../connect-validate-draft";
 import { useConstants } from "@contexts/useConstants";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
@@ -45,7 +46,8 @@ export const ConnectValidateStartTransferButton: React.FC<{
   const nevmAddress = watch("nevmAddress");
   const utxoXpub = watch("utxoXpub");
   const utxoAssetType = watch("utxoAssetType");
-  const useSysx = utxoAssetType === "sysx";
+  const sourceAsset = getSelectedSourceAsset(transfer.type, utxoAssetType);
+  const useSysx = sourceAsset === "sysx";
   const amount = watch("amount");
   const utxoBalance = useUtxoBalanceBaseUnits(utxoXpub);
   const sysxBalance = useUtxoBalanceBaseUnits(utxoXpub, {
@@ -109,7 +111,7 @@ export const ConnectValidateStartTransferButton: React.FC<{
     isValidUtxoAccount(utxoXpub, isTestnet, utxoAddress) &&
     !isUtxoNotEnoughGas &&
     !isSysxNotEnoughBalance &&
-    utxoAssetType !== undefined;
+    sourceAsset !== undefined;
 
   const isNevmValid =
     isValidEthereumAddress(nevmAddress) &&

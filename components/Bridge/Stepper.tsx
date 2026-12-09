@@ -2,6 +2,7 @@ import { Step, StepLabel, Stepper } from "@mui/material";
 import { nevmToSysSteps, sysToNevmSteps } from "./contants/steps";
 import { useTransfer } from "./context/TransferContext";
 import {
+  COMMON_STATUS,
   ETH_TO_SYS_TRANSFER_STATUS,
   SYS_TO_ETH_TRANSFER_STATUS,
 } from "@contexts/Transfer/types";
@@ -46,7 +47,7 @@ const SYSToNEVMStepper: React.FC<{ activeStep: number }> = ({ activeStep }) => {
         <StepLabel>Submit Proof</StepLabel>
       </Step>
       <Step key="Completed">
-        <StepLabel>Complete</StepLabel>
+        <StepLabel>Receive SYS</StepLabel>
       </Step>
     </Stepper>
   );
@@ -77,10 +78,9 @@ const BridgeStepper: React.FC = () => {
     modifiedStatus = SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS;
   } else if (modifiedStatus === "confirm-burn-sysx") {
     modifiedStatus = SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX;
-  } else if (
-    modifiedStatus === "finalizing" ||
-    modifiedStatus === "generate-proofs"
-  ) {
+  } else if (modifiedStatus === "finalizing") {
+    modifiedStatus = COMMON_STATUS.COMPLETED;
+  } else if (modifiedStatus === "generate-proofs") {
     modifiedStatus = SYS_TO_ETH_TRANSFER_STATUS.SUBMIT_PROOFS;
   }
 

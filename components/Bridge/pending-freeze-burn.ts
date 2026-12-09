@@ -32,19 +32,20 @@ export class FreezeRecoveryRequired extends Error {
   }
 }
 
-async function updateAttempt(id: string, action: "reserve" | "dispatch" | "cancel", attemptId: string, keepalive = false): Promise<void> {
+async function updateAttempt(id: string, action: "reserve" | "dispatch" | "cancel" | "record", attemptId: string, keepalive = false, submittedHash?: string): Promise<void> {
   const token = getTransferWriteToken(id);
   const response = await fetch(`/api/transfer/${encodeURIComponent(id)}/freeze-attempt`, {
     method: "POST", credentials: "same-origin", redirect: "error", keepalive,
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ action, attemptId }),
+    ...(action === "record" ? { signal: AbortSignal.timeout(5000) } : {}),
+    body: JSON.stringify({ action, attemptId, submittedHash }),
   });
   if (response.status === 409) {
     if (action === "reserve") throw new FreezeRecoveryRequired();
     if (action === "dispatch") throw new Error("Another page took over the freeze request. Refresh the transfer.");
   }
   const data = await response.json();
-  const field = { reserve: "reserved", dispatch: "dispatched", cancel: "cancelled" }[action];
+  const field = { reserve: "reserved", dispatch: "dispatched", cancel: "cancelled", record: "recorded" }[action];
   if (!response.ok || data?.[field] !== true) {
     throw new Error(data?.message || "Unable to verify the freeze request with the bridge.");
   }
@@ -106,6 +107,9 @@ export function submitFreezeBurn(
     pending.set(id, hash);
     try { window.localStorage.setItem(storageKey(id), hash); }
     catch { /* The in-memory reference still lets the open transfer save and retry. */ }
+    // Persist the known hash before handing it to the normal progress writer.
+    // A request failure cannot reopen signing or change the returned hash.
+    await updateAttempt(id, "record", attemptId, true, hash).catch(() => undefined);
     return hash;
   };
   // When supported, serialize wallet requests for this transfer across tabs.

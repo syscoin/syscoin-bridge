@@ -20,9 +20,12 @@ let mutation: Record<string, unknown>;
 let mutationOptions: any;
 let loadTransfer: () => Promise<unknown>;
 let transferReadError: unknown;
+let refetchInterval: (detail?: unknown) => number | false;
 let saveTransfer: (transfer: unknown) => Promise<unknown>;
 let cachedTransfer: unknown;
 const creationCache = { current: undefined as unknown };
+const payoutWatch = { current: { query: undefined as object | undefined, ids: new Set<string>() } };
+let detailQuery: { state: { error?: unknown } };
 const persisted = { id: "transfer-1", status: "finalizing", logs: [] };
 const pending = { ...persisted, status: "completed", logs: [{ transactionHash: "confirmed" }] };
 const newTransfer = { ...persisted, status: "initialize" };
@@ -55,7 +58,7 @@ const compiled = ts.transpileModule(source, {
 const componentExports: Record<string, any> = {};
 const testRequire = (name: string): unknown => {
   if (name === "react") return {
-    ...React, useState: () => [retrying, mockSetRetrying], useRef: () => creationCache,
+    ...React, useState: () => [retrying, mockSetRetrying], useRef: (initial: unknown) => initial ? payoutWatch : creationCache,
     useEffect: (effect: () => void) => effect(),
   };
   if (name === "../pending-native-conversion") return { clearPendingNativeConversion: mockClearPending };
@@ -69,8 +72,9 @@ const testRequire = (name: string): unknown => {
     requestTransferCreationAuthorization: mockAuthorizeCreation,
   };
   if (name === "react-query") return {
-    useQuery: (_key: unknown, options: { queryFn: typeof loadTransfer }) => {
+    useQuery: (_key: unknown, options: { queryFn: typeof loadTransfer; refetchInterval: (detail: unknown, query: typeof detailQuery) => number | false }) => {
       loadTransfer = options.queryFn;
+      refetchInterval = (detail) => options.refetchInterval(detail, detailQuery);
       return { data: cachedTransfer, error: transferReadError, refetch: mockRefetch };
     },
     useQueryClient: () => ({ setQueryData: mockSetQueryData }),
@@ -103,6 +107,8 @@ describe("transfer save recovery", () => {
     retrying = false;
     transferReadError = undefined;
     creationCache.current = undefined;
+    payoutWatch.current = { query: undefined, ids: new Set() };
+    detailQuery = { state: {} };
     cachedTransfer = persisted;
     mockGetWriteToken.mockReset();
     mockCreateWriteToken.mockReturnValue("new-capability");
@@ -110,7 +116,7 @@ describe("transfer save recovery", () => {
     mockRefetch.mockResolvedValue({ data: persisted, isError: false });
     mutation = { isLoading: false, isError: false, variables: undefined };
   });
-  afterEach(() => { jest.restoreAllMocks(); });
+  afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
   it("resumes from a private capability without requiring an xpub in the detail response", async () => {
     mockGetWriteToken.mockReturnValue("original-capability");
@@ -134,9 +140,9 @@ describe("transfer save recovery", () => {
     });
   });
 
-  it("explains unavailable direct links without showing the transfer step", async () => {
+  it.each([undefined, persisted])("hides transfer actions if the detail read returns 404, including a cached private record", async (cache) => {
     const stub = { id: persisted.id } as typeof persisted;
-    cachedTransfer = stub;
+    cachedTransfer = cache ?? stub;
     jest.spyOn(global, "fetch").mockResolvedValue(new Response(null, { status: 404 }));
     renderProvider(stub);
 
@@ -209,6 +215,133 @@ describe("transfer save recovery", () => {
       body: JSON.stringify(saved),
       headers: { Authorization: "Bearer original-capability", "Content-Type": "application/json" },
     }));
+  });
+
+  it("waits for a rate limit then saves the exact burn without requesting another signature", async () => {
+    jest.useFakeTimers();
+    const tx = "b".repeat(64);
+    const saved = { ...createdTransfer, status: "confirm-burn-sysx",
+      logs: [{ date: Date.now(), status: "burn-sysx", payload: { data: { tx }, message: "Burn SYSX" } }] };
+    mockGetWriteToken.mockReturnValue("original-capability");
+    const fetchMock = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "3" } }))
+      .mockRejectedValueOnce(new TypeError("Network connection lost"))
+      .mockResolvedValueOnce(new Response(JSON.stringify(saved)));
+    renderProvider();
+
+    const saving = saveTransfer(saved);
+    await jest.advanceTimersByTimeAsync(2999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(2000);
+    await expect(saving).resolves.toEqual(saved);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      method: "PATCH", body: JSON.stringify(saved), headers: { Authorization: "Bearer original-capability" },
+    });
+    expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+    expect(fetchMock.mock.calls[2]).toEqual(fetchMock.mock.calls[0]);
+    expect(mockAuthorizeCreation).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 403, 409])("immediately reports a terminal %i without resaving", async (status) => {
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ message: "Cannot save transfer" }), { status })
+    );
+    renderProvider();
+    await expect(saveTransfer(pending)).rejects.toThrow("Cannot save transfer");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles a denied progress save as loss of access and removes Retry from a read-only transfer", async () => {
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    renderProvider();
+    await expect(saveTransfer(pending)).rejects.toMatchObject({
+      name: "TransferAccessError", transferId: persisted.id,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    cachedTransfer = { ...persisted, viewOnly: true };
+    mutation = { isError: true, error: new Error("Unauthorized"), variables: pending };
+    expect(renderToStaticMarkup(renderProvider())).not.toContain("Retry");
+  });
+
+  it("leaves an expired creation challenge retryable with a fresh signature", async () => {
+    cachedTransfer = newTransfer;
+    jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: "Challenge expired" }), { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(createdTransfer)));
+    renderProvider(newTransfer);
+    await expect(saveTransfer(createdTransfer)).rejects.toThrow("Challenge expired");
+    await expect(saveTransfer(createdTransfer)).resolves.toEqual(createdTransfer);
+    expect(mockAuthorizeCreation).toHaveBeenCalledTimes(2);
+  });
+
+  it("respects an advertised cooldown beyond the automatic retry window", async () => {
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ message: "Rate limited" }), { status: 429, headers: { "Retry-After": "120" } })
+    );
+    renderProvider();
+    await expect(saveTransfer(pending)).rejects.toThrow("Rate limited");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds retries while the evidence provider remains unavailable", async () => {
+    jest.useFakeTimers();
+    const fetchMock = jest.spyOn(global, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ message: "Provider unavailable" }), { status: 503 })
+    );
+    renderProvider();
+    const failure = expect(saveTransfer(pending)).rejects.toThrow("Provider unavailable");
+    await jest.runAllTimersAsync();
+    await failure;
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("polls only the observed payout and hides stale save retries while it finalizes", () => {
+    const observed = { ...persisted, type: "sys-to-nevm", payoutTransactionHash: `0x${"a".repeat(64)}` };
+    cachedTransfer = observed;
+    mutation = { isError: true, error: new Error("Previous save failed"), variables: pending };
+    const html = renderToStaticMarkup(renderProvider());
+    expect(html).not.toContain("Retry");
+    expect(refetchInterval(observed)).toBe(30_000);
+    cachedTransfer = { ...observed, status: "completed" };
+    expect(renderToStaticMarkup(renderProvider())).not.toContain("Retry");
+    expect(refetchInterval({ ...observed, status: "completed" })).toBe(false);
+    expect(refetchInterval(persisted)).toBe(false);
+    expect(refetchInterval()).toBe(false);
+  });
+
+  it.each([true, false])("follows an orphaned payout until its replacement finalizes (viewOnly=%s)", (viewOnly) => {
+    const included = { ...persisted, type: "sys-to-nevm", viewOnly, payoutTransactionHash: `0x${"a".repeat(64)}` };
+    const orphaned = { ...included, status: "submit-proofs", payoutTransactionHash: undefined };
+    const replacement = { ...included, payoutTransactionHash: `0x${"b".repeat(64)}` };
+    renderProvider();
+    expect(refetchInterval(orphaned)).toBe(false);
+    expect(refetchInterval({ ...orphaned, payoutLookupAvailable: true })).toBe(30_000);
+    for (const detail of [included, orphaned, replacement]) {
+      cachedTransfer = detail;
+      expect(refetchInterval(detail)).toBe(30_000);
+      const { value } = renderProvider().props;
+      expect(value.watchingPayout).toBe(true);
+      expect(value.transfer.payoutTransactionHash).toBe(detail.payoutTransactionHash);
+    }
+    cachedTransfer = { ...replacement, status: "completed" };
+    expect(refetchInterval(cachedTransfer)).toBe(false);
+    expect(renderProvider().props.value.watchingPayout).toBe(false);
+    expect(mockSave).not.toHaveBeenCalled();
+  });
+
+  it("ends payout tracking when the detail is removed or a different transfer opens", () => {
+    const included = { ...persisted, type: "sys-to-nevm", payoutTransactionHash: `0x${"a".repeat(64)}` };
+    renderProvider();
+    expect(refetchInterval(included)).toBe(30_000);
+    detailQuery = { state: {} };
+    expect(refetchInterval({ ...included, status: "submit-proofs", payoutTransactionHash: undefined })).toBe(false);
+    expect(refetchInterval({ ...included, payoutTransactionHash: undefined })).toBe(30_000);
+    expect(refetchInterval(included)).toBe(30_000);
+    detailQuery.state.error = new (require("utils/transfer-detail").TransferReadError)(404);
+    expect(refetchInterval(included)).toBe(false);
   });
 
   it("renders the existing persisted step normally", () => {
