@@ -67,7 +67,7 @@ it.each<[string, string]>([
         ...transfer, bridgeRequiresP2MR: pq, returnVault: { address: vault, chainId: 57 },
       });
       expect(String(url)).toBe("/api/transfer/freeze-hook/freeze-attempt");
-      const { action, attemptId } = JSON.parse(String(init?.body));
+      const { action, attemptId, submittedHash } = JSON.parse(String(init?.body));
       actions.push(action);
       if (action === "reserve") {
         if (reservedAttempt) return Response.json({}, { status: 409 });
@@ -83,6 +83,11 @@ it.each<[string, string]>([
         if (firstDispatch && scenario === "lost committed dispatch response") throw new Error("Dispatch response lost");
         return Response.json({ dispatched: true });
       }
+      if (action === "record") {
+        expect(dispatched).toBe(true);
+        expect(submittedHash).toBe(txHash);
+        return Response.json({ recorded: true });
+      }
       expect(action).toBe("cancel");
       reservedAttempt = undefined;
       dispatched = false;
@@ -95,7 +100,7 @@ it.each<[string, string]>([
       expect(actions).toEqual(["reserve", "dispatch", "cancel"]);
       expect(sends).toBe(0);
       await expect(run()).resolves.toBe(txHash);
-      expect(actions).toEqual(["reserve", "dispatch", "cancel", "reserve", "dispatch"]);
+      expect(actions).toEqual(["reserve", "dispatch", "cancel", "reserve", "dispatch", "record"]);
       expect(sends).toBe(1);
       return;
     }

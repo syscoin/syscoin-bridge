@@ -148,8 +148,13 @@ const projectTransfer = (transfer: unknown, options: {
   delete source.historyEvidence;
   delete source.pendingOutboundBurnRaw;
   delete source.freezeAttemptPending;
+  const submittedHash = source.freezeSubmittedHash;
+  delete source.freezeSubmittedHash;
   if (options.diagnostics && source.freezeAttemptId && continuation.status === ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS) {
     source.freezeAttemptPending = true;
+    if (typeof submittedHash === "string" && /^0x[0-9a-f]{64}$/.test(submittedHash)) {
+      source.freezeSubmittedHash = submittedHash;
+    }
   }
   delete source.freezeReservationId;
   delete source.freezeAttemptId;
@@ -213,7 +218,7 @@ export class TransferService {
     }
     const transfer = await TransferModel.findOne({ id: { $eq: id } }).select(
       writeTokens?.length
-        ? "+progressStatus +historyEvidence +writeTokenHash +freezeAttemptId"
+        ? "+progressStatus +historyEvidence +writeTokenHash +freezeAttemptId +freezeSubmittedHash"
         : "+progressStatus +historyEvidence"
     );
 
@@ -235,7 +240,7 @@ export class TransferService {
     writeTokens?: WriteTokenCandidates
   ): Promise<ITransfer> {
     const transfer = await TransferModel.findOne({ id: { $eq: id } }).select(
-      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId"
+      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId +freezeSubmittedHash"
     );
 
     if (!transfer) throw new TransferNotFoundError();
@@ -253,7 +258,7 @@ export class TransferService {
     return authorized;
   }
 
-  async updateFreezeAttempt(id: string, action: "reserve" | "dispatch" | "cancel", attemptId: string, writeTokens?: WriteTokenCandidates) {
+  async updateFreezeAttempt(id: string, action: "reserve" | "dispatch" | "cancel" | "record", attemptId: string, writeTokens?: WriteTokenCandidates, submittedHash?: string) {
     const transfer = await this.getAuthorizedTransfer(id, writeTokens);
     const freezeStatus = ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS;
     if (transfer.version !== "v2" || transfer.type !== "nevm-to-sys" ||
@@ -277,9 +282,20 @@ export class TransferService {
       case "cancel":
         filter = { $or: [
           { ...undispatched, freezeReservationId: attemptId },
-          { freezeAttemptId: attemptId },
+          { freezeAttemptId: attemptId, freezeSubmittedHash: { $exists: false } },
         ] };
         update = { $unset: { freezeAttemptId: 1, freezeReservationId: 1 } };
+        break;
+      case "record":
+        if (typeof submittedHash !== "string" || !/^0x[0-9a-f]{64}$/.test(submittedHash)) {
+          throw new TransferValidationError("Invalid freeze submission transaction hash.");
+        }
+        // A wallet response is a locator, not a verified receipt. Allow the
+        // same attempt/hash again, but never replace a different hash or unlock it.
+        filter = { freezeAttemptId: attemptId, $or: [
+          { freezeSubmittedHash: { $exists: false } }, { freezeSubmittedHash: submittedHash },
+        ] };
+        update = { $set: { freezeSubmittedHash: submittedHash } };
         break;
       default:
         throw new TransferValidationError("Unknown freeze attempt action.");
@@ -379,7 +395,7 @@ export class TransferService {
   ): Promise<TransferWriteResult> {
     assertValidTransferPayload(transfer);
     const existing = await TransferModel.findOne({ id: transfer.id }).select(
-      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId"
+      "+writeTokenHash +progressStatus +historyEvidence +freezeAttemptId +freezeSubmittedHash"
     );
 
     if (!existing) {
@@ -484,7 +500,7 @@ export class TransferService {
         ...(Object.keys(unset).length ? { $unset: unset } : {}),
         $inc: { __v: 1 },
       },
-      { new: true, ...(existing.freezeAttemptId && { select: "+freezeAttemptId" }) }
+      { new: true, ...(existing.freezeAttemptId && { select: "+freezeAttemptId +freezeSubmittedHash" }) }
     );
     if (!updatedTransfer) {
       throw new TransferWriteConflictError();

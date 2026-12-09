@@ -85,6 +85,8 @@ export interface ITransfer {
   freezeRecoveryAllowed?: boolean;
   /** An authorized wallet request may have submitted this transfer's NEVM freeze. */
   freezeAttemptPending?: boolean;
+  /** Private, unverified wallet submission hint. Never establishes transfer progress. */
+  freezeSubmittedHash?: string;
   /** Capability of the current detail request. */
   viewOnly?: boolean;
   /** Computed from verified source-chain evidence. */

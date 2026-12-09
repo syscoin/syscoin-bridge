@@ -76,9 +76,9 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
       <>
         <Alert severity="warning">
           This request may already have reached your wallet. Do not confirm another freeze.
-          Open the original wallet’s activity on the NEVM network and copy the transaction hash
-          for this deposit. If more than one deposit matches or you cannot find a hash, do not guess.
-          Give bridge support the transfer ID below.
+          {transfer.freezeSubmittedHash
+            ? "The wallet returned a transaction hash. Verify that existing transaction below; this will not send another."
+            : "Open the original wallet’s activity on the NEVM network and copy the transaction hash for this deposit. If more than one deposit matches or you cannot find a hash, do not guess. Give bridge support the transfer ID below."}
         </Alert>
         <Box component="dl" sx={{ mb: 0, overflowWrap: "anywhere" }} aria-label="Details for finding the original deposit">
           <dt>Transfer ID</dt><dd>{transfer.id}</dd>
@@ -91,7 +91,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
         <Button disabled={isRecovering} onClick={() => { void queryClient.refetchQueries(["transfer", transfer.id], { exact: true }); }}>
           Check saved status
         </Button>
-        <RecoverFreezeBurn transferId={transfer.id} />
+        <RecoverFreezeBurn transferId={transfer.id} savedHash={transfer.freezeSubmittedHash} />
       </>
     );
   }
@@ -106,7 +106,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
     return (
       <><Alert severity="error" action={<NEVMStepWrapper><Button disabled={isRecovering} onClick={sign}>Retry</Button></NEVMStepWrapper>}>
         Unable to freeze and burn SYS: {errorMessage}
-      </Alert><RecoverFreezeBurn transferId={transfer.id} /></>
+      </Alert><RecoverFreezeBurn transferId={transfer.id} savedHash={transfer.freezeSubmittedHash} /></>
     );
   }
 
@@ -126,7 +126,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
         </NEVMStepWrapper>
       )}
       {pendingHash && <Typography variant="body2" sx={{ mb: 1, overflowWrap: "anywhere" }}>Submitted burn: {pendingHash}</Typography>}
-      <RecoverFreezeBurn transferId={transfer.id} />
+      <RecoverFreezeBurn transferId={transfer.id} savedHash={transfer.freezeSubmittedHash} />
     </Box>
   );
 };

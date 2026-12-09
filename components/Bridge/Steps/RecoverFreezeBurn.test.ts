@@ -9,7 +9,7 @@ import ReceivedNevmPayout from "./ReceivedNevmPayout";
 jest.mock("@contexts/useConstants", () => ({
   useConstants: () => ({ constants: { explorer: { nevm: "https://explorer.example" } } }),
 }));
-let hash = "", mutation: any, options: any;
+let hash: string | null = null, mutation: any, options: any;
 const recover = jest.fn<any>(), mutate = jest.fn<any>(), cache = jest.fn<any>();
 const compiled = ts.transpileModule(readFileSync(join(__dirname, "RecoverFreezeBurn.tsx"), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
@@ -34,7 +34,7 @@ new Function("require", "exports", compiled)((name: string) => {
   };
   return require(name);
 }, componentExports);
-beforeEach(() => { jest.clearAllMocks(); hash = ""; });
+beforeEach(() => { jest.clearAllMocks(); hash = null; });
 describe("user existing-hash recovery control", () => {
   it("shows an explicitly non-signing path and disables invalid hashes", () => {
     const element = componentExports.default({ transferId: "transfer-1" });
@@ -42,12 +42,22 @@ describe("user existing-hash recovery control", () => {
     expect(element.props.children[2].props.disabled).toBe(true);
     expect(recover).not.toHaveBeenCalled();
   });
+  it("offers a private recorded hash without automatically verifying or submitting it", async () => {
+    const savedHash = `0x${"a".repeat(64)}`;
+    const element = componentExports.default({ transferId: "transfer-1", savedHash });
+    expect(renderToStaticMarkup(element)).toContain(savedHash);
+    expect(mutate).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
+    element.props.children[2].props.onClick();
+    await mutation();
+    expect(recover).toHaveBeenCalledWith("transfer-1", savedHash);
+  });
   it("submits only recovery and caches the returned transfer identity", async () => {
     hash = ` 0x${"a".repeat(64)} `;
     const element = componentExports.default({ transferId: "transfer-1" });
     expect(element.props.children[2].props.disabled).toBe(false);
     element.props.children[2].props.onClick(); expect(mutate).toHaveBeenCalledTimes(1);
-    await mutation(); expect(recover).toHaveBeenCalledWith("transfer-1", hash.trim());
+    await mutation(); expect(recover).toHaveBeenCalledWith("transfer-1", hash!.trim());
     const result = { id: "transfer-1", status: "mint-sysx" }; options.onSuccess(result);
     expect(cache).toHaveBeenCalledWith(["transfer", "transfer-1"], result);
   });

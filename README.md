@@ -40,6 +40,13 @@ free and creates a record before any funds are moved. On UTXO to NEVM, the signe
 controls the NEVM destination. The UTXO transaction later proves spending authority.
 For NEVM to P2MR transfers, use an ordinary NEVM account to sign the challenge and
 send the vault deposit. Use the NEVM transaction hash to recover a confirmed deposit.
+If the wallet returns a hash, the bridge records it privately for the same
+dispatched attempt before saving progress. Reopening the authorized transfer
+can present that hash for receipt verification. The recorded hash is not chain
+evidence and never advances the transfer by itself. If the wallet did not
+return a hash or the recording request did not reach the bridge, use the
+transaction hash from the original wallet activity. Do not send another
+deposit or pick a candidate by amount when the result is uncertain.
 Other routes also accept ERC-1271 approvals from deployed contract wallets. API replicas sharing the bridge database admit up to four concurrent contract checks and 30 starts per rolling minute. An exhausted budget returns HTTP 429 with `Retry-After`. Each verification has a five-second deadline. An interrupted worker’s slot expires after 15 seconds.
 
 New records must start at the first transaction step. Their route, accounts,
