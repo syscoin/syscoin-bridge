@@ -1,3 +1,4 @@
+import { expect, jest, test } from "@jest/globals";
 import { utils } from "syscoinjs-lib";
 import type { UTXOTransaction } from "syscoinjs-lib";
 import { assertBlockbookGenesis, createPaliMobileWallet, mobileNetwork, paliMobileLink, type MobileSession, type MobileWalletClient, type MobileWalletState } from "./mobile-wallet";
@@ -16,16 +17,16 @@ const now = 1730000000000;
 const methods = ["sys_getNetwork", "wallet_getAccount", "sys_sign", "sys_signAndSend"];
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-function fake(options: { session?: MobileSession; account?: unknown; chainId?: number; genesisHash?: string } = {}) {
-  const state = jest.fn<void, [MobileWalletState]>();
-  let report = options.account ?? walletAccount;
+function fake(options: { session?: MobileSession; account?: unknown; address?: string; chainId?: number; genesisHash?: string } = {}) {
+  const state = jest.fn<(value: MobileWalletState) => void>();
+  let report: unknown = options.account ?? walletAccount;
   let deferredSign: Promise<unknown> | undefined;
-  let resolveApproval: (value: MobileSession) => void;
+  let resolveApproval!: (value: MobileSession) => void;
   const approval = new Promise<MobileSession>(resolve => { resolveApproval = resolve; });
   const session: MobileSession = {
     topic, expiry: now / 1000 + 601,
     namespaces: { bip122: {
-      chains: [network.chain], accounts: [`${network.chain}:${address}`],
+      chains: [network.chain], accounts: [`${network.chain}:${options.address ?? address}`],
       methods, events: ["accountsChanged", "chainChanged"],
     } },
   };
@@ -33,7 +34,7 @@ function fake(options: { session?: MobileSession; account?: unknown; chainId?: n
   const calls: Parameters<MobileWalletClient["request"]>[0][] = [];
   const client: MobileWalletClient = {
     connect: jest.fn(async () => ({ uri: wireUri, approval: () => approval })),
-    request: jest.fn(async args => {
+    request: jest.fn<MobileWalletClient["request"]>(async args => {
       calls.push(args);
       if (args.request.method === "sys_getNetwork") {
         return { chainId: options.chainId ?? network.chainId, genesisHash: options.genesisHash };
@@ -46,9 +47,10 @@ function fake(options: { session?: MobileSession; account?: unknown; chainId?: n
     off: (event) => { handlers.delete(event); },
   };
   const verify = jest.fn(async () => undefined);
-  const wallet = createPaliMobileWallet(state, async () => client, verify, () => now);
+  const policy = jest.fn(async () => undefined);
+  const wallet = createPaliMobileWallet(state, async () => client, verify, () => now, policy);
   const approve = () => resolveApproval(options.session ?? session);
-  return { state, client, calls, handlers, verify, wallet, approve, session,
+  return { state, client, calls, handlers, verify, policy, wallet, approve, session,
     setAccount: (account: unknown) => { report = account; },
     defer: (value: Promise<unknown>) => { deferredSign = value; },
     async connect() {
@@ -73,8 +75,8 @@ test("Pali mobile sends exact typed bridge PSBTs on the approved Syscoin account
   await expect(f.wallet.sign(network, account, "sys_sign", psbt, address)).resolves.toEqual({ psbt: "synthetic signed" });
   await expect(f.wallet.sign(network, account, "sys_signAndSend", psbt, address)).resolves.toEqual({ txid: "a".repeat(64) });
   expect(f.calls.slice(-3)).toEqual([
-    { topic, chainId: network.chain, request: { method: "sys_getNetwork" } },
-    { topic, chainId: network.chain, request: { method: "wallet_getAccount" } },
+    { topic, chainId: network.chain, request: { method: "sys_getNetwork", params: [] } },
+    { topic, chainId: network.chain, request: { method: "wallet_getAccount", params: [] } },
     { topic, chainId: network.chain, request: { method: "sys_signAndSend", params: [psbt] } },
   ]);
   f.wallet.disconnect();
@@ -120,6 +122,7 @@ test.each(["wrong-method", "wrong-chain", "extra-account", "genesis", "canceled"
   expect(f.state.mock.calls.at(-1)?.[0]).not.toHaveProperty("account");
   expect(f.client.disconnect).toHaveBeenCalled();
   expect(f.calls.every(call => !call.request.method.startsWith("sys_sign"))).toBe(true);
+  f.wallet.disconnect();
 });
 
 test("ignores a different topic and retires the current session on an account event", async () => {
@@ -147,4 +150,32 @@ test("verifies full Blockbook genesis, not just the prefix", async () => {
   } finally {
     response.mockRestore();
   }
+});
+
+test("revoked pre-PQ eligibility stops any mobile signing request", async () => {
+  const f = fake();
+  const account = await f.connect();
+  f.policy.mockRejectedValueOnce(new Error("PQ NEVM is required"));
+  await expect(f.wallet.sign(network, account, "sys_signAndSend", psbt, address)).rejects.toThrow("PQ NEVM");
+  expect(f.calls.every(call => !call.request.method.startsWith("sys_sign"))).toBe(true);
+  f.wallet.disconnect();
+});
+
+test("native HD wallet_getAccount supplies public xpub without balance or hardware flags", async () => {
+  const coin = utils.syscoinNetworks.testnet;
+  const key = utils.bitcoinjs.bip32.fromSeed(Buffer.alloc(32, 7), coin);
+  const xpub = key.neutered().toBase58();
+  const child = key.derive(0).derive(0);
+  const anchor = utils.bitcoinjs.payments.p2wpkh({ pubkey: Buffer.from(child.publicKey), network: coin }).address!;
+  const f = fake({ address: anchor, account: { id: 0, label: "Syscoin HD", address: anchor, xpub } });
+  const account = await f.connect();
+  expect(account).toEqual({ address: anchor, xpub, partial: false });
+  await expect(f.wallet.sign(network, account, "sys_signAndSend", psbt, xpub)).resolves.toEqual({ txid: "a".repeat(64) });
+  f.wallet.disconnect();
+});
+
+test("native redaction of an internal account identifier does not make the address a funding identity", async () => {
+  const f = fake({ account: { id: 0, label: "Redacted account", address, isImported: true } });
+  expect(await f.connect()).toBeUndefined();
+  expect(f.client.disconnect).toHaveBeenCalled();
 });

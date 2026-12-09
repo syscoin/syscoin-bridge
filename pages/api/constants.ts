@@ -26,7 +26,6 @@ function handler(req: NextApiRequest, res: NextApiResponse) {
     process.env.IS_TESTNET ?? process.env.NEXT_PUBLIC_IS_TESTNET;
   const isTestnet = resolveSyscoinIsTestnet({
     chain_id: chainId,
-    walletconnectProjectId,
     isTestnet:
       configuredIsTestnet === "true" ||
       (configuredIsTestnet === undefined &&

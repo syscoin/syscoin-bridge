@@ -51,7 +51,7 @@ export const TransferContextProvider: React.FC<
   const [isRetryingSave, setIsRetryingSave] = useState(false);
   const creation = useRef<PendingCreation>();
   const { expectedChainId } = useNEVM();
-  const { version, isEVMInjected, isBitcoinBased, switchTo } = usePaliWalletV2();
+  const { version, isEVMInjected, isBitcoinBased, switchTo, assertMobilePolicy } = usePaliWalletV2();
   const queryClient = useQueryClient();
   const {
     data: transfer,
@@ -107,6 +107,7 @@ export const TransferContextProvider: React.FC<
       let authorization: TransferCreationAuthorization | undefined;
       let pendingCreation: PendingCreation | undefined;
       if (creating && writeToken) {
+        await assertMobilePolicy?.();
         if (creation.current?.payload !== payload || creation.current.writeToken !== writeToken) {
           creation.current = {
             payload,

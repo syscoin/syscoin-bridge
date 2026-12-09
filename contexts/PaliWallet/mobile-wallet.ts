@@ -1,4 +1,5 @@
 import type { UTXOTransaction } from "syscoinjs-lib";
+import { buildApiUrl } from "utils/api-base-url";
 import { assertSelectedPaymentAccount } from "./utxo-network";
 import { isP2mrPaymentAddress, isValidSyscoinAddress, isValidUtxoAccount, matchesPaymentCommitment } from "utils/utxo-account";
 
@@ -20,7 +21,7 @@ export type MobileWalletClient = {
   connect(options: { requiredNamespaces: Record<string, { chains: string[]; methods: string[]; events: string[] }> }): Promise<{
     uri?: string; approval(): Promise<MobileSession>;
   }>;
-  request(options: { topic: string; chainId: string; request: { method: Method; params?: unknown[] } }): Promise<unknown>;
+  request(options: { topic: string; chainId: string; request: { method: Method; params: unknown[] } }): Promise<unknown>;
   disconnect(options: { topic: string; reason: { code: number; message: string } }): Promise<void>;
   on(event: ClientEvent, handler: Handler): void;
   off(event: ClientEvent, handler: Handler): void;
@@ -52,6 +53,23 @@ export async function assertBlockbookGenesis(endpoint: string, genesis: string, 
   const response = await fetch(url.href, { redirect: "error", credentials: "omit", cache: "no-store", signal });
   const data = response.ok && await response.json();
   if (data?.blockHash !== genesis) throw new Error("Bridge Blockbook does not match the Syscoin network");
+}
+
+class MobilePolicyBlocked extends Error {
+  constructor() {
+    super("Pali Mobile Bridge is not enabled for this signing policy. A native PQ NEVM signer is required after activation.");
+    this.name = "MobilePolicyBlocked";
+    Object.setPrototypeOf(this, MobilePolicyBlocked.prototype);
+  }
+}
+export async function assertPaliMobilePolicy(network: Network, signal?: AbortSignal) {
+  const response = await fetch(buildApiUrl("/api/pali-mobile-policy"), {
+    redirect: "error", cache: "no-store", signal: signal ?? AbortSignal.timeout(5_000),
+  });
+  const value = response.ok && await response.json();
+  if (value?.chainId !== network.chainId || value.allowed !== true) {
+    throw new MobilePolicyBlocked();
+  }
 }
 
 const invalid = () => new Error("The Pali mobile connection changed. Reconnect Pali and review the transfer again.");
@@ -114,6 +132,7 @@ export function createPaliMobileWallet(
   init = initClient,
   verifyGenesis = assertBlockbookGenesis,
   now = Date.now,
+  verifyPolicy = assertPaliMobilePolicy,
 ) {
   let cached: { project: string; client: Promise<MobileWalletClient> } | undefined;
   let active: Active | undefined;
@@ -136,7 +155,7 @@ export function createPaliMobileWallet(
     };
     check();
     const value = await view.client.request({ topic: view.session.topic, chainId: view.network.chain, request: {
-      method, ...(params === undefined ? {} : { params }),
+      method, params: params ?? [],
     } });
     check();
     return value;
@@ -170,6 +189,7 @@ export function createPaliMobileWallet(
       // Client approval may resolve after cancellation. Never attach that
       // session; the continuation below retires the late topic instead.
       try {
+        await verifyPolicy(network, abort.signal);
         await verifyGenesis(endpoint, network.genesis, abort.signal);
         if (!current()) return;
         if (!cached || cached.project !== project) {
@@ -215,15 +235,17 @@ export function createPaliMobileWallet(
           attached = true;
           Object.entries(handlers).forEach(([event, listener]) => client.on(event as ClientEvent, listener));
           const account = await readAccount(view);
+          await verifyPolicy(network, abort.signal);
           if (!current() || active !== view) return;
           view.account = account;
           onState({ account });
         } finally {
           if (!attached && /^[a-f0-9]{64}$/.test(session?.topic ?? "")) quietDisconnect(client, session.topic);
         }
-      } catch {
+      } catch (error) {
         // Do not echo wallet-controlled text, URI, or relay errors into UI.
-        if (current()) invalidate(true, "Could not connect Pali mobile to this Syscoin network. Check the selected network and account, then try again.");
+        if (current()) invalidate(true, error instanceof MobilePolicyBlocked ? error.message :
+          "Could not connect Pali mobile to this Syscoin network. Check the selected network and account, then try again.");
       } finally {
         clearTimeout(timer);
         if (pending === abort) pending = undefined;
@@ -246,6 +268,7 @@ export function createPaliMobileWallet(
         invalidate(true, invalid().message);
         throw invalid();
       }
+      await verifyPolicy(network);
       return request(view, method, [psbt]);
     },
   };
