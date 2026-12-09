@@ -308,16 +308,19 @@ So a production build will pick up `.env.local` if it exists in the project root
 
 ### SHA-256 SHRINCS sponsor verifier candidate
 
-This candidate adds an explicit `0xc4` verifier, not a route activation, an
-automatic fallback, or a new signer. Keep the existing bridge cutoff, NEVM
-creation authorization and mobile policy unchanged. Before wiring the sponsor
-route, obtain the authenticated next-block `shrincsPaymentActive: true` and
-`paymentSignatureSuite: "shrincs-sha256-v1"` from a matching Core/Blockbook
-snapshot (including canonical native genesis and height). Pass the same
-explicit profile through pre-sign and final verification. Verify that the
-wallet and SDK build the same SHA-256 payment commitment and supply full
-parents, and exercise the exact sponsored-burn PSBT through both passes.
-A recognized leaf or address alone cannot prove an active capability.
+This candidate selects an explicit `0xc4` verifier only from an authenticated
+next-block snapshot with `shrincsPaymentActive: true`,
+`paymentSignatureSuite: "shrincs-sha256-v1"`, exact native genesis, and a
+synchronized Core/Blockbook view. It compares the saved suite before verifying
+user signatures, rereads the capability before fee signing, and verifies again
+with a fresh verifier over the signed PSBT. Another fresh check immediately
+before relay refuses to send if the suite changed; an uncertain dispatched
+attempt stays frozen on the recorded transaction. The legacy SHAKE path is
+available only in the pre-PQ, explicitly non-SHRINCS policy. A missing or
+unknown suite after the PQ rule is required is not a fallback. The existing
+bridge cutoff, NEVM creation authorization, and mobile policy are unchanged.
+Before release, test a matching Core, Blockbook and wallet that produces the
+same SHA-256 payment commitment and supplies full authenticated parents.
 
 The WASM bytes pin the existing Pali payment worker (Pali commit
 `bfae4548d8c9cb21248f4cb12d46e452969dae71`,
