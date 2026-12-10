@@ -114,7 +114,11 @@ export const TransferContextProvider: React.FC<
       let authorization: TransferCreationAuthorization | undefined;
       let pendingCreation: PendingCreation | undefined;
       if (creating && writeToken) {
-        await assertMobilePolicy?.();
+        // A reverse transfer may name an external payout address. Only an
+        // outbound transfer has the mobile wallet as its funding authority.
+        if (updatedTransfer.type === "sys-to-nevm") {
+          await assertMobilePolicy?.(updatedTransfer.utxoAddress, updatedTransfer.utxoXpub);
+        }
         if (creation.current?.payload !== payload || creation.current.writeToken !== writeToken) {
           creation.current = {
             payload,

@@ -32,8 +32,8 @@
     "react-dom": "18.2.0",
     "react-hook-form": "^7.31.3",
     "react-query": "^3.39.1",
-    "syscoinjs-lib": "git+https://github.com/syscoin/syscoinjs-lib.git#fd0e623b887f1788058259f9faad6f1ba0f79b4d",
-    "syscointx-js": "git+https://github.com/syscoin/syscointx-js.git#b6bdf6b2a007e31d9a620b6d05ebe887217d1501",
+    "syscoinjs-lib": "git+https://github.com/syscoin/syscoinjs-lib.git#f61ac208411b427fbca381faaf4b7b7e9579a7f0",
+    "syscointx-js": "git+https://github.com/syscoin/syscointx-js.git#5425f0c0d134b64cbc93c90254f3019cd6301997",
     "web3": "1.10.4"
   },
   "devDependencies": {

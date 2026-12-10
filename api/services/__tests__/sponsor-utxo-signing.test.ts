@@ -10,6 +10,7 @@ import paymentFixture from "./fixtures/pali-p2mr-sponsored-burn.json";
 
 const ECPair = ECPairFactory(secp256k1);
 const network = syscoinUtils.syscoinNetworks.testnet;
+const legacyPayment = { suite: "legacy-shake", isTestnet: true };
 
 const makePartiallySignedPsbt = () => {
   const user = ECPair.fromPrivateKey(Uint8Array.from(Buffer.alloc(32, 1)), {
@@ -146,8 +147,8 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const canonical = syscoinUtils.importPsbtFromJson(prepared, network).psbt;
     service.checkSponsoredPaymentParents(canonical, sponsorKey, sponsorAddress, paymentFixture.address);
     service.mergeUserSignatures(canonical, wallet, sponsorKey);
-    service.validatePreparedUserSignatures(canonical, sponsorKey);
-    const signed = await service.signPreparedUtxo(canonical, sponsor.toWIF());
+    service.validatePreparedUserSignatures(canonical, sponsorKey, legacyPayment);
+    const signed = await service.signPreparedUtxo(canonical, sponsor.toWIF(), legacyPayment);
     const tx = syscoinUtils.bitcoinjs.Transaction.fromHex(signed.rawTransaction);
     expect(tx.ins[userIndex].witness.map((item: Uint8Array) => item.length)).toEqual([7856, 32, 68, 33]);
     expect(tx.ins[1 - userIndex].witness).toHaveLength(2);
@@ -201,7 +202,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
         witness[offsets[changed]] ^= 1;
       }
       const service = new SponsorWalletService() as any;
-      expect(() => service.validatePreparedUserSignatures(psbt, inputKey(psbt.txInputs[sponsorIndex])))
+      expect(() => service.validatePreparedUserSignatures(psbt, inputKey(psbt.txInputs[sponsorIndex]), legacyPayment))
         .toThrow("invalid user signature");
     }
   );
