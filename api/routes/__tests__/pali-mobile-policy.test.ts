@@ -19,17 +19,28 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-test.each([false, true])("only the pre-PQ bridge eligibility is enabled (PQ active: %s)", async (active) => {
+const genesisHash = bridgeStatus.backend.p2mr.genesisHash;
+const shrincs = { shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" };
+
+test.each([
+  [false, {}, "legacy-shake", true],
+  [true, {}, "unavailable", false],
+  [true, shrincs, "shrincs-sha256-v1", true],
+  [true, { ...shrincs, paymentSignatureSuite: "unknown" }, "unavailable", false],
+  [true, { ...shrincs, shrincsPaymentActive: false }, "unavailable", false],
+])("mobile policy checks the SYS profile independently of NEVM auth (%s, %j)", async (active, fields, paymentProfile, allowed) => {
   jest.spyOn(global, "fetch").mockResolvedValueOnce(Response.json({
     ...bridgeStatus, backend: {
-      ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeRequiresP2MR: active },
+      ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, ...fields, bridgeRequiresP2MR: active },
     },
   }));
   const res = response();
   await handler(request, res);
   expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
   expect(res.status).toHaveBeenCalledWith(200);
-  expect(res.json).toHaveBeenCalledWith({ chainId: 57, allowed: !active });
+  expect(res.json).toHaveBeenCalledWith({
+    chainId: 57, genesisHash, allowed, paymentProfile, bridgeRequiresP2MR: active,
+  });
 });
 
 test("invalid chain lineage denies the mobile policy rather than falling back", async () => {
@@ -73,5 +84,5 @@ test("bounds waiting callers, shares only in-flight reads and observes the next 
   const next = response();
   await handler(request, next);
   expect(fetchSpy).toHaveBeenCalledTimes(2);
-  expect(next.json).toHaveBeenCalledWith({ chainId: 57, allowed: false });
+  expect(next.json).toHaveBeenCalledWith({ chainId: 57, genesisHash, allowed: false, paymentProfile: "unavailable", bridgeRequiresP2MR: true });
 });

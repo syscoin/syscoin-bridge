@@ -21,9 +21,21 @@ import { getUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { TransactionConfig } from "web3-core";
 import { BridgeActivationError, checkBridgeDepositAccount, checkBridgeMintPayout } from "./bridge-activation";
 import { getConfirmedUtxoBroadcastConflict } from "./sponsor-utxo-conflict";
-import { createP2mrPaymentInputVerifier, type P2mrPaymentInputVerifier } from "./p2mr-payment-signature";
+import { createP2mrPaymentInputVerifier, createShrincsPaymentInputVerifier, type P2mrPaymentInputVerifier } from "./p2mr-payment-signature";
 import { assertMatchingPaymentAddress, isP2mrPaymentAddress } from "utils/utxo-account";
 export { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
+
+type SponsorPaymentProfile = { isTestnet: boolean; suite: "legacy-shake" | "shrincs-sha256-v1" };
+type SponsorPaymentSuite = SponsorPaymentProfile["suite"];
+
+function assertPreparedSponsorProfile(
+  current: SponsorPaymentProfile | undefined,
+  saved: SponsorPaymentSuite | undefined,
+) {
+  if (current?.suite !== (saved ?? (current ? "legacy-shake" : undefined))) {
+    throw new BridgeActivationError(503, "Sponsored burn payment suite changed. Do not sign or retry the saved burn.");
+  }
+}
 
 const SUBMIT_PROOFS_ACTION: SponsorWalletTransactionAction = "submit-proofs";
 const UTXO_MINT_ACTION: SponsorWalletTransactionAction = "mint-sysx";
@@ -34,6 +46,7 @@ const MAX_SPONSORED_BURN_INPUTS = 24;
 const MAX_SPONSOR_UTXO_CANDIDATES = 24;
 const MAX_PROOF_RECOVERY_BATCH = 16;
 const SPONSOR_PROTOCOL_VERSION = 2;
+const SPONSOR_DURABLE_WRITE = { w: "majority", j: true } as const;
 
 export class SponsorshipInProgressError extends Error {
   constructor() {
@@ -430,12 +443,13 @@ export class SponsorWalletService {
         txid: existing.transaction.hash,
       };
     }
-    await this.checkOutboundBurnAccount(transfer);
+    const paymentProfile = await this.checkSponsoredOutboundProfile(transfer);
     if (existing?.reservationPhase === "signing" && this.hasLiveReservation(existing)) {
       throw new SponsorshipInProgressError();
     }
     const { sponsorAddress } = this.getUtxoSponsorConfig();
     if (existing?.transaction?.rawData && this.hasLiveReservation(existing)) {
+      assertPreparedSponsorProfile(paymentProfile, existing.transaction.p2mrPaymentSuite);
       return {
         sponsored: true,
         status: "signature-required",
@@ -475,11 +489,12 @@ export class SponsorWalletService {
         (txid) =>
           syscoinUtils.fetchBackendRawTx(getUtxoBlockbookUrl(), txid)
       );
-      await this.checkOutboundBurnAccount(transfer);
+      assertPreparedSponsorProfile(await this.checkSponsoredOutboundProfile(transfer), paymentProfile?.suite);
       await this.storePreparedUtxoBurn(
         placeholder,
         sponsorKey,
-        exported
+        exported,
+        ...(paymentProfile ? [paymentProfile.suite] : [])
       );
       preparedStored = true;
       return {
@@ -517,7 +532,7 @@ export class SponsorWalletService {
         txid: placeholder.transaction.hash,
       };
     }
-    await this.checkOutboundBurnAccount(transfer);
+    const paymentProfile = await this.checkSponsoredOutboundProfile(transfer);
     const { sponsorAddress, sponsorWif } = this.getUtxoSponsorConfig();
     if (
       !placeholder?.transaction?.rawData ||
@@ -527,6 +542,7 @@ export class SponsorWalletService {
       throw new Error("Sponsored burn preparation expired; prepare it again");
     }
 
+    assertPreparedSponsorProfile(paymentProfile, placeholder.transaction.p2mrPaymentSuite);
     const canonicalJson = JSON.parse(
       placeholder.transaction.rawData
     ) as UTXOTransaction;
@@ -547,7 +563,7 @@ export class SponsorWalletService {
     if (transfer.type === "sys-to-nevm" && isP2mrPaymentAddress(transfer.utxoXpub)) {
       this.checkSponsoredPaymentParents(canonical, sponsorKey, sponsorAddress, transfer.utxoXpub);
     }
-    this.validatePreparedUserSignatures(canonical, sponsorKey);
+    this.validatePreparedUserSignatures(canonical, sponsorKey, paymentProfile);
     const sourceTxHash = this.getUserInputFingerprint(canonical, sponsorKey);
     const submission = await this.claimSponsoredBurnSubmission(placeholder);
     let reservation: { key: string; utxo: SponsorUtxo } | undefined;
@@ -564,14 +580,16 @@ export class SponsorWalletService {
         submission,
         sponsorKey
       );
-      await this.checkOutboundBurnAccount(transfer);
-      const sponsorSigned = await this.signPreparedUtxo(canonical, sponsorWif);
+      const freshPaymentProfile = await this.checkSponsoredOutboundProfile(transfer);
+      assertPreparedSponsorProfile(freshPaymentProfile, paymentProfile?.suite);
+      const sponsorSigned = await this.signPreparedUtxo(canonical, sponsorWif, freshPaymentProfile);
       const broadcasting = await this.beginUtxoSponsorBroadcast(
         submission,
         sponsorSigned,
         sponsorKey,
         sourceTxHash,
-        transfer.type === "sys-to-nevm"
+        transfer.type === "sys-to-nevm",
+        ...(freshPaymentProfile ? [freshPaymentProfile.suite] : [])
       );
       broadcastStarted = true;
       await this.markSponsorUtxoBroadcasting(broadcasting);
@@ -593,7 +611,26 @@ export class SponsorWalletService {
   }
 
   private async checkOutboundBurnAccount(transfer: ITransfer) {
-    if (transfer.type === "sys-to-nevm") await checkBridgeDepositAccount(transfer);
+    if (transfer.type === "sys-to-nevm") return checkBridgeDepositAccount(transfer);
+  }
+
+  private async checkSponsoredOutboundProfile(transfer: ITransfer): Promise<SponsorPaymentProfile | undefined> {
+    const rules = await this.checkOutboundBurnAccount(transfer);
+    if (!rules || !isP2mrPaymentAddress(transfer.utxoXpub, rules.isTestnet)) return undefined;
+    if (rules.paymentProfile === "unavailable") {
+      throw new BridgeActivationError(503, "Unable to verify the active P2MR sponsor payment suite.");
+    }
+    return { isTestnet: rules.isTestnet, suite: rules.paymentProfile };
+  }
+
+  private makeSponsorPaymentVerifier(psbt: any, profile?: SponsorPaymentProfile): P2mrPaymentInputVerifier {
+    if (profile?.suite === "shrincs-sha256-v1") {
+      return createShrincsPaymentInputVerifier(psbt, profile.isTestnet, {
+        shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1",
+      });
+    }
+    if (profile?.suite === "legacy-shake") return createP2mrPaymentInputVerifier(psbt, profile.isTestnet);
+    return () => false;
   }
 
   public async selectUserFundedOutboundBurn(transfer: ITransfer, prepareWallet = false) {
@@ -1055,7 +1092,8 @@ export class SponsorWalletService {
   private async storePreparedUtxoBurn(
     placeholder: ISponsorWalletTransaction,
     utxoReservationKey: string,
-    psbt: UTXOTransaction
+    psbt: UTXOTransaction,
+    p2mrPaymentSuite?: SponsorPaymentSuite
   ) {
     if (!placeholder.reservationOwner) {
       throw new SponsorshipInProgressError();
@@ -1073,6 +1111,7 @@ export class SponsorWalletService {
           utxoReservationKey,
           transaction: {
             rawData: JSON.stringify(psbt),
+            ...(p2mrPaymentSuite ? { p2mrPaymentSuite } : {}),
             nonce: 0,
             confirmedHash: "",
           },
@@ -1191,9 +1230,9 @@ export class SponsorWalletService {
     if (feeInputs !== 1 || psbt.txInputs.length < 2) throw new Error("Invalid sponsored burn funding inputs");
   }
 
-  private validatePreparedUserSignatures(psbt: any, sponsorKey: string) {
+  private validatePreparedUserSignatures(psbt: any, sponsorKey: string, profile?: SponsorPaymentProfile) {
     const copy = psbt.clone();
-    const verifyPaymentInput = createP2mrPaymentInputVerifier(copy, process.env.IS_TESTNET === "true");
+    const verifyPaymentInput = this.makeSponsorPaymentVerifier(copy, profile);
     copy.txInputs.forEach((input: { hash: Uint8Array; index: number }, index: number) => {
       if (this.psbtInputKey(input) === sponsorKey) return;
       const metadata = copy.data.inputs[index];
@@ -1297,13 +1336,13 @@ export class SponsorWalletService {
       return false;
     }
   }
-  private async signPreparedUtxo(psbt: any, sponsorWif: string) {
+  private async signPreparedUtxo(psbt: any, sponsorWif: string, profile?: SponsorPaymentProfile) {
     const signed = await syscoinUtils.signWithWIF(
       psbt,
       sponsorWif,
       getUtxoNetwork()
     );
-    const verifyPaymentInput = createP2mrPaymentInputVerifier(signed, process.env.IS_TESTNET === "true");
+    const verifyPaymentInput = this.makeSponsorPaymentVerifier(signed, profile);
     for (let index = 0; index < signed.txInputs.length; index += 1) {
       if (!this.validateFinalizedInput(signed, index, verifyPaymentInput)) {
         throw new Error("Sponsored UTXO transaction has an invalid signature");
@@ -1321,9 +1360,18 @@ export class SponsorWalletService {
     const { rawData: rawTransaction, hash: expectedTxid } = transaction.transaction;
     // Proof construction and fee signing may have crossed the mint cutoff.
     if (transaction.action === UTXO_MINT_ACTION) await checkBridgeMintPayout(transfer);
+    let paymentProfile: SponsorPaymentProfile | undefined;
     try {
-      await this.checkOutboundBurnAccount(transfer);
+      paymentProfile = await this.checkSponsoredOutboundProfile(transfer);
+      assertPreparedSponsorProfile(paymentProfile, transaction.transaction.p2mrPaymentSuite);
     } catch (error) {
+      // A gated relay is distinct from observing an already-confirmed exact
+      // attempt whose submission acknowledgment was lost.
+      if (error instanceof BridgeActivationError && error.statusCode === 503 &&
+          transfer.type === "sys-to-nevm" && transaction.transaction.broadcastAttempted !== false) {
+        this.verifySubmittedUtxo(transaction, transaction.utxoReservationKey ?? "");
+        if (await this.isConfirmedUtxoTransaction(expectedTxid).catch(() => false)) return true;
+      }
       if (!(error instanceof SponsorUnavailableError ||
             (error instanceof BridgeActivationError && error.statusCode === 422))) throw error;
       if (await this.cancelUnsentOutboundBurn(transaction)) throw error;
@@ -1340,9 +1388,15 @@ export class SponsorWalletService {
       const attempt = await SponsorWalletTransactions.updateOne(
         { _id: transaction._id, status: { $in: ["pending", "success"] }, reservationPhase: { $in: ["broadcasting", "submitted"] },
           reservationOwner: transaction.reservationOwner, "transaction.hash": expectedTxid },
-        { $set: { "transaction.broadcastAttempted": true } }
+        { $set: { "transaction.broadcastAttempted": true } },
+        { writeConcern: SPONSOR_DURABLE_WRITE }
       );
       if (attempt.matchedCount !== 1) throw new SponsorshipInProgressError();
+    }
+    if (paymentProfile) {
+      // If the chain switched while the send fence was being stored, freeze
+      // the exact saved attempt; do not relay, rewrite, or release its fee.
+      assertPreparedSponsorProfile(await this.checkSponsoredOutboundProfile(transfer), paymentProfile.suite);
     }
     try {
       const response = await syscoinUtils.sendRawTransaction(
@@ -1915,7 +1969,8 @@ export class SponsorWalletService {
     signed: { txid: string; rawTransaction: string },
     utxoReservationKey: string,
     sourceTxHash?: string,
-    outboundBurn = false
+    outboundBurn = false,
+    p2mrPaymentSuite?: SponsorPaymentSuite
   ): Promise<ISponsorWalletTransaction> {
     if (!placeholder.reservationOwner) {
       throw new SponsorshipInProgressError();
@@ -1938,12 +1993,13 @@ export class SponsorWalletService {
             hash: signed.txid,
             rawData: signed.rawTransaction,
             ...(outboundBurn ? { broadcastAttempted: false } : {}),
+            ...(p2mrPaymentSuite ? { p2mrPaymentSuite } : {}),
             nonce: 0,
             confirmedHash: "",
           },
         },
       },
-      { new: true }
+      { new: true, writeConcern: SPONSOR_DURABLE_WRITE }
     );
 
     if (!renewed) {

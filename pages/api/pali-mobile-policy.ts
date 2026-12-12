@@ -27,11 +27,13 @@ const handler: NextApiHandler = async (req, res) => {
   try {
     // Share only overlapping requests. Never reuse a completed policy result.
     const rules = await currentRules();
-    // This transport still needs the Bridge's classical NEVM creation
-    // authorization. Never advertise it when the network requires PQ.
+    // NEVM authorization is independent of the UTXO signing profile.
     return res.status(200).json({
       chainId: rules.isTestnet ? 5700 : 57,
-      allowed: rules.bridgeRequiresP2MR === false,
+      genesisHash: rules.genesisHash,
+      bridgeRequiresP2MR: rules.bridgeRequiresP2MR,
+      paymentProfile: rules.paymentProfile,
+      allowed: !rules.bridgeRequiresP2MR || rules.paymentProfile === "shrincs-sha256-v1",
     });
   } catch {
     return res.status(503).json({ message: "Unable to verify the current Syscoin bridge rules." });

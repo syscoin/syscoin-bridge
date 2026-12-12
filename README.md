@@ -306,6 +306,44 @@ So a production build will pick up `.env.local` if it exists in the project root
 - [LinkedIn](https://www.linkedin.com/company/syscoin/)
 
 
+### SHA-256 SHRINCS sponsor verifier candidate
+
+This candidate selects an explicit `0xc4` verifier only from an authenticated
+next-block snapshot with `shrincsPaymentActive: true`,
+`paymentSignatureSuite: "shrincs-sha256-v1"`, exact native genesis, and a
+synchronized Core/Blockbook view. It compares the saved suite before verifying
+user signatures, rereads the capability before fee signing, and verifies again
+with a fresh verifier over the signed PSBT. Another fresh check immediately
+before relay refuses to send if the suite changed; an uncertain dispatched
+attempt stays frozen on the recorded transaction. The legacy SHAKE path is
+available only in the pre-PQ, explicitly non-SHRINCS policy. A missing or
+unknown suite after the PQ rule is required is not a fallback. The existing
+bridge cutoff, NEVM creation authorization, and mobile policy are unchanged.
+Before release, test a matching Core, Blockbook and wallet that produces the
+same SHA-256 payment commitment and supplies full authenticated parents.
+
+The WASM bytes pin the existing Pali payment worker (Pali commit
+`bfae4548d8c9cb21248f4cb12d46e452969dae71`,
+`source/wallet/regtestShrincsPaymentBytes.ts`). Build at that commit
+with `scripts/shrincs-dev/build-worker.sh` (Rust 1.97.1; AppliedPQC
+shrincs-rs `0ba917d9f0a9989d033d9fc2a31b97de9e1de35f` with the pinned
+grind-padding patch). Decoded SHA-256:
+`9bb6a07ac81e8249a609c9478ef28c30d8de4c6ff2e5503be051fa0d5cbd4276`.
+The bridge uses only the public verification exports in payment context 0
+(`SYS_P2MR_SHRINCS_DEV`, also used for the named Core release suite).
+The pinned worker accepts the exact 5,777-byte stateless proof and the
+548/564/580-byte compact proofs, not all compact shapes that Core can parse.
+Software native payment signing currently uses the stateless path.
+
+Regression vectors come from the exact Core #634
+`0a8d0e034ef4c766e3ed4481eb50460b77b5ed7d`
+`src/test/data/shrincs_payment_vectors.h`. The bridge test checks the compact
+and stateless Core proofs in their original digest context and validates a
+locally generated, two-parent synthetic PSBT through the actual verifier.
+It verifies rejection when the suite or genesis is wrong or missing, or when
+the signature, role, control, unsigned outputs, or authenticated prevouts change.
+No broadcast or live deployment is required for these tests.
+
 ### Coordinating the return-deposit cutoff
 
 For a configured Syscoin PQ activation height `A`, the vault owner must schedule
@@ -326,10 +364,12 @@ contract callers bypass the bridge's signing checks.
 
 ### Pali Mobile for the Syscoin UTXO leg
 
-For pre-PQ transport qualification only, set the Bridge API's `BRIDGE_WALLETCONNECT_PROJECT_ID` to a public WalletConnect project ID and allow the Bridge frontend's origin in that project. Leave it unset to keep the existing injected-wallet-only UI. The configured HTTPS Blockbook must serve `/api/v2/block-index/0` to the frontend and match the configured Syscoin mainnet or Tanenbaum genesis.
+For transport qualification, set the Bridge API's `BRIDGE_WALLETCONNECT_PROJECT_ID` to a public WalletConnect project ID and allow the Bridge frontend's origin in that project. Leave it unset to keep the existing injected-wallet-only UI. The configured HTTPS Blockbook must serve `/api/v2/block-index/0` to the frontend and match the configured Syscoin mainnet or Tanenbaum genesis.
 
 Before exposing qualification traffic, apply the deployment's ingress rate limit to `/api/pali-mobile-policy`. Each API process bounds waiting calls and shares overlapping Blockbook lookups; it does not cache settled policy or replace the shared ingress limit.
 
 In a browser with a separate NEVM injection rather than Pali's combined extension mode, choose **Connect Pali Mobile (UTXO)** and scan the code from Pali's connection screen. The app can only approve one account on that Syscoin network; switching accounts or chains requires a new session. Reloading the browser also requires explicit re-pairing. This is direct Pali-branded pairing, not a WalletConnect Explorer listing or verification.
 
-Keep a separate supported NEVM wallet connected in the Bridge browser. This transport is disabled when the verified next-block bridge rules require P2MR or cannot be checked. Transfer creation still uses the existing NEVM authorization, which has no native PQ verifier; do not enable this draft for production rollout. This change does not add mobile NEVM transport. The Pali deep link is provided as an entry point; physical-device and same-phone completion of a full transfer have not been qualified. Mobile HD wallets can sign and broadcast fees they fund but are not offered partial signing for sponsored fees, because the current native account read does not advertise a software-custody capability.
+Keep a separate supported NEVM wallet connected in the Bridge browser. Existing NEVM transfer authorization and sponsor fee signing are unchanged and do not select the SYS UTXO signature suite. When SYS requires P2MR, the mobile session needs a synchronized typed SHA-256 SHRINCS profile and a WalletConnect peer that reports full genesis plus `paymentSignatureSuite: "shrincs-sha256-v1"` for the approved fixed payment account. Unknown profiles, changed rules and redacted HD identities fail closed. A SHA-256 peer must also affirm `supportsPartialPsbt: true` to offer sponsored partial signing. The Bridge does not ask for or expose a private watch descriptor. Current Pali builds that do not report the typed capability remain ineligible.
+
+This change does not add mobile NEVM transport or claim release qualification. Test matched Pali/Blockbook/Core with a real wallet-owned SHA-256 account and approved signing flow before enabling PQ mobile. Physical-device, same-phone and HD account flows remain separate qualification work.

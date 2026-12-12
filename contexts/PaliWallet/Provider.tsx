@@ -18,7 +18,7 @@ export interface PaliMobileContext {
   mobileState?: MobileWalletState;
   connectMobile?: () => Promise<void>;
   disconnectMobile?: () => void;
-  assertMobilePolicy?: () => Promise<void>;
+  assertMobilePolicy?: (address?: string, fundingAccount?: string) => Promise<void>;
 }
 
 const tenMinutes = 10 * 60 * 1000;

@@ -57,25 +57,36 @@ export async function assertBlockbookGenesis(endpoint: string, genesis: string, 
 
 class MobilePolicyBlocked extends Error {
   constructor() {
-    super("Pali Mobile Bridge is not enabled for this signing policy. A native PQ NEVM signer is required after activation.");
+    super("Pali Mobile cannot verify the active Syscoin signing policy. Check the wallet and network, then reconnect.");
     this.name = "MobilePolicyBlocked";
     Object.setPrototypeOf(this, MobilePolicyBlocked.prototype);
   }
 }
-export async function assertPaliMobilePolicy(network: Network, signal?: AbortSignal) {
+type MobilePolicy = Readonly<{
+  bridgeRequiresP2MR: boolean;
+  paymentProfile: "legacy-shake" | "shrincs-sha256-v1" | "unavailable";
+}>;
+const samePolicy = (a: MobilePolicy, b: MobilePolicy) =>
+  a.bridgeRequiresP2MR === b.bridgeRequiresP2MR && a.paymentProfile === b.paymentProfile;
+
+export async function assertPaliMobilePolicy(network: Network, signal?: AbortSignal): Promise<MobilePolicy> {
   const response = await fetch(buildApiUrl("/api/pali-mobile-policy"), {
     redirect: "error", cache: "no-store", signal: signal ?? AbortSignal.timeout(5_000),
   });
   const value = response.ok && await response.json();
-  if (value?.chainId !== network.chainId || value.allowed !== true) {
+  if (value?.chainId !== network.chainId || value.genesisHash !== network.genesis ||
+      value.allowed !== true || typeof value.bridgeRequiresP2MR !== "boolean" ||
+      !["legacy-shake", "shrincs-sha256-v1", "unavailable"].includes(value.paymentProfile) ||
+      (value.bridgeRequiresP2MR && value.paymentProfile !== "shrincs-sha256-v1")) {
     throw new MobilePolicyBlocked();
   }
+  return { bridgeRequiresP2MR: value.bridgeRequiresP2MR, paymentProfile: value.paymentProfile };
 }
 
 const invalid = () => new Error("The Pali mobile connection changed. Reconnect Pali and review the transfer again.");
 type MobileAccount = { address: string; xpub: string; paymentCommitment?: string; partial: boolean };
 export type MobileWalletState = { pairing?: string; connecting?: boolean; account?: MobileAccount; error?: string };
-type Active = { client: MobileWalletClient; session: MobileSession; network: Network; address: string; account?: MobileAccount; remove(): void };
+type Active = { policy: MobilePolicy; client: MobileWalletClient; session: MobileSession; network: Network; address: string; account?: MobileAccount; remove(): void };
 
 async function initClient(projectId: string): Promise<MobileWalletClient> {
   const { SignClient } = await import("@walletconnect/sign-client");
@@ -110,20 +121,31 @@ function validateSession(session: MobileSession, network: Network, now: () => nu
   return address;
 }
 
-function accountDetails(value: unknown, view: Active): MobileAccount {
-  const { address, xpub, paymentCommitment, isTrezorWallet, isLedgerWallet } =
+function accountDetails(value: unknown, view: Active, fullGenesis: boolean): MobileAccount {
+  const { address, xpub, paymentCommitment, paymentSignatureSuite, supportsPartialPsbt, isTrezorWallet, isLedgerWallet } =
     (value ?? {}) as Record<string, unknown>;
   const p2mr = isP2mrPaymentAddress(address, view.network.testnet);
   if (address !== view.address || !isValidUtxoAccount(xpub, view.network.testnet, view.address) ||
       (paymentCommitment !== undefined && !matchesPaymentCommitment(address, paymentCommitment))) {
     throw invalid();
   }
+  // The wallet must affirm the suite for the exact fixed funding account. A
+  // redacted HD identifier, generic P2MR address, or legacy wallet response
+  // never substitutes for this public capability.
+  if ((!p2mr && view.policy.bridgeRequiresP2MR) ||
+      (p2mr && view.policy.paymentProfile === "unavailable") ||
+      (p2mr && view.policy.paymentProfile === "shrincs-sha256-v1" &&
+        (!fullGenesis || xpub !== address || paymentSignatureSuite !== "shrincs-sha256-v1")) ||
+      (p2mr && view.policy.paymentProfile === "legacy-shake" && paymentSignatureSuite !== undefined)) {
+    throw new MobilePolicyBlocked();
+  }
   return {
     address: view.address, xpub,
     ...(typeof paymentCommitment === "string" && { paymentCommitment }),
     // Native account reads do not currently attest software custody for HD
     // accounts. For that case keep sponsor-funded partial signing unavailable.
-    partial: p2mr && typeof paymentCommitment === "string" && !isTrezorWallet && !isLedgerWallet,
+    partial: p2mr && typeof paymentCommitment === "string" && !isTrezorWallet && !isLedgerWallet &&
+      (view.policy.paymentProfile === "legacy-shake" || supportsPartialPsbt === true),
   };
 }
 
@@ -171,9 +193,33 @@ export function createPaliMobileWallet(
       throw invalid();
     }
     const result = await request(view, "wallet_getAccount");
-    try { return accountDetails(result, view); }
-    catch (error) { invalidate(true, invalid().message); throw error; }
+    try { return accountDetails(result, view, network.genesisHash === view.network.genesis); }
+    catch (error) {
+      invalidate(true, error instanceof MobilePolicyBlocked ? error.message : invalid().message);
+      throw error;
+    }
   }
+  async function assertCurrentPolicy(view: Active, signal?: AbortSignal) {
+    try {
+      const policy = await verifyPolicy(view.network, signal);
+      if (active !== view || view.session.expiry * 1000 <= now()) throw invalid();
+      if (!samePolicy(view.policy, policy)) throw new MobilePolicyBlocked();
+    } catch (error) {
+      if (active === view) invalidate(true, error instanceof MobilePolicyBlocked ? error.message : invalid().message);
+      throw error;
+    }
+  }
+
+  async function assertLiveAccount(view: Active, account: MobileAccount) {
+    const selected = await readAccount(view);
+    if (selected.address !== account.address || selected.xpub !== account.xpub ||
+        selected.paymentCommitment !== account.paymentCommitment || selected.partial !== account.partial) {
+      if (active === view) invalidate(true, invalid().message);
+      throw invalid();
+    }
+    await assertCurrentPolicy(view);
+  }
+
   return {
     disconnect: () => invalidate(),
     async connect(project: string, network: Network, endpoint: string) {
@@ -189,7 +235,7 @@ export function createPaliMobileWallet(
       // Client approval may resolve after cancellation. Never attach that
       // session; the continuation below retires the late topic instead.
       try {
-        await verifyPolicy(network, abort.signal);
+        const policy = await verifyPolicy(network, abort.signal);
         await verifyGenesis(endpoint, network.genesis, abort.signal);
         if (!current()) return;
         if (!cached || cached.project !== project) {
@@ -227,7 +273,7 @@ export function createPaliMobileWallet(
           const expiryTimer = setTimeout(() => {
             if (active === view) stale(true);
           }, Math.max(0, Math.min(session.expiry * 1000 - now(), 2147483647)));
-          const view: Active = { client, session, network, address, remove: () => {
+          const view: Active = { policy, client, session, network, address, remove: () => {
             clearTimeout(expiryTimer);
             Object.entries(handlers).forEach(([event, listener]) => client.off(event as ClientEvent, listener));
           } };
@@ -235,7 +281,7 @@ export function createPaliMobileWallet(
           attached = true;
           Object.entries(handlers).forEach(([event, listener]) => client.on(event as ClientEvent, listener));
           const account = await readAccount(view);
-          await verifyPolicy(network, abort.signal);
+          await assertCurrentPolicy(view, abort.signal);
           if (!current() || active !== view) return;
           view.account = account;
           onState({ account });
@@ -254,6 +300,13 @@ export function createPaliMobileWallet(
     assertAccount(account: MobileAccount | undefined) {
       if (!active || active.session.expiry * 1000 <= now() || !account || active.account !== account) throw invalid();
     },
+    async assertTransferAccount(network: Network | undefined, account: MobileAccount | undefined,
+      address: string | undefined, fundingAccount: string | undefined) {
+      const view = active;
+      if (!view || !network || network.genesis !== view.network.genesis || !account ||
+          view.account !== account || address !== account.address || fundingAccount !== account.xpub) throw invalid();
+      await assertLiveAccount(view, account);
+    },
     async sign(
       network: Network | undefined, account: MobileAccount | undefined,
       method: "sys_sign" | "sys_signAndSend", psbt: UTXOTransaction, fundingAccount?: string,
@@ -261,14 +314,10 @@ export function createPaliMobileWallet(
       const view = active;
       if (!view || !network || view.network.genesis !== network.genesis || !account ||
           view.account !== account || !fundingAccount || fundingAccount !== account.xpub) throw invalid();
-      const selected = await readAccount(view);
-      await assertSelectedPaymentAccount(fundingAccount, async () => selected);
-      if (selected.address !== account.address || selected.xpub !== account.xpub ||
-          selected.paymentCommitment !== account.paymentCommitment) {
-        invalidate(true, invalid().message);
-        throw invalid();
-      }
-      await verifyPolicy(network);
+      await assertSelectedPaymentAccount(fundingAccount, async () => account);
+      await assertLiveAccount(view, account);
+      // Wallet-funded recovery also signs without broadcasting. The partial
+      // flag controls sponsor UI eligibility, not the WalletConnect method.
       return request(view, method, [psbt]);
     },
   };

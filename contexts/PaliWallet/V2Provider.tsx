@@ -32,7 +32,7 @@ import {
   selectPaliUtxoProvider,
 } from "./injected-provider";
 
-import { assertPaliMobilePolicy, createPaliMobileWallet, isMobileProject, mobileNetwork, type MobileWalletState } from "./mobile-wallet";
+import { createPaliMobileWallet, isMobileProject, mobileNetwork, type MobileWalletState } from "./mobile-wallet";
 
 export interface ProviderState {
   xpub: string;
@@ -137,11 +137,10 @@ export const PaliWalletV2Provider: React.FC<{
     mobile.disconnect();
   }, [mobile]);
 
-  const assertMobilePolicy = useCallback(async () => {
+  const assertMobilePolicy = useCallback(async (address?: string, fundingAccount?: string) => {
     if (!mobileSelection.current) return;
-    if (!currentMobileScope.current) throw new Error("Syscoin network configuration is unavailable");
-    await assertPaliMobilePolicy(currentMobileScope.current);
-  }, []);
+    await mobile.assertTransferAccount(currentMobileScope.current, mobileState.account, address, fundingAccount);
+  }, [mobile, mobileState.account]);
 
   const boundUtxoProvider = useRef<Provider>();
   const installed = useQuery(["pali", "injected-provider"], {
