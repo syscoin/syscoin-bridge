@@ -25,6 +25,7 @@ export type Constants = {
   };
   isTestnet: boolean;
   chain_id: string;
+  walletconnectProjectId?: string;
 };
 
 export const useConstants = () => {

@@ -323,3 +323,13 @@ and allow legacy deposits. If Core has a configured fork and the vault remains
 unscheduled, direct legacy calls can still lock assets at or after the fork.
 Core rejects those receipts, and the bridge cannot redeem the deposit. Direct
 contract callers bypass the bridge's signing checks.
+
+### Pali Mobile for the Syscoin UTXO leg
+
+For pre-PQ transport qualification only, set the Bridge API's `BRIDGE_WALLETCONNECT_PROJECT_ID` to a public WalletConnect project ID and allow the Bridge frontend's origin in that project. Leave it unset to keep the existing injected-wallet-only UI. The configured HTTPS Blockbook must serve `/api/v2/block-index/0` to the frontend and match the configured Syscoin mainnet or Tanenbaum genesis.
+
+Before exposing qualification traffic, apply the deployment's ingress rate limit to `/api/pali-mobile-policy`. Each API process bounds waiting calls and shares overlapping Blockbook lookups; it does not cache settled policy or replace the shared ingress limit.
+
+In a browser with a separate NEVM injection rather than Pali's combined extension mode, choose **Connect Pali Mobile (UTXO)** and scan the code from Pali's connection screen. The app can only approve one account on that Syscoin network; switching accounts or chains requires a new session. Reloading the browser also requires explicit re-pairing. This is direct Pali-branded pairing, not a WalletConnect Explorer listing or verification.
+
+Keep a separate supported NEVM wallet connected in the Bridge browser. This transport is disabled when the verified next-block bridge rules require P2MR or cannot be checked. Transfer creation still uses the existing NEVM authorization, which has no native PQ verifier; do not enable this draft for production rollout. This change does not add mobile NEVM transport. The Pali deep link is provided as an entry point; physical-device and same-phone completion of a full transfer have not been qualified. Mobile HD wallets can sign and broadcast fees they fund but are not offered partial signing for sponsored fees, because the current native account read does not advertise a software-custody capability.

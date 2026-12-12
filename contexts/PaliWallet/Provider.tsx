@@ -10,6 +10,16 @@ import { utils as syscoinUtils } from "syscoinjs-lib";
 import { PaliWallet } from "./types";
 import { captureException } from "@sentry/nextjs";
 import { assertSelectedPaymentAccount } from "./utxo-network";
+import type { MobileWalletState } from "./mobile-wallet";
+
+export interface PaliMobileContext {
+  mobileAvailable?: boolean;
+  mobileSelected?: boolean;
+  mobileState?: MobileWalletState;
+  connectMobile?: () => Promise<void>;
+  disconnectMobile?: () => void;
+  assertMobilePolicy?: () => Promise<void>;
+}
 
 const tenMinutes = 10 * 60 * 1000;
 
@@ -32,7 +42,7 @@ declare global {
   }
 }
 
-export interface IPaliWalletContext {
+export interface IPaliWalletContext extends PaliMobileContext {
   isInstalled?: boolean;
   connectedAccount?: string;
   xpubAddress?: string;
@@ -57,8 +67,12 @@ const checkControllerPaymentAccount = (controller: ConnectionsController, expect
     return account && { address: account.address.main, xpub: account.xpub };
   });
 
-const PaliWalletContextProvider: React.FC<{ children: React.ReactNode }> = ({
-  children,
+const PaliWalletContextProvider: React.FC<{
+  children: React.ReactNode;
+  override?: IPaliWalletContext;
+  mobile?: PaliMobileContext;
+}> = ({
+  children, override, mobile,
 }) => {
   const [controller, setController] = useState<ConnectionsController>();
   const [isInstalled, setIsInstalled] = useState<boolean>();
@@ -182,8 +196,9 @@ const PaliWalletContextProvider: React.FC<{ children: React.ReactNode }> = ({
     return windowController.connectWallet();
   };
 
+  const useLegacyProvider = !override;
   useEffect(() => {
-    if (controller) {
+    if (!useLegacyProvider || controller) {
       return;
     }
 
@@ -218,17 +233,24 @@ const PaliWalletContextProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     }, 100);
 
-    setTimeout(() => {
+    const stop = setTimeout(() => {
       if (!window.ConnectionsController) {
         setIsInstalled(false);
       }
       clearInterval(check);
     }, 10000);
-  }, [controller, loadWindowController]);
+
+    return () => {
+      clearTimeout(stop);
+      clearInterval(check);
+      window.removeEventListener("SyscoinStatus", callback);
+    };
+  }, [controller, loadWindowController, useLegacyProvider]);
 
   return (
     <PaliWalletContext.Provider
-      value={{
+      value={override ?? {
+        ...mobile,
         isInstalled,
         connectedAccount,
         connectWallet,

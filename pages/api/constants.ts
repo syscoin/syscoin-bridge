@@ -33,6 +33,10 @@ function handler(req: NextApiRequest, res: NextApiResponse) {
         isSyscoinTestnetHost(req.headers.host)),
   });
 
+  // A WalletConnect project ID is public; never put relay secrets here.
+  const projectId = process.env.BRIDGE_WALLETCONNECT_PROJECT_ID;
+  const walletconnectProjectId = /^[0-9a-f]{32}$/i.test(projectId ?? "") ? projectId : undefined;
+
   return res.status(200).json({
     contracts: {
       relayContract: { address: process.env.RELAY_CONTRACT_ADDRESS },
@@ -64,6 +68,7 @@ function handler(req: NextApiRequest, res: NextApiResponse) {
     },
     isTestnet,
     chain_id: chainId,
+    walletconnectProjectId,
   });
 }
 

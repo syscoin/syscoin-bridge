@@ -4,11 +4,9 @@ import { useQuery, useQueryClient } from "react-query";
 import { UTXOTransaction } from "syscoinjs-lib";
 import PaliWalletContextProvider, {
   IPaliWalletContext,
-  PaliWalletContext,
 } from "./Provider";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import { PaliWallet } from "./types";
-import MetamaskProvider from "@contexts/Metamask/Provider";
 import { isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { useConstants } from "@contexts/useConstants";
 import {
@@ -33,6 +31,8 @@ import {
   isMatchingPaliEthereumProvider,
   selectPaliUtxoProvider,
 } from "./injected-provider";
+
+import { assertPaliMobilePolicy, createPaliMobileWallet, isMobileProject, mobileNetwork, type MobileWalletState } from "./mobile-wallet";
 
 export interface ProviderState {
   xpub: string;
@@ -91,6 +91,7 @@ export interface IPaliWalletV2Context extends IPaliWalletContext {
   isEVMInjected: boolean;
   isLoading: boolean;
   isSwitchingToUtxo: boolean;
+
 }
 
 declare global {
@@ -108,6 +109,40 @@ export const PaliWalletV2Provider: React.FC<{
   const networkSwitchTarget = useRef<PaliWalletNetworkType | null>(null);
   const [isSwitchingToUtxo, setIsSwitchingToUtxo] = useState(false);
   
+  const project = constants?.walletconnectProjectId ?? "";
+  const scope = mobileNetwork(constants);
+  const scopeKey = scope?.genesis;
+  const endpoint = constants?.rpc.utxo;
+  const currentMobileScope = useRef(scope);
+  currentMobileScope.current = scope;
+  const mobileConfigured = Boolean(isMobileProject(project) && scope && endpoint);
+  const [mobileState, setMobileState] = useState<MobileWalletState>({});
+  const [mobileSelected, setMobileSelected] = useState(false);
+  const mobileSelection = useRef(false);
+  const [mobile] = useState(() => createPaliMobileWallet(setMobileState));
+  // A configuration change always requires a new explicit pairing.
+  useEffect(() => {
+    mobile.disconnect();
+  }, [mobile, project, scopeKey, endpoint]);
+  const connectMobile = useCallback(async () => {
+    if (!scope || !endpoint || !isMobileProject(project)) return;
+    mobileSelection.current = true;
+    setMobileSelected(true);
+    await mobile.connect(project, scope, endpoint);
+  }, [mobile, project, scope, endpoint]);
+
+  const disconnectMobile = useCallback(() => {
+    mobileSelection.current = false;
+    setMobileSelected(false);
+    mobile.disconnect();
+  }, [mobile]);
+
+  const assertMobilePolicy = useCallback(async () => {
+    if (!mobileSelection.current) return;
+    if (!currentMobileScope.current) throw new Error("Syscoin network configuration is unavailable");
+    await assertPaliMobilePolicy(currentMobileScope.current);
+  }, []);
+
   const boundUtxoProvider = useRef<Provider>();
   const installed = useQuery(["pali", "injected-provider"], {
     queryFn: () => {
@@ -131,9 +166,18 @@ export const PaliWalletV2Provider: React.FC<{
 
   const utxo = boundUtxoProvider.current ?? installed.data?.utxo;
   const isInstalled = Boolean(utxo);
-  const isEVMInjected = isMatchingPaliEthereumProvider(utxo, installed.data?.ethereum);
+  const injectedPaliOwnsNevm = isMatchingPaliEthereumProvider(utxo, installed.data?.ethereum);
+  // When Pali owns the site's injected NEVM provider, retain its existing
+  // combined mode switching. A separate UTXO signer is offered alongside an
+  // independent NEVM injection (e.g. MetaMask), including with Pali installed.
+  const mobileAvailable = mobileConfigured && (!injectedPaliOwnsNevm || mobileSelected);
+  const isEVMInjected = !mobileSelected && injectedPaliOwnsNevm;
   const channel = utxo?.wallet;
   const bindWallet = useCallback((forEthereum = false) => {
+    if (!forEthereum && mobileSelection.current) {
+      mobile.assertAccount(mobileState.account);
+      return;
+    }
     if (!utxo || (boundUtxoProvider.current && boundUtxoProvider.current !== utxo)) {
       throw new Error("Pali wallet selection changed. Select the wallet again.");
     }
@@ -142,7 +186,7 @@ export const PaliWalletV2Provider: React.FC<{
     }
     // Preserve the channel behind an interactive request or selected account.
     boundUtxoProvider.current = utxo;
-  }, [utxo]);
+  }, [mobile, mobileState.account, utxo]);
 
   const isBridgeTestnet = resolveSyscoinIsTestnet(constants);
 
@@ -209,9 +253,11 @@ export const PaliWalletV2Provider: React.FC<{
   });
 
   // Extract the account from the connection result
-  const finalAccount = accountDetails.data || null;
+  const finalAccount = mobileSelected ? null : accountDetails.data || null;
+  const selectedMobileAccount = mobileSelected ? mobileState.account : undefined;
 
   const changeAccount = useCallback(async () => {
+    if (mobileSelection.current) return connectMobile();
     bindWallet();
     const previousNevmAccount = queryClient.getQueryData<string | null>([
       "nevm",
@@ -243,6 +289,7 @@ export const PaliWalletV2Provider: React.FC<{
     return result;
   }, [
     accountDetails,
+    connectMobile,
     bindWallet,
     utxo,
     isBitcoinBased,
@@ -278,6 +325,7 @@ export const PaliWalletV2Provider: React.FC<{
   );
 
   const connectWallet = useCallback(async () => {
+    if (mobileSelection.current) return connectMobile();
     const result = await requestAccounts();
     const selectedAccount = result[0];
     if (
@@ -291,15 +339,17 @@ export const PaliWalletV2Provider: React.FC<{
     if (discoveredAccount) {
       await accountDetails.refetch();
     }
-  }, [requestAccounts, utxoAccount, accountDetails]);
+  }, [requestAccounts, utxoAccount, accountDetails, connectMobile]);
 
   const requestUtxoSignature = useCallback(async (
     method: "sys_sign" | "sys_signAndSend", transaction: UTXOTransaction, fundingAccount?: string
-  ) => {
+  ): Promise<any> => {
+    if (mobileSelection.current) return mobile.sign(currentMobileScope.current, selectedMobileAccount, method, transaction, fundingAccount);
     bindWallet();
     await assertSelectedPaymentAccount(fundingAccount, () => utxo!.request({ method: "wallet_getAccount" }));
+    if (mobileSelection.current) throw new Error("Pali wallet selection changed. Review the transfer again.");
     return utxo!.request({ method, params: [transaction] });
-  }, [bindWallet, utxo]);
+  }, [bindWallet, mobile, selectedMobileAccount, utxo]);
 
   const sendTransaction = useCallback(
     async (transaction: UTXOTransaction, fundingAccount?: string) => {
@@ -350,6 +400,7 @@ export const PaliWalletV2Provider: React.FC<{
 
   const switchTo = useCallback(
     async (networkType: PaliWalletNetworkType) => {
+      if (mobileSelection.current && networkType === "bitcoin") return;
       if (!isInstalled || !utxo) {
         return Promise.reject("Pali Wallet is not installed");
       }
@@ -446,7 +497,7 @@ export const PaliWalletV2Provider: React.FC<{
 
   // Listen for account changes
   useEffect(() => {
-    if (!isInstalled || !utxo) return;
+    if (mobileSelected || !isInstalled || !utxo) return;
 
     const refreshQueriesForActiveNetwork = async () => {
       const currentAction = getPaliNevmQueryAction(
@@ -595,6 +646,7 @@ export const PaliWalletV2Provider: React.FC<{
     };
   }, [
     isInstalled,
+    mobileSelected,
     utxo,
     isEVMInjected,
     isBitcoinBased.data,
@@ -604,10 +656,10 @@ export const PaliWalletV2Provider: React.FC<{
 
   const value: IPaliWalletV2Context = useMemo(
     () => ({
-      isInstalled,
+      isInstalled: isInstalled || mobileSelected,
       sendTransaction,
       signTransaction,
-      supportsPartialUtxoSigning: Boolean(
+      supportsPartialUtxoSigning: mobileSelected ? Boolean(selectedMobileAccount?.partial) : Boolean(
         finalAccount &&
           !finalAccount.isTrezorWallet &&
           !finalAccount.isLedgerWallet
@@ -615,15 +667,21 @@ export const PaliWalletV2Provider: React.FC<{
       connectWallet,
       isTestnet: isBridgeTestnet,
       balance,
-      connectedAccount: sysAddress,
-      paymentCommitment: finalAccount?.paymentCommitment,
-      xpubAddress,
+      connectedAccount: selectedMobileAccount?.address ?? sysAddress,
+      paymentCommitment: selectedMobileAccount?.paymentCommitment ?? finalAccount?.paymentCommitment,
+      xpubAddress: selectedMobileAccount?.xpub ?? xpubAddress,
       version: "v2",
       chainType:
-        providerState.data?.chainId === constants?.chain_id
+        !mobileSelected && providerState.data?.chainId === constants?.chain_id
           ? "nevm"
           : "syscoin",
-      isBitcoinBased: Boolean(isBitcoinBased.data),
+      isBitcoinBased: mobileSelected || Boolean(isBitcoinBased.data),
+      mobileAvailable,
+      mobileSelected,
+      mobileState,
+      connectMobile,
+      disconnectMobile,
+      assertMobilePolicy,
       switchTo,
       changeAccount,
       bindWallet,
@@ -632,7 +690,14 @@ export const PaliWalletV2Provider: React.FC<{
       isSwitchingToUtxo,
     }),
     [
+      assertMobilePolicy,
       isInstalled,
+      mobileAvailable,
+      mobileSelected,
+      mobileState,
+      selectedMobileAccount,
+      disconnectMobile,
+      connectMobile,
       sendTransaction,
       signTransaction,
       finalAccount,
@@ -653,13 +718,14 @@ export const PaliWalletV2Provider: React.FC<{
     ]
   );
 
-  if (!isInstalled) {
-    return <PaliWalletContextProvider> {children}</PaliWalletContextProvider>;
-  }
-
+  // Keep the same provider tree mounted when the user pairs or disconnects.
+  // A transport change must not reset the active transfer or its review state.
   return (
-    <PaliWalletContext.Provider value={value}>
-      <MetamaskProvider>{children}</MetamaskProvider>
-    </PaliWalletContext.Provider>
+    <PaliWalletContextProvider
+      override={isInstalled || mobileSelected ? value : undefined}
+      mobile={{ mobileAvailable, mobileState, connectMobile, disconnectMobile }}
+    >
+      {children}
+    </PaliWalletContextProvider>
   );
 };
