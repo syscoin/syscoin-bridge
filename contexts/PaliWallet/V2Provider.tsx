@@ -131,6 +131,12 @@ export const PaliWalletV2Provider: React.FC<{
     await mobile.connect(project, scope, endpoint);
   }, [mobile, project, scope, endpoint]);
 
+  const disconnectMobile = useCallback(() => {
+    mobileSelection.current = false;
+    setMobileSelected(false);
+    mobile.disconnect();
+  }, [mobile]);
+
   const assertMobilePolicy = useCallback(async (address?: string, fundingAccount?: string) => {
     if (!mobileSelection.current) return;
     await mobile.assertTransferAccount(currentMobileScope.current, mobileState.account, address, fundingAccount);
@@ -673,7 +679,7 @@ export const PaliWalletV2Provider: React.FC<{
       mobileSelected,
       mobileState,
       connectMobile,
-      disconnectMobile: mobile.disconnect,
+      disconnectMobile,
       assertMobilePolicy,
       switchTo,
       changeAccount,
@@ -689,7 +695,7 @@ export const PaliWalletV2Provider: React.FC<{
       mobileSelected,
       mobileState,
       selectedMobileAccount,
-      mobile,
+      disconnectMobile,
       connectMobile,
       sendTransaction,
       signTransaction,
@@ -716,7 +722,7 @@ export const PaliWalletV2Provider: React.FC<{
   return (
     <PaliWalletContextProvider
       override={isInstalled || mobileSelected ? value : undefined}
-      mobile={{ mobileAvailable, mobileState, connectMobile, disconnectMobile: mobile.disconnect }}
+      mobile={{ mobileAvailable, mobileState, connectMobile, disconnectMobile }}
     >
       {children}
     </PaliWalletContextProvider>
