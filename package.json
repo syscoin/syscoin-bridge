@@ -18,8 +18,8 @@
     "@mui/material": "^5.7.0",
     "@mui/x-data-grid": "^5.11.1",
     "@sentry/nextjs": "^10.78.0",
-    "@sidhujag/sysweb3-network": "2.0.1",
-    "@sidhujag/sysweb3-utils": "1.1.283",
+    "@sidhujag/sysweb3-network": "2.0.2",
+    "@sidhujag/sysweb3-utils": "1.1.284",
     "@walletconnect/sign-client": "2.26.0",
     "bitcoin-proof": "^2.0.0",
     "buffer": "^6.0.3",
@@ -32,8 +32,8 @@
     "react-dom": "18.2.0",
     "react-hook-form": "^7.31.3",
     "react-query": "^3.39.1",
-    "syscoinjs-lib": "git+https://github.com/syscoin/syscoinjs-lib.git#f61ac208411b427fbca381faaf4b7b7e9579a7f0",
-    "syscointx-js": "git+https://github.com/syscoin/syscointx-js.git#5425f0c0d134b64cbc93c90254f3019cd6301997",
+    "syscoinjs-lib": "2.1.0",
+    "syscointx-js": "2.1.0",
     "web3": "1.10.4"
   },
   "devDependencies": {
