@@ -31,6 +31,7 @@ it.each<[string, string]>([
   ["P2MR", "EOA"], ["P2MR", "bundled hashes"], ["P2MR", "operation only"], ["P2MR", "lost acknowledgement"],
   ["direct", "EOA"], ["direct", "bundled hashes"], ["direct", "operation only"], ["direct", "malformed"],
   ["direct", "lost acknowledgement"], ["direct", "might still be mined"],
+  ["direct", "last claim block after estimation"],
   ["direct", "missing dispatch acknowledgement"], ["direct", "lost committed dispatch response"],
 ])("resumes one %s freeze with a real Web3 method and simulated %s response", async (route, scenario) => {
     const pq = route === "P2MR";
@@ -40,10 +41,11 @@ it.each<[string, string]>([
     let dispatched = false;
     const actions: string[] = [];
     let sends = 0;
+    let estimated = false;
     const request = async ({ method, params }: { method: string; params: any[] }) => {
       switch (method) {
         case "eth_gasPrice": return "0x1";
-        case "eth_estimateGas": return "0x186a0";
+        case "eth_estimateGas": estimated = true; return "0x186a0";
         case "eth_chainId": return "0x39";
         case "eth_sendTransaction":
           sends++;
@@ -63,6 +65,9 @@ it.each<[string, string]>([
     };
     mockWeb3 = new Web3({ request } as any);
     jest.spyOn(global, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).endsWith("/signing-intent") && estimated && scenario === "last claim block after estimation") {
+        return Response.json({ message: "Too late to claim a new legacy deposit." }, { status: 422 });
+      }
       if (String(url).endsWith("/signing-intent")) return Response.json({
         ...transfer, bridgeRequiresP2MR: pq, returnVault: { address: vault, chainId: 57 },
       });
@@ -95,6 +100,12 @@ it.each<[string, string]>([
     });
 
     const run = () => (freezeHook(transfer) as unknown as { mutationFn(): Promise<string> }).mutationFn();
+    if (scenario === "last claim block after estimation") {
+      await expect(run()).rejects.toMatchObject({ statusCode: 422 });
+      expect(actions).toEqual(["reserve"]);
+      expect(sends).toBe(0);
+      return;
+    }
     if (scenario === "missing dispatch acknowledgement" || scenario === "lost committed dispatch response") {
       await expect(run()).rejects.toThrow();
       expect(actions).toEqual(["reserve", "dispatch", "cancel"]);
