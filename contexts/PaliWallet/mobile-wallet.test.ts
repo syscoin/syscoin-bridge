@@ -172,6 +172,7 @@ test("native HD wallet_getAccount supplies public xpub without balance or hardwa
   const f = fake({ address: anchor, account: { id: 0, label: "Syscoin HD", address: anchor, xpub } });
   const account = await f.connect();
   expect(account).toEqual({ address: anchor, xpub, partial: false });
+  await expect(f.wallet.sign(network, account, "sys_sign", psbt, xpub)).resolves.toEqual({ psbt: "synthetic signed" });
   await expect(f.wallet.sign(network, account, "sys_signAndSend", psbt, xpub)).resolves.toEqual({ txid: "a".repeat(64) });
   f.wallet.disconnect();
 });

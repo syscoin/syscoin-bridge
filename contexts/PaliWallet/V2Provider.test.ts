@@ -2,11 +2,15 @@ import { expect, jest, test } from "@jest/globals";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PaliWalletV2Provider, type IPaliWalletV2Context } from "./V2Provider";
+import PaliMobile from "components/WalletList/PaliMobile";
+
+let mockWallet: IPaliWalletV2Context;
+jest.mock("./usePaliWallet", () => ({ usePaliWallet: () => mockWallet }));
 
 const mockRequest = jest.fn(async () => []);
 const mockInjected = { wallet: "pali", request: mockRequest };
 const mockDisconnect = jest.fn();
-let mockPaired: boolean;
+let mockState: object;
 
 jest.mock("./Provider", () => () => null);
 jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({
@@ -23,13 +27,18 @@ jest.mock("./mobile-wallet", () => ({
   isMobileProject: () => true,
   mobileNetwork: () => ({ genesis: "syscoin" }),
   createPaliMobileWallet: (update: (state: object) => void) => ({
-    connect: () => update(mockPaired ? { account: { address: "mobile" } } : { connecting: true }),
+    connect: () => update(mockState),
     disconnect: () => { mockDisconnect(); update({}); },
   }),
 }));
 
-test.each([false, true])("restores the injected wallet after closing mobile (paired=%s)", async (paired) => {
-  mockPaired = paired;
+test.each([
+  { connecting: true },
+  { account: { address: "mobile" } },
+  { error: "Pairing expired" },
+  {},
+])("restores the injected wallet after closing mobile (%j)", async (state) => {
+  mockState = state;
   mockRequest.mockClear();
   mockDisconnect.mockClear();
   let wallet: IPaliWalletV2Context;
@@ -42,13 +51,16 @@ test.each([false, true])("restores the injected wallet after closing mobile (pai
       void wallet.connectMobile!();
     } else if (step === 2) {
       expect(wallet.mobileSelected).toBe(true);
-      expect(wallet.connectedAccount).toBe(paired ? "mobile" : undefined);
+      expect(wallet.connectedAccount).toBe("account" in state ? "mobile" : undefined);
+      mockWallet = wallet;
       expect(props.mobile.disconnectMobile).toBe(wallet.disconnectMobile);
       wallet.disconnectMobile!();
     }
     return null;
   }
   renderToStaticMarkup(createElement(Session));
+  if (!("connecting" in state))
+    expect(renderToStaticMarkup(createElement(PaliMobile))).toContain("Disconnect Pali Mobile");
   expect(mockDisconnect).toHaveBeenCalledTimes(1);
   expect(wallet!.mobileSelected).toBe(false);
   await wallet!.connectWallet();

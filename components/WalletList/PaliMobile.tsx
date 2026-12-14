@@ -5,15 +5,16 @@ import { paliMobileLink } from "@contexts/PaliWallet/mobile-wallet";
 
 /** Direct Pali pairing, not an Explorer directory picker or a claim about peer identity. */
 export default function PaliMobile() {
-  const { mobileAvailable, mobileState, connectMobile, disconnectMobile } = usePaliWallet();
-  if (!mobileAvailable) return null;
+  const { mobileAvailable, mobileSelected, mobileState, connectMobile, disconnectMobile } = usePaliWallet();
+  if (!mobileAvailable && !mobileSelected) return null;
   const { connecting, pairing, account, error } = mobileState ?? {};
   return (
     <Box sx={{ my: 2 }}>
       {error && <Alert severity="warning" sx={{ mb: 1 }}>{error}</Alert>}
-      {account ? (
+      {mobileSelected && !connecting && (
         <Button onClick={disconnectMobile}>Disconnect Pali Mobile</Button>
-      ) : (
+      )}
+      {mobileAvailable && !account && (
         <Button variant="outlined" onClick={() => void connectMobile?.()} disabled={connecting}>
           Connect Pali Mobile (UTXO)
         </Button>

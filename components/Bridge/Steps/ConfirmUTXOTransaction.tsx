@@ -20,7 +20,7 @@ type Props = {
 
 const WalletBurnRetry = ({ transfer, txid }: { transfer: ITransfer; txid: string }) => {
   const { network } = useSyscoin();
-  const { signTransaction, supportsPartialUtxoSigning } = usePaliWalletV2();
+  const { signTransaction } = usePaliWalletV2();
   const [signing, setSigning] = useState(false);
   const [error, setError] = useState("");
   const retry = async () => {
@@ -35,9 +35,7 @@ const WalletBurnRetry = ({ transfer, txid }: { transfer: ITransfer; txid: string
     }
   };
   return <UTXOStepWrapper>
-    {supportsPartialUtxoSigning
-      ? <Button onClick={retry} disabled={signing}>Sign and resubmit the saved burn</Button>
-      : <Alert severity="warning">This recovery requires a Pali wallet with transaction signing support.</Alert>}
+    <Button onClick={retry} disabled={signing}>Sign and resubmit the saved burn</Button>
     {error && <Alert severity="error">{error}</Alert>}
   </UTXOStepWrapper>;
 };
