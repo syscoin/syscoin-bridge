@@ -45,5 +45,9 @@ export async function checkReturnDepositFormat(rules: CoreRules, payment: boolea
     throw new BridgeActivationError(422, payment ? "Commitment return deposits have not activated." :
       "Legacy return deposits have retired. Select a native payment account.");
   }
+  // A deposit's roots can first fund a claim in the following Core block.
+  if (!payment && nextExecution + BigInt(1) === cutoff) {
+    throw new BridgeActivationError(422, "Too late to claim a new legacy deposit. Wait for activation and use a P2MR payment account.");
+  }
   return { address: ERC20_MANAGER_CONTRACT_ADDRESS, chainId: getSyscoinChainId(rules.isTestnet) };
 }

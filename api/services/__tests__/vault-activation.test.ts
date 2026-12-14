@@ -22,10 +22,14 @@ describe("coordinated NEVM return-deposit signing", () => {
     mockChain.mockReset().mockResolvedValue(57);
     mockCall.mockReset().mockResolvedValue(word(12));
   });
-  it("allows the last legacy inclusion and reads the configured vault at the observed head", async () => {
-    await expect(checkReturnDepositFormat(rules, false)).resolves.toEqual({ address: manager, chainId: 57 });
-    expect(mockCall).toHaveBeenCalledWith({ to: manager, data: expect.stringMatching(/^0x[0-9a-f]{8}$/) }, 10);
-    await expect(checkReturnDepositFormat(rules, true)).rejects.toMatchObject({ statusCode: 422 });
+  it.each([57, 5700])("leaves a claim block before retiring legacy deposits on chain %i", async chainId => {
+    const network = { ...rules, isTestnet: chainId === 5700 };
+    mockChain.mockResolvedValue(chainId);
+    mockTip.mockResolvedValueOnce(9);
+    await expect(checkReturnDepositFormat({ ...network, nextBlockHeight: 109 }, false)).resolves.toEqual({ address: manager, chainId });
+    expect(mockCall).toHaveBeenCalledWith({ to: manager, data: expect.stringMatching(/^0x[0-9a-f]{8}$/) }, 9);
+    await expect(checkReturnDepositFormat(network, false)).rejects.toMatchObject({ statusCode: 422 });
+    await expect(checkReturnDepositFormat(network, true)).rejects.toMatchObject({ statusCode: 422 });
   });
   it("switches to commitment deposits exactly at the mapped execution block", async () => {
     mockTip.mockResolvedValue(11);
