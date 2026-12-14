@@ -7,7 +7,8 @@ import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { useFeatureFlags } from "./useFeatureFlags";
 import { getBurnSigningIntentOrConfirmedTxid, requestSponsoredUtxo } from "./sponsored-utxo";
 import { assertWalletBurnIntent } from "utils/wallet-burn-intent";
-import { verifyTransferSigningIntent } from "../transfer-signing-intent";
+import { submitReturnConversion } from "../pending-native-conversion";
+import { type TransferSigningIntent, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 export const useBurnSysx = (transfer: ITransfer) => {
   const syscoinInstance = useSyscoin();
@@ -17,10 +18,8 @@ export const useBurnSysx = (transfer: ITransfer) => {
     supportsPartialUtxoSigning,
   } = usePaliWalletV2();
   const { isEnabled } = useFeatureFlags();
-  return useMutation(["burnSyx", transfer.id], {
-    mutationFn: async () => {
-      const intent = await getBurnSigningIntentOrConfirmedTxid(transfer);
-      if (typeof intent === "string") return intent;
+  const burn = (intent: TransferSigningIntent) =>
+    async (pending: () => string | undefined) => {
       if (!intent.utxoXpub) {
         throw new Error("UTXO account information is missing");
       }
@@ -46,6 +45,8 @@ export const useBurnSysx = (transfer: ITransfer) => {
 
           // Recheck the asset account at the current fork height before asking Pali to sign.
           await verifyTransferSigningIntent(intent);
+          const saved = pending();
+          if (saved) return saved;
           const signed = await signTransaction(prepared.psbt, intent.utxoXpub);
           const submitted = await requestSponsoredUtxo(
             transfer.id,
@@ -77,6 +78,8 @@ export const useBurnSysx = (transfer: ITransfer) => {
       }
 
       await verifyTransferSigningIntent(intent);
+      const saved = pending();
+      if (saved) return saved;
       if (intent.type === "sys-to-nevm") assertWalletBurnIntent(psbt, intent, syscoinInstance.network);
       const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
 
@@ -84,6 +87,13 @@ export const useBurnSysx = (transfer: ITransfer) => {
         throw new Error(error);
       }
       return tx;
+    };
+
+  return useMutation(["burnSyx", transfer.id], {
+    mutationFn: async () => {
+      const intent = await getBurnSigningIntentOrConfirmedTxid(transfer);
+      if (typeof intent === "string") return intent;
+      return submitReturnConversion(intent, "burn-sysx", burn(intent));
     },
   });
 };

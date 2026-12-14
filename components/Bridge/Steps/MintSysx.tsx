@@ -1,9 +1,8 @@
 import { Alert, Box, Button, Typography } from "@mui/material";
 import UTXOStepWrapper from "../UTXOStepWrapper";
-import { useTransfer } from "../context/TransferContext";
+import { useSysxSubmission } from "./useSysxSubmission";
 import {
   ETH_TO_SYS_TRANSFER_STATUS,
-  ITransferLog,
   TransferStatus,
 } from "@contexts/Transfer/types";
 
@@ -20,7 +19,7 @@ type Props = {
 };
 
 const MintSysx: React.FC<Props> = ({ successStatus }) => {
-  const { transfer, saveTransfer } = useTransfer();
+  const { transfer, save: onSignatureSuccess, resume } = useSysxSubmission(ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX, successStatus);
   const { isEnabled } = useFeatureFlags();
   const sponsorEnabled = isEnabled("foundationFundingAvailable");
 
@@ -45,27 +44,6 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
       </Alert>
     );
   }
-
-  const onSignatureSuccess = (tx: string) => {
-    const updatedLogs: ITransferLog[] = [
-      ...transfer.logs,
-      {
-        date: Date.now(),
-        payload: {
-          data: {
-            tx,
-          },
-          message: "Mint SYSX",
-        },
-        status: ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX,
-      },
-    ];
-    saveTransfer({
-      ...transfer,
-      logs: updatedLogs,
-      status: successStatus,
-    });
-  };
 
   const submit = (funding: "wallet" | "sponsor" | "recovery", txid?: string) => {
     if (!transactionReceipt) {
@@ -116,8 +94,9 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
           <Button type="submit">Check confirmed mint</Button>
         </form>
       </details>
-      {sponsorEnabled && sponsorAction}
-      {(!sponsorEnabled || signError instanceof MintSponsorUnavailable || lastSubmission?.funding === "wallet") && walletAction}
+      {resume}
+      {!resume && sponsorEnabled && sponsorAction}
+      {!resume && (!sponsorEnabled || signError instanceof MintSponsorUnavailable || lastSubmission?.funding === "wallet") && walletAction}
     </Box>
   );
 };

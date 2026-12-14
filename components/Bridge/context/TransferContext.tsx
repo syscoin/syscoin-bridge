@@ -19,7 +19,7 @@ import {
   getTransferWriteToken,
 } from "utils/transfer-write-token";
 import { acknowledgeFreezeBurn } from "../pending-freeze-burn";
-import { clearPendingNativeConversion } from "../pending-native-conversion";
+import { clearPendingNativeConversion, returnConversionId } from "../pending-native-conversion";
 import {
   requestTransferCreationAuthorization,
   TransferCreationAuthorization,
@@ -84,6 +84,14 @@ export const TransferContextProvider: React.FC<
       log.status === "burn-sys" && typeof log.payload?.data?.tx === "string"
     );
     if (submitted) clearPendingNativeConversion(transfer.id, submitted.payload.data.tx);
+    if (transfer.type === "nevm-to-sys") {
+      for (const { status, payload } of transfer.logs) {
+        const tx = payload?.data?.tx ?? payload?.data?.txid;
+        if ((status === "mint-sysx" || status === "burn-sysx") && typeof tx === "string") {
+          clearPendingNativeConversion(returnConversionId(transfer.id, status), tx);
+        }
+      }
+    }
     if (transfer.version === "v2" && transfer.type === "nevm-to-sys") {
       const burn = transfer.logs.find(log => log.status === "freeze-burn-sys")?.payload?.data;
       if (burn) acknowledgeFreezeBurn(transfer.id, burn);

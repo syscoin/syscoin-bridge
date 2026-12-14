@@ -3,6 +3,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { utils } from "syscoinjs-lib";
 import Mint from "./MintSysx";
+import { clearPendingNativeConversion, recordNativeConversion, returnConversionId } from "../pending-native-conversion";
 import Confirm from "./ConfirmUTXOTransaction";
 import Burn from "./BurnSysx";
 import { TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
@@ -48,6 +49,7 @@ const run = (funding: "sponsor" | "wallet" | "recovery", txid?: string) => (mint
 describe("external recipient SYSX mint", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    clearPendingNativeConversion(returnConversionId(mockTransfer.id, "mint-sysx"), mockTxid);
     mockSelected = undefined; mockError = undefined; mockEnabled = true;
     jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...mockTransfer, mintSourceHash: mockSource } as any);
   });
@@ -87,6 +89,55 @@ describe("external recipient SYSX mint", () => {
       expect.anything(), null, mockAccount, expect.anything(), mockAccount);
     expect(mockSend).toHaveBeenCalledWith({ psbt: "prepared-mint" }, mockAccount);
   });
+
+  it("shares the wallet reservation and acknowledged mint with sponsor retries even without onSuccess", async () => {
+    mockMint.mockResolvedValue({ psbt: "proof-psbt", assets: [] });
+    mockExport.mockResolvedValue({ psbt: "prepared-mint" });
+    mockSend.mockResolvedValue({ tx: mockTxid });
+    const first = run("wallet");
+    await expect(run("sponsor")).rejects.toThrow("already in progress");
+    await expect(first).resolves.toBe(mockTxid);
+    await expect(run("sponsor")).resolves.toBe(mockTxid);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(requestSponsoredUtxo).not.toHaveBeenCalled();
+    jest.mocked(verifyTransferSigningIntent).mockResolvedValueOnce({ ...mockTransfer, mintSourceHash: "0x" + "ff".repeat(32) } as any);
+    await expect(run("wallet")).rejects.toThrow("Mint source changed");
+  });
+
+  it("reuses a sponsored mint acknowledgement before building a recipient-funded mint", async () => {
+    jest.mocked(requestSponsoredUtxo).mockResolvedValue({ sponsored: true, status: "success", txid: mockTxid });
+    await expect(run("sponsor")).resolves.toBe(mockTxid);
+    await expect(run("wallet")).resolves.toBe(mockTxid);
+    expect(requestSponsoredUtxo).toHaveBeenCalledTimes(1);
+    expect(mockMint).not.toHaveBeenCalled();
+  });
+
+  it.each([ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX, ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX] as const)(
+    "saves the received %s hash after a wallet change without another quote or signature", status => {
+      const original = mockTransfer.status;
+      const id = returnConversionId(mockTransfer.id, status);
+      const receipt = recordNativeConversion(id, mockTxid);
+      try {
+        mockTransfer.status = status;
+        mockSelected = mockOther;
+        const mint = status === "mint-sysx";
+        const successStatus = mint ? props.successStatus : ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX;
+        const screen = (mint ? Mint({ successStatus }) : Burn({ successStatus })) as React.ReactElement<any>;
+        const alert = mint ? React.Children.toArray(screen.props.children).find(child =>
+          React.isValidElement<any>(child) && child.props.action) as React.ReactElement<any> : screen;
+        alert.props.action.props.onClick();
+        expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({ status: successStatus,
+          logs: expect.arrayContaining([expect.objectContaining({ status, date: receipt.date,
+            payload: expect.objectContaining({ data: { tx: mockTxid } }) })]) }));
+        expect(verifyTransferSigningIntent).not.toHaveBeenCalled();
+        expect(mockSend).not.toHaveBeenCalled();
+        expect(mockMutate).not.toHaveBeenCalled();
+      } finally {
+        mockTransfer.status = original;
+        clearPendingNativeConversion(id, mockTxid);
+      }
+    }
+  );
 
   it("stops wallet dispatch when the mint crosses the cutoff during proof construction", async () => {
     const legacy = { ...mockTransfer, paymentCommitment: undefined, mintSourceHash: undefined };

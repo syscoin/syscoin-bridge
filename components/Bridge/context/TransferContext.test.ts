@@ -61,7 +61,9 @@ const testRequire = (name: string): unknown => {
     ...React, useState: () => [retrying, mockSetRetrying], useRef: (initial: unknown) => initial ? payoutWatch : creationCache,
     useEffect: (effect: () => void) => effect(),
   };
-  if (name === "../pending-native-conversion") return { clearPendingNativeConversion: mockClearPending };
+  if (name === "../pending-native-conversion") return {
+    ...jest.requireActual<typeof import("../pending-native-conversion")>(name), clearPendingNativeConversion: mockClearPending,
+  };
   if (name === "@contexts/ConnectedWallet/NEVMProvider") return {
     useNEVM: () => ({ expectedChainId: "0x39" }),
   };
@@ -432,6 +434,16 @@ describe("transfer save recovery", () => {
     };
     renderProvider();
     expect(mockClearPending).toHaveBeenCalledWith(persisted.id, tx);
+  });
+
+  it("acknowledges each return stage with the saved transaction only", () => {
+    const tx = "a".repeat(64), txid = "b".repeat(64);
+    cachedTransfer = { ...persisted, type: "nevm-to-sys", logs: [
+      { status: "mint-sysx", payload: { data: { tx } } },
+      { status: "burn-sysx", payload: { data: { txid } } },
+    ] };
+    renderProvider();
+    expect(mockClearPending.mock.calls).toEqual([[persisted.id + ":mint-sysx", tx], [persisted.id + ":burn-sysx", txid]]);
   });
 
   it("hides the conversion signing step while saving the broadcast transaction", () => {

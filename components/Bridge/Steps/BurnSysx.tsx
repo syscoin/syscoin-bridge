@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Alert, Box, Button, TextField, Typography } from "@mui/material";
 import UTXOStepWrapper from "../UTXOStepWrapper";
-import { useTransfer } from "../context/TransferContext";
+import { useSysxSubmission } from "./useSysxSubmission";
 import {
-  ITransferLog,
+  ITransfer,
   SYS_TO_ETH_TRANSFER_STATUS,
   TransferStatus,
 } from "@contexts/Transfer/types";
@@ -17,8 +17,7 @@ type BurnSysProps = {
   successStatus: TransferStatus;
 };
 
-const BurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
-  const { transfer, saveTransfer } = useTransfer();
+const BurnSysx: React.FC<{ transfer: ITransfer; onSignatureSuccess: (tx: string) => void }> = ({ transfer, onSignatureSuccess }) => {
   const [existingHash, setExistingHash] = useState("");
   const {
     mutate: signBurnSys,
@@ -26,27 +25,6 @@ const BurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
     isError: isSignError,
     error: signError,
   } = useBurnSysx(transfer);
-
-  const onSignatureSuccess = (tx: string) => {
-    const updatedLogs: ITransferLog[] = [
-      ...transfer.logs,
-      {
-        date: Date.now(),
-        payload: {
-          data: {
-            tx,
-          },
-          message: "Burn SYSX",
-        },
-        status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX,
-      },
-    ];
-    saveTransfer({
-      ...transfer,
-      logs: updatedLogs,
-      status: successStatus,
-    });
-  };
 
   const sign = () => {
     signBurnSys(undefined, {
@@ -99,10 +77,13 @@ const BurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
   );
 };
 
-const BridgeStepBurnSysx: React.FC<BurnSysProps> = (props) => (
-  <UTXOStepWrapper>
-    <BurnSysx {...props} />
-  </UTXOStepWrapper>
-);
+const BridgeStepBurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
+  const { transfer, save, resume } = useSysxSubmission(SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX, successStatus);
+  return resume ?? (
+    <UTXOStepWrapper>
+      <BurnSysx transfer={transfer} onSignatureSuccess={save} />
+    </UTXOStepWrapper>
+  );
+};
 
 export default BridgeStepBurnSysx;

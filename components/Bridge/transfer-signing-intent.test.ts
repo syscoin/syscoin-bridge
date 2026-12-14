@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { ETH_TO_SYS_TRANSFER_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 
 const mockGetToken = jest.fn<(id: string) => string | undefined>();
@@ -31,7 +31,7 @@ jest.mock("react-query", () => ({
 
 import { useBurnSys as burnSysHook } from "./hooks/useBurnSys";
 import {
-  NativeConversionBroadcast, readPendingNativeConversion, recordNativeConversion,
+  clearPendingNativeConversion, NativeConversionBroadcast, readPendingNativeConversion, recordNativeConversion, returnConversionId,
 } from "./pending-native-conversion";
 import { useBurnSysx as burnSysxHook } from "./hooks/useBurnSysx";
 import {
@@ -196,6 +196,27 @@ describe("transfer signing intent", () => {
     await expect(run()).resolves.toMatchObject({ tx: hash });
     expect(mockBuildBurn).toHaveBeenCalledTimes(1);
     expect(mockSendTransaction).not.toHaveBeenCalled();
+  });
+
+  it("recovers an acknowledged return burn only for the original verified intent", async () => {
+    const transfer: ITransfer = { ...publicTransfer, id: "return-burn", type: "nevm-to-sys",
+      status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX, utxoAssetType: "sys" };
+    const run = () => (burnSysxHook(transfer) as unknown as { mutationFn(): Promise<string> }).mutationFn();
+    const tx = "c".repeat(64);
+    fetchMock.mockResolvedValue(response({ ...transfer, utxoXpub: "account" }));
+    mockSendTransaction.mockResolvedValue({ tx });
+    const first = run();
+    await expect(run()).rejects.toThrow("already in progress");
+    await expect(first).resolves.toBe(tx);
+    clearPendingNativeConversion(returnConversionId(transfer.id, "mint-sysx"), tx);
+    clearPendingNativeConversion(returnConversionId(transfer.id, "burn-sysx"), "d".repeat(64));
+    await expect(run()).resolves.toBe(tx);
+    fetchMock.mockResolvedValueOnce(response({}, 401));
+    await expect(run()).rejects.toMatchObject({ name: "TransferAccessError" });
+    transfer.amount = "1";
+    await expect(run()).rejects.toThrow("Transfer details changed");
+    expect(mockBuildBurn).toHaveBeenCalledTimes(1);
+    expect(mockSendTransaction).toHaveBeenCalledTimes(1);
   });
 
   it("opens the prepared outbound burn with the authorized private account", async () => {
