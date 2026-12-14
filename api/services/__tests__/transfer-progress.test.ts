@@ -34,6 +34,7 @@ jest.mock("syscoinjs-lib", () => {
   return { ...actual, utils: {
     ...actual.utils,
     fetchBackendRawTx: mockFetchRawTx,
+    sendRawTransaction: jest.fn(),
     fetchBackendAccount: mockFetchAccount,
     fetchBackendSPVProof: mockFetchProof,
   } };
@@ -44,6 +45,14 @@ import {
 } from "../transfer-progress";
 import { encodedTransactionIndex, UtxoTransaction } from "../transfer-completion";
 import { TransferValidationError } from "../transfer-validation";
+import { TransferService, TransferWriteUnauthorizedError } from "../transfer";
+import bridgeStatus from "./fixtures/blockbook-bridge-status.json";
+import TransferModel from "models/transfer";
+import Sponsors from "models/sponsor-wallet-transactions";
+import Fees from "models/sponsor-utxo-reservation";
+jest.mock("models/transfer", () => ({ findOne: jest.fn(), findOneAndUpdate: jest.fn() }));
+jest.mock("models/sponsor-wallet-transactions", () => ({ findOne: jest.fn(), findOneAndUpdate: jest.fn() }));
+jest.mock("models/sponsor-utxo-reservation", () => ({ updateOne: jest.fn() }));
 import { SPVProof, utils as syscoinUtils } from "syscoinjs-lib";
 
 // The wire encoders and Bitcoin parser are real; only trusted-provider reads are mocked.
@@ -292,6 +301,57 @@ describe("canonical transfer progress", () => {
   afterEach(() => {
     if (originalTestnet === undefined) delete process.env.IS_TESTNET;
     else process.env.IS_TESTNET = originalTestnet;
+  });
+
+  it("replays only the acknowledged sponsored mint when it drops before the first saved log", async () => {
+    const tx = wireTransaction("mint-sysx");
+    const update = mintTransfer(tx);
+    const token = "synthetic-write-capability";
+    const existing = nevmTransfer({ status: "mint-sysx", logs: freezeLogs() });
+    const prior = { ...existing, writeTokenHash: createHash("sha256").update(token).digest("hex") };
+    jest.mocked(TransferModel.findOne).mockReturnValue({ select: async () => prior } as any);
+    jest.mocked(TransferModel.findOneAndUpdate).mockResolvedValue(update as any);
+    const saved = { transferId: existing.id, action: "mint-sysx", sourceTxHash: freezeHash, status: "pending",
+      reservationPhase: "submitted", reservationOwner: "owner", utxoReservationKey: "09".repeat(32) + ":0",
+      transaction: { hash: tx.txid, rawData: tx.hex } };
+    jest.mocked(Sponsors.findOne).mockResolvedValue(saved as any);
+    jest.mocked(Sponsors.findOneAndUpdate).mockResolvedValue(saved as any);
+    jest.mocked(Fees.updateOne).mockResolvedValue({ matchedCount: 1 } as any);
+    mockWeb3.eth.getTransaction.mockResolvedValue(freeze());
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue(freezeReceipt());
+    mockFetchHistoryAccount.mockImplementation(async () => Response.json(bridgeStatus));
+    installUtxo();
+    const send = jest.mocked(syscoinUtils.sendRawTransaction).mockImplementation(async () => {
+      installUtxo(tx);
+      return { result: tx.txid };
+    });
+    const service = new TransferService();
+    await expect(service.upsertTransfer(update, "wrong")).rejects.toThrow(TransferWriteUnauthorizedError);
+    expect(Sponsors.findOne).not.toHaveBeenCalled();
+    for (const other of [null, { ...saved, sourceTxHash: relayHash },
+      { ...saved, transaction: { hash: "11".repeat(32) } }, { ...saved, reservationPhase: "signing" }]) {
+      jest.mocked(Sponsors.findOne).mockResolvedValueOnce(other as any);
+      await expect(service.upsertTransfer(update, token)).rejects.toThrow("not available on Syscoin");
+    }
+    mockFetchCoreTx.mockRejectedValueOnce(new Error("indeterminate"));
+    await expect(service.upsertTransfer(update, token)).rejects.toThrow(TransferValidationError);
+    expect(send).not.toHaveBeenCalled();
+    expect(Fees.updateOne).not.toHaveBeenCalled();
+    expect(TransferModel.findOneAndUpdate).not.toHaveBeenCalled();
+
+    // A retry before the first log persists sees the same mint live and must not relay it again.
+    for (let i = 0; i < 2; i++) {
+      await expect(service.upsertTransfer(update, token)).resolves.toMatchObject({ transfer: { status: "confirm-mint-sysx" } });
+    }
+    expect(Sponsors.findOne).toHaveBeenCalledWith({
+      action: "mint-sysx", $or: [{ transferId: existing.id }, { sourceTxHash: freezeHash }],
+    }, null, { readConcern: { level: "majority" }, readPreference: "primary" });
+    // Once the log is persisted, only the existing confirmation path should drive recovery.
+    jest.mocked(TransferModel.findOne).mockReturnValue({ select: async () => ({ ...prior, ...update }) } as any);
+    installUtxo();
+    await expect(service.upsertTransfer(update, token)).rejects.toThrow("not available on Syscoin");
+    expect(send).toHaveBeenCalledWith(expect.any(String), tx.hex);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("round-trips real serialized transaction fixtures through the parser", () => {

@@ -332,6 +332,16 @@ export class SponsorWalletService {
     return verifyConfirmedTransferMint(transfer, hash);
   }
 
+  public async reconcilePendingMint(transfer: ITransfer, txid: string, source: string) {
+    // A second transfer for the same verified deposit may share the original sponsor record.
+    const row = await this.getExistingUtxoSponsorship(transfer.id, UTXO_MINT_ACTION, source);
+    if (row?.transaction?.hash === txid && row.sourceTxHash?.toLowerCase() === source.toLowerCase() &&
+        (row.status === "pending" || row.status === "success") &&
+        (!row.reservationPhase || row.reservationPhase === "submitted")) {
+      await this.recoverSubmittedUtxo(row, transfer);
+    }
+  }
+
   public async sponsorUtxoMint(
     transfer: ITransfer,
     transactionHash: string

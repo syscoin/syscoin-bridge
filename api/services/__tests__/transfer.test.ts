@@ -207,7 +207,7 @@ describe("TransferService write capabilities", () => {
       }),
       { new: true }
     );
-    expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(transfer, { ...transfer, historyPublic: false }, expect.any(Function), expect.any(Function));
+    expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(transfer, { ...transfer, historyPublic: false }, expect.any(Function), expect.any(Function), expect.any(Function));
   });
 
   it("returns a transfer only when its capability matches", async () => {
@@ -444,7 +444,7 @@ describe("TransferService write capabilities", () => {
     const result = await new TransferService().upsertTransfer(errorTransfer, writeToken);
 
     expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(errorTransfer,
-      { ...transfer, status: priorStatus, historyPublic: false }, expect.any(Function), expect.any(Function));
+      { ...transfer, status: priorStatus, historyPublic: false }, expect.any(Function), expect.any(Function), expect.any(Function));
     const update = TransferModelMock.findOneAndUpdate.mock.calls[0][1] as { $set: { progressStatus: unknown } };
     expect(update.$set.progressStatus).toBe(priorStatus);
     expect(result.transfer).not.toHaveProperty("progressStatus");

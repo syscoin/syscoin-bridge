@@ -469,7 +469,8 @@ export class TransferService {
             utxoAddresses: Array.from(new Set([...evidence.utxoAddresses, ...previous.utxoAddresses])),
           }
         : evidence;
-    }, hex => { pendingOutboundBurnRaw = hex; });
+    }, hex => { pendingOutboundBurnRaw = hex; },
+    (txid, source) => this.sponsorWalletService.reconcilePendingMint(priorProgress, txid, source));
     if (transfer.status === COMMON_STATUS.COMPLETED) {
       const settlement = existing.historyEvidence?.payoutTransactionHash;
       if (settlement && historyEvidence && historyEvidence.sourceTransactionHash === existing.historyEvidence?.sourceTransactionHash) {

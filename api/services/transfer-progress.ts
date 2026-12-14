@@ -90,7 +90,8 @@ const assertHistory = (transfer: ITransfer, existing?: ITransfer) => {
 /** Authorize progress from actual chain evidence, not client status/receipt claims. */
 export const canonicalizeTransferProgress = async (
   transfer: ITransfer, existing?: ITransfer, onHistoryEvidence?: (evidence: TransferHistoryEvidence) => void,
-  onPendingOutboundBurn?: (hex: string) => void
+  onPendingOutboundBurn?: (hex: string) => void,
+  reconcileMint?: (txid: string, source: string) => Promise<void>
 ): Promise<ITransfer> => {
   try {
     requireEvidence(!isP2mrPaymentAddress(transfer.utxoXpub) || transfer.utxoXpub === transfer.utxoAddress,
@@ -177,6 +178,11 @@ export const canonicalizeTransferProgress = async (
     const utxoTransaction = async (stage: string, confirmations = 0): Promise<UtxoTransaction> => {
       const hash = reference(stage);
       if (!validatedTransactions.has(stage)) validatedTransactions.set(stage, (async () => {
+        // Before the first saved mint log, the normal confirmation poll cannot recover a dropped submission.
+        if (reconcileMint && stage === "mint-sysx" && existing?.status === "mint-sysx" &&
+            transfer.type === "nevm-to-sys" && transfer.status === "confirm-mint-sysx") {
+          await reconcileMint(hash, (await freezeReceipt()).transactionHash);
+        }
         if (!rawTransactions.has(hash)) rawTransactions.set(hash,
           syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as Promise<UtxoTransaction>);
         const tx = await rawTransactions.get(hash)!;

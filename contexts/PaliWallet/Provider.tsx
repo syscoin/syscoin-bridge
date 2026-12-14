@@ -10,6 +10,7 @@ import { utils as syscoinUtils } from "syscoinjs-lib";
 import { PaliWallet } from "./types";
 import { captureException } from "@sentry/nextjs";
 import { assertSelectedPaymentAccount } from "./utxo-network";
+import { getUtxoAccountKind, isP2mrPaymentAddress, isValidSyscoinAddress } from "utils/utxo-account";
 import type { MobileWalletState } from "./mobile-wallet";
 
 export interface PaliMobileContext {
@@ -100,8 +101,12 @@ const PaliWalletContextProvider: React.FC<{
     const account = walletState?.accounts.find(
       (candidate) => candidate.xpub === xpubAddress
     );
+    // V1 cannot attest to a payment commitment or mixed-input signing support.
+    const testnet = walletState?.activeNetwork !== "main";
     return Boolean(
-      account && !account.isTrezorWallet && !account.isLedgerWallet
+      account && !account.isTrezorWallet && !account.isLedgerWallet &&
+      getUtxoAccountKind(account.xpub, testnet) === "xpub" &&
+      isValidSyscoinAddress(account.address.main, testnet) && !isP2mrPaymentAddress(account.address.main)
     );
   }, [walletState, xpubAddress]);
 
