@@ -2,6 +2,7 @@ import type { ITransfer } from "@contexts/Transfer/types";
 import { SYSX_ASSET_GUID, WALLET_BURN_FEE_RATE } from "@contexts/Transfer/constants";
 import { Network, UTXOTransaction, utils as syscoinUtils } from "syscoinjs-lib";
 import { toSyscoinBaseUnits } from "./syscoin-amount";
+import { equalBytes } from "./psbt-prevouts";
 import { isP2mrPaymentAddress } from "./utxo-account";
 
 const { bufferUtils, coinSelect } = require("syscointx-js");
@@ -14,12 +15,12 @@ export function assertWalletBurnIntent(envelope: UTXOTransaction, transfer: Pick
   const { bitcoinjs } = syscoinUtils;
   const { psbt } = syscoinUtils.importPsbtFromJson(envelope, network);
   const raw = bitcoinjs.Transaction.fromBuffer(psbt.data.globalMap.unsignedTx.toBuffer());
-  const change = Buffer.from(bitcoinjs.address.toOutputScript(transfer.utxoAddress, network));
+  const change: Uint8Array = bitcoinjs.address.toOutputScript(transfer.utxoAddress, network);
   const outputs: TxOutput[] = raw.outs;
   const dataIndex = outputs.findIndex(output => output.script[0] === 0x6a);
   const chunks = dataIndex < 0 ? null : bitcoinjs.script.decompile(outputs[dataIndex].script);
   if (raw.version !== 141 || chunks?.length !== 2 || !(chunks[1] instanceof Uint8Array) ||
-      outputs.some((output, index) => index === dataIndex ? output.value !== BigInt(0) : !change.equals(output.script))) {
+      outputs.some((output, index) => index === dataIndex ? output.value !== BigInt(0) : !equalBytes(change, output.script))) {
     throw new Error("Wallet burn outputs do not match this transfer");
   }
   const burn = bufferUtils.deserializeAllocationBurn(Buffer.from(chunks[1]), true);
@@ -35,9 +36,9 @@ export function assertWalletBurnIntent(envelope: UTXOTransaction, transfer: Pick
     const metadata = psbt.data.inputs[i];
     const previous = bitcoinjs.Transaction.fromBuffer(metadata.nonWitnessUtxo);
     const output: TxOutput | undefined = previous.outs[input.index];
-    if (!Buffer.from(previous.getHash()).equals(input.hash) || !output || (singleAddress && !change.equals(output.script)) ||
+    if (!equalBytes(previous.getHash(), input.hash) || !output || (singleAddress && !equalBytes(change, output.script)) ||
         (metadata.sighashType !== undefined && metadata.sighashType !== 0 && metadata.sighashType !== 1) ||
-        (metadata.witnessUtxo && (metadata.witnessUtxo.value !== output.value || !Buffer.from(output.script).equals(metadata.witnessUtxo.script)))) {
+        (metadata.witnessUtxo && (metadata.witnessUtxo.value !== output.value || !equalBytes(output.script, metadata.witnessUtxo.script)))) {
       throw new Error("Wallet burn input does not match its authorized prevout");
     }
     inputTotal += output.value;

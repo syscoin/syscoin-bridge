@@ -12,7 +12,7 @@ type RawTransactionFetcher = (
 
 const MAX_CONCURRENT_PREVOUT_FETCHES = 8;
 
-const equalBytes = (left: Uint8Array, right: Uint8Array) =>
+export const equalBytes = (left: Uint8Array, right: Uint8Array) =>
   left.length === right.length &&
   left.every((value, index) => value === right[index]);
 
