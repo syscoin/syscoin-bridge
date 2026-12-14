@@ -116,8 +116,11 @@ When `FOUNDATION_FUNDED=true`, the bridge sponsors destination-side transaction 
 
 UTXO sponsorship reserves individual sponsor outputs by `txid:vout` in MongoDB before signing. Pre-split the UTXO sponsor wallet into multiple outputs to support concurrent users. The backend never gives a sponsor signature to the browser: it verifies the Pali-signed PSBT against the stored unsigned transaction, adds its signature last, and broadcasts atomically.
 
-For native P2MR outbound burns, Pali signs the SYSX-bearing inputs and the sponsor
-can sign its ordinary native SYS fee input with its configured WIF. For an incoming
+For native P2MR outbound burns, this release supports partial signing only for
+the existing legacy payment profile with a matching commitment. A payment
+address alone does not grant sponsorship.
+
+For an incoming
 sponsored mint, the sender can submit and monitor the mint to an external recipient
 without connecting that recipient’s wallet. Self-funded mints and later spends of
 the recipient’s SYSX require the corresponding wallet.

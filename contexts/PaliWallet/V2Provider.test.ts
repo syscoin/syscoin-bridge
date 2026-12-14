@@ -2,6 +2,7 @@ import { expect, jest, test } from "@jest/globals";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PaliWalletV2Provider, type IPaliWalletV2Context } from "./V2Provider";
+import { utils } from "syscoinjs-lib";
 import PaliMobile from "components/WalletList/PaliMobile";
 
 let mockWallet: IPaliWalletV2Context;
@@ -70,18 +71,35 @@ test.each([
   expect(mockRequest.mock.calls).toEqual([[{ method: "sys_requestAccounts" }], [{ method: "wallet_changeAccount" }]]);
 });
 
-test.each([false, true])("an injected account can omit balances (funding key granted: %s)", (granted) => {
+const paymentCommitment = "42".repeat(32);
+const address = utils.paymentAddressFromCommitment(paymentCommitment, utils.syscoinNetworks.mainnet);
+const imported = { address, xpub: address, isImported: true, paymentCommitment };
+const sha = { ...imported, paymentSignatureSuite: "shrincs-sha256-v1" };
+const ordinary = {
+  address: "sys1qw508d6qejxtdg4y5r3zarvary0c5xw7kyhct58",
+  xpub: "xpub661MyMwAqRbcEZ1m6LFb1w1dq84oStGniLmUoUAYc6nBKiqCaMNxaD6TTNRJq5cRQrZD3AdSDpjZ7G6ZM452rgDWWReR7U6ck1qPCwfRpBk",
+};
+
+test.each([
+  { name: "redacted", account: { address, type: "HDAccount" }, funding: undefined, partial: false },
+  { name: "ordinary", account: ordinary, funding: ordinary.xpub, partial: true },
+  { name: "ordinary Ledger", account: { ...ordinary, isLedgerWallet: true }, funding: ordinary.xpub, partial: false },
+  { name: "address only", account: { address, xpub: address }, funding: address, partial: false },
+  { name: "imported SHA", account: sha, funding: address, partial: false },
+  { name: "verified legacy", account: imported, funding: address, partial: true },
+  { name: "declined", account: { ...imported, supportsPartialPsbt: false }, funding: address, partial: false },
+  { name: "non-boolean grant", account: { ...imported, supportsPartialPsbt: "true" }, funding: address, partial: false },
+  { name: "wrong opening", account: { ...imported, supportsPartialPsbt: true, paymentCommitment: "21".repeat(32) }, funding: address, partial: false },
+])("keeps injected $name funding independent of partial signing", ({ account, funding, partial }) => {
   mockRequest.mockClear();
-  const address = "sys1zzyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygsgqsfv3";
-  const fundingAddress = granted ? address : undefined;
-  mockAccount = granted ? { address, xpub: address, isImported: true } : { address, type: "HDAccount" };
+  mockAccount = account;
   function Session() {
     const { props } = PaliWalletV2Provider({ children: createElement("div") }) as ReactElement;
     const wallet: IPaliWalletV2Context = props.override;
     expect(wallet.balance).toBeUndefined();
-    expect(wallet.connectedAccount).toBe(fundingAddress);
-    expect(wallet.xpubAddress).toBe(fundingAddress);
-    expect(wallet.supportsPartialUtxoSigning).toBe(granted);
+    expect(wallet.connectedAccount).toBe(funding ? account.address : undefined);
+    expect(wallet.xpubAddress).toBe(funding);
+    expect(wallet.supportsPartialUtxoSigning).toBe(partial);
     return null;
   }
   try {

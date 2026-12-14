@@ -7,7 +7,7 @@ import PaliWalletContextProvider, {
 } from "./Provider";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import { PaliWallet } from "./types";
-import { isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
+import { isP2mrPaymentAddress, isValidSyscoinAddress, isValidUtxoAccount, matchesPaymentCommitment } from "utils/utxo-account";
 import { useConstants } from "@contexts/useConstants";
 import {
   getSyscoinChainId,
@@ -42,6 +42,8 @@ export interface ProviderState {
 }
 
 export interface Account {
+  supportsPartialPsbt?: boolean;
+  paymentSignatureSuite?: string;
   paymentCommitment?: string;
   address: string;
   id: number;
@@ -647,9 +649,11 @@ export const PaliWalletV2Provider: React.FC<{
       sendTransaction,
       signTransaction,
       supportsPartialUtxoSigning: mobileSelected ? Boolean(selectedMobileAccount?.partial) : Boolean(
-        finalAccount?.xpub &&
-          !finalAccount.isTrezorWallet &&
-          !finalAccount.isLedgerWallet
+        sysAddress && finalAccount?.xpub && !finalAccount.isTrezorWallet && !finalAccount.isLedgerWallet &&
+          (!isP2mrPaymentAddress(sysAddress) ||
+            (finalAccount.xpub === sysAddress && finalAccount.paymentSignatureSuite === undefined &&
+              (finalAccount.supportsPartialPsbt === undefined || finalAccount.supportsPartialPsbt === true) &&
+              matchesPaymentCommitment(sysAddress, finalAccount.paymentCommitment)))
       ),
       connectWallet,
       isTestnet: isBridgeTestnet,
