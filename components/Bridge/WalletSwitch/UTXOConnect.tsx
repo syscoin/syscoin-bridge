@@ -4,6 +4,7 @@ import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
 import {
   Alert,
+  Box,
   Button,
   MenuItem,
   Select,
@@ -52,7 +53,15 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
   });
   const allowChange = transfer.status === "initialize";
   let gasBalance = balance.data ?? 0;
-  const { supportsPartialUtxoSigning } = usePaliWalletV2();
+  const { mobileSelected, mobileState, supportsPartialUtxoSigning } =
+    usePaliWalletV2();
+  const fundingAddress = mobileState?.account?.paymentFundingAddress;
+  const addressOnly =
+    mobileSelected &&
+    transfer.type === "sys-to-nevm" &&
+    Boolean(fundingAddress) &&
+    transfer.utxoAddress === fundingAddress &&
+    transfer.utxoXpub === fundingAddress;
   const { isEnabled } = useFeatureFlags();
   if (isNaN(gasBalance)) {
     gasBalance = 0;
@@ -67,7 +76,8 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
     !utxoSponsorshipAvailable ? (
       <Alert severity="warning">
         <Typography variant="body2">
-          Add at least {minAmount} SYS to Pali Wallet to cover UTXO transaction
+          Add at least {minAmount} SYS to{" "}
+          {addressOnly ? "this address" : "Pali Wallet"} to cover UTXO transaction
           fees.
         </Typography>
       </Alert>
@@ -112,27 +122,40 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
     transfer.type,
   ]);
 
+  const assetBalance = transfer.type === "nevm-to-sys" || !sysxBalance.data ? (
+    sysBalanceText
+  ) : (
+    <Select
+      value={selectedAsset ?? "none"}
+      onChange={handleChange}
+      disabled={Boolean(faucetLink)}
+    >
+      <MenuItem value="none" disabled>
+        Select an asset
+      </MenuItem>
+      <MenuItem value="sys">{sysBalanceText}</MenuItem>
+      <MenuItem value="sysx" disabled={!sysxBalance.data}>
+        {sysxBalanceText}
+      </MenuItem>
+    </Select>
+  );
+
   return (
     <WalletSwitchCard
       address={transfer.utxoAddress ?? ""}
       allowChange={allowChange}
       balance={
-        transfer.type === "nevm-to-sys" || !sysxBalance.data ? (
-          sysBalanceText
+        addressOnly ? (
+          <Box>
+            <Typography variant="body2">Selected address balance</Typography>
+            {assetBalance}
+            <Typography variant="body2" color="text.secondary">
+              Only funds at this address can be bridged. Your Pali balance may
+              include change at other addresses.
+            </Typography>
+          </Box>
         ) : (
-          <Select
-            value={selectedAsset ?? "none"}
-            onChange={handleChange}
-            disabled={Boolean(faucetLink)}
-          >
-            <MenuItem value="none" disabled>
-              Select an asset
-            </MenuItem>
-            <MenuItem value="sys">{sysBalanceText}</MenuItem>
-            <MenuItem value="sysx" disabled={!sysxBalance.data}>
-              {sysxBalanceText}
-            </MenuItem>
-          </Select>
+          assetBalance
         )
       }
       onChange={change}

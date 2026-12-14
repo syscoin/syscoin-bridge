@@ -50,8 +50,8 @@ export interface Account {
   label: string;
   transactions: PaliWallet.Transaction[];
   assets: Assets;
-  xpub: string;
-  balances: Balances;
+  xpub?: string;
+  balances?: Balances;
 }
 
 export interface Assets {
@@ -307,21 +307,9 @@ export const PaliWalletV2Provider: React.FC<{
     [finalAccount, isBridgeTestnet]
   );
 
-  const xpubAddress = useMemo(
-    () =>
-      finalAccount
-        ? finalAccount.xpub
-        : undefined,
-    [finalAccount]
-  );
-
-  const balance = useMemo(
-    () =>
-      finalAccount
-        ? finalAccount.balances.syscoin
-        : undefined,
-    [finalAccount]
-  );
+  // An injected receive-only grant can omit both the funding key and the wallet balance.
+  const xpubAddress = finalAccount?.xpub;
+  const balance = finalAccount?.balances?.syscoin;
 
   const connectWallet = useCallback(async () => {
     if (mobileSelection.current) return connectMobile();
@@ -659,7 +647,7 @@ export const PaliWalletV2Provider: React.FC<{
       sendTransaction,
       signTransaction,
       supportsPartialUtxoSigning: mobileSelected ? Boolean(selectedMobileAccount?.partial) : Boolean(
-        finalAccount &&
+        finalAccount?.xpub &&
           !finalAccount.isTrezorWallet &&
           !finalAccount.isLedgerWallet
       ),

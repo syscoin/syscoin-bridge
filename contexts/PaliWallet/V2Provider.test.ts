@@ -11,6 +11,7 @@ const mockRequest = jest.fn(async () => []);
 const mockInjected = { wallet: "pali", request: mockRequest };
 const mockDisconnect = jest.fn();
 let mockState: object;
+let mockAccount: object | undefined;
 
 jest.mock("./Provider", () => () => null);
 jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({
@@ -19,7 +20,8 @@ jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({
 jest.mock("react-query", () => ({
   useQueryClient: () => ({ getQueryData: () => null }),
   useQuery: ([, key]: string[]) => ({
-    data: key === "injected-provider" ? { utxo: mockInjected } : undefined,
+    data: key === "injected-provider" ? { utxo: mockInjected } :
+      key === "account-details" ? mockAccount : undefined,
     refetch: async () => ({ data: null }),
   }),
 }));
@@ -66,4 +68,26 @@ test.each([
   await wallet!.connectWallet();
   await wallet!.changeAccount();
   expect(mockRequest.mock.calls).toEqual([[{ method: "sys_requestAccounts" }], [{ method: "wallet_changeAccount" }]]);
+});
+
+test.each([false, true])("an injected account can omit balances (funding key granted: %s)", (granted) => {
+  mockRequest.mockClear();
+  const address = "sys1zzyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygsgqsfv3";
+  const fundingAddress = granted ? address : undefined;
+  mockAccount = granted ? { address, xpub: address, isImported: true } : { address, type: "HDAccount" };
+  function Session() {
+    const { props } = PaliWalletV2Provider({ children: createElement("div") }) as ReactElement;
+    const wallet: IPaliWalletV2Context = props.override;
+    expect(wallet.balance).toBeUndefined();
+    expect(wallet.connectedAccount).toBe(fundingAddress);
+    expect(wallet.xpubAddress).toBe(fundingAddress);
+    expect(wallet.supportsPartialUtxoSigning).toBe(granted);
+    return null;
+  }
+  try {
+    renderToStaticMarkup(createElement(Session));
+    expect(mockRequest).not.toHaveBeenCalled();
+  } finally {
+    mockAccount = undefined;
+  }
 });
