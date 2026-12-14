@@ -315,10 +315,10 @@ synchronized Core/Blockbook view. It compares the saved suite before verifying
 user signatures, rereads the capability before fee signing, and verifies again
 with a fresh verifier over the signed PSBT. Another fresh check immediately
 before relay refuses to send if the suite changed; an uncertain dispatched
-attempt stays frozen on the recorded transaction. The legacy SHAKE path is
-available only in the pre-PQ, explicitly non-SHRINCS policy. A missing or
-unknown suite after the PQ rule is required is not a fallback. The existing
-bridge cutoff, NEVM creation authorization, and mobile policy are unchanged.
+attempt stays frozen on the recorded transaction. Every P2MR spend requires
+the SHA-256 profile. Ordinary accounts retain their existing pre-PQ policy.
+When Blockbook confirms the matching chain, the burn builder uses the
+stateless SHRINCS fee estimate for that funding address only.
 Before release, test a matching Core, Blockbook and wallet that produces the
 same SHA-256 payment commitment and supplies full authenticated parents.
 

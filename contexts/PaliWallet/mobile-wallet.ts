@@ -1,6 +1,5 @@
 import type { UTXOTransaction } from "syscoinjs-lib";
 import { buildApiUrl } from "utils/api-base-url";
-import { assertSelectedPaymentAccount } from "./utxo-network";
 import { isP2mrPaymentAddress, isValidSyscoinAddress, isValidUtxoAccount, matchesPaymentCommitment } from "utils/utxo-account";
 
 const NETWORKS = {
@@ -64,7 +63,7 @@ class MobilePolicyBlocked extends Error {
 }
 type MobilePolicy = Readonly<{
   bridgeRequiresP2MR: boolean;
-  paymentProfile: "legacy-shake" | "shrincs-sha256-v1" | "unavailable";
+  paymentProfile: "shrincs-sha256-v1" | "unavailable";
 }>;
 const samePolicy = (a: MobilePolicy, b: MobilePolicy) =>
   a.bridgeRequiresP2MR === b.bridgeRequiresP2MR && a.paymentProfile === b.paymentProfile;
@@ -76,7 +75,7 @@ export async function assertPaliMobilePolicy(network: Network, signal?: AbortSig
   const value = response.ok && await response.json();
   if (value?.chainId !== network.chainId || value.genesisHash !== network.genesis ||
       value.allowed !== true || typeof value.bridgeRequiresP2MR !== "boolean" ||
-      !["legacy-shake", "shrincs-sha256-v1", "unavailable"].includes(value.paymentProfile) ||
+      !["shrincs-sha256-v1", "unavailable"].includes(value.paymentProfile) ||
       (value.bridgeRequiresP2MR && value.paymentProfile !== "shrincs-sha256-v1")) {
     throw new MobilePolicyBlocked();
   }
@@ -129,7 +128,7 @@ function accountDetails(value: unknown, view: Active, fullGenesis: boolean): Mob
   // its watch window. This capability never authorizes sponsored inputs.
   if (paymentFundingAddress !== undefined &&
       (!p2mr || paymentFundingAddress !== view.address || identifier !== undefined ||
-       paymentCommitment !== undefined || isTrezorWallet || isLedgerWallet ||
+       isTrezorWallet || isLedgerWallet ||
        (supportsPartialPsbt !== undefined && supportsPartialPsbt !== false) ||
        view.policy.paymentProfile !== "shrincs-sha256-v1")) throw invalid();
   const xpub = paymentFundingAddress ?? identifier;
@@ -141,10 +140,8 @@ function accountDetails(value: unknown, view: Active, fullGenesis: boolean): Mob
   // redacted HD identifier, generic P2MR address, or legacy wallet response
   // never substitutes for this public capability.
   if ((!p2mr && view.policy.bridgeRequiresP2MR) ||
-      (p2mr && view.policy.paymentProfile === "unavailable") ||
-      (p2mr && view.policy.paymentProfile === "shrincs-sha256-v1" &&
-        (!fullGenesis || xpub !== address || paymentSignatureSuite !== "shrincs-sha256-v1")) ||
-      (p2mr && view.policy.paymentProfile === "legacy-shake" && paymentSignatureSuite !== undefined)) {
+      (p2mr && (!fullGenesis || xpub !== address || view.policy.paymentProfile !== "shrincs-sha256-v1" ||
+        paymentSignatureSuite !== "shrincs-sha256-v1"))) {
     throw new MobilePolicyBlocked();
   }
   return {
@@ -154,7 +151,7 @@ function accountDetails(value: unknown, view: Active, fullGenesis: boolean): Mob
     // Native account reads do not currently attest software custody for HD
     // accounts. For that case keep sponsor-funded partial signing unavailable.
     partial: p2mr && typeof paymentCommitment === "string" && !isTrezorWallet && !isLedgerWallet &&
-      (view.policy.paymentProfile === "legacy-shake" || supportsPartialPsbt === true),
+      supportsPartialPsbt === true,
   };
 }
 
@@ -324,7 +321,6 @@ export function createPaliMobileWallet(
       const view = active;
       if (!view || !network || view.network.genesis !== network.genesis || !account ||
           view.account !== account || !fundingAccount || fundingAccount !== account.xpub) throw invalid();
-      await assertSelectedPaymentAccount(fundingAccount, async () => account);
       await assertLiveAccount(view, account);
       // Wallet-funded recovery also signs without broadcasting. The partial
       // flag controls sponsor UI eligibility, not the WalletConnect method.

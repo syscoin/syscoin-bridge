@@ -20,6 +20,7 @@ import {
 } from "./network-query-policy";
 import {
   assertSelectedPaymentAccount,
+  paliFundingIdentifier,
   discoverPaliUtxoAccount,
   getPaliSyscoinSwitchRequest,
   readPaliBitcoinBasedState,
@@ -43,6 +44,8 @@ export interface ProviderState {
 
 export interface Account {
   paymentCommitment?: string;
+  paymentFundingAddress?: string;
+  paymentSignatureSuite?: string;
   address: string;
   id: number;
   isTrezorWallet: boolean;
@@ -297,18 +300,17 @@ export const PaliWalletV2Provider: React.FC<{
     utxoAccount,
   ]);
 
+  const xpubAddress = finalAccount ? paliFundingIdentifier(finalAccount) : undefined;
   const sysAddress = useMemo(
     () =>
       finalAccount &&
       isValidSyscoinAddress(finalAccount.address, isBridgeTestnet) &&
-      isValidUtxoAccount(finalAccount.xpub, isBridgeTestnet, finalAccount.address)
+      isValidUtxoAccount(xpubAddress, isBridgeTestnet, finalAccount.address)
         ? finalAccount.address
         : undefined,
-    [finalAccount, isBridgeTestnet]
+    [finalAccount, xpubAddress, isBridgeTestnet]
   );
 
-  // An injected receive-only grant can omit both the funding key and the wallet balance.
-  const xpubAddress = finalAccount?.xpub;
   const balance = finalAccount?.balances?.syscoin;
 
   const connectWallet = useCallback(async () => {
@@ -647,7 +649,7 @@ export const PaliWalletV2Provider: React.FC<{
       sendTransaction,
       signTransaction,
       supportsPartialUtxoSigning: mobileSelected ? Boolean(selectedMobileAccount?.partial) : Boolean(
-        finalAccount?.xpub &&
+        finalAccount?.xpub && finalAccount.paymentFundingAddress === undefined &&
           !finalAccount.isTrezorWallet &&
           !finalAccount.isLedgerWallet
       ),
@@ -655,7 +657,7 @@ export const PaliWalletV2Provider: React.FC<{
       isTestnet: isBridgeTestnet,
       balance,
       connectedAccount: selectedMobileAccount?.address ?? sysAddress,
-      paymentCommitment: selectedMobileAccount?.paymentCommitment ?? finalAccount?.paymentCommitment,
+      paymentCommitment: selectedMobileAccount?.paymentCommitment ?? (sysAddress && finalAccount?.paymentCommitment),
       xpubAddress: selectedMobileAccount?.xpub ?? xpubAddress,
       version: "v2",
       chainType:

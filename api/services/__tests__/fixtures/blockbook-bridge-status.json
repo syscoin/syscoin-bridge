@@ -1,6 +1,7 @@
 {
   "blockbook": { "inSync": true, "bestHeight": 99 },
   "backend": {
+    "chain": "main",
     "blocks": 100,
     "headers": 100,
     "p2mr": {

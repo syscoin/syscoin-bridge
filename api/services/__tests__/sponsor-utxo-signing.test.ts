@@ -3,14 +3,14 @@ import { afterEach, beforeAll, describe, expect, it, jest } from "@jest/globals"
 import { ECPairFactory } from "ecpair";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import SponsorWalletService from "../sponsor-wallet";
-import { createP2mrPaymentInputVerifier } from "../p2mr-payment-signature";
+import { createShrincsPaymentInputVerifier } from "../p2mr-payment-signature";
 import SponsorUtxoReservation from "models/sponsor-utxo-reservation";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import paymentFixture from "./fixtures/pali-p2mr-sponsored-burn.json";
 
 const ECPair = ECPairFactory(secp256k1);
 const network = syscoinUtils.syscoinNetworks.testnet;
-const legacyPayment = { suite: "legacy-shake", isTestnet: true };
+const shaPayment = { suite: "shrincs-sha256-v1", isTestnet: true };
 
 const makePartiallySignedPsbt = () => {
   const user = ECPair.fromPrivateKey(Uint8Array.from(Buffer.alloc(32, 1)), {
@@ -102,7 +102,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const service = new SponsorWalletService() as any;
     const witness = service.readWitnessStack(psbt.data.inputs[index].finalScriptWitness);
     const decode = jest.spyOn(syscoinUtils.bitcoinjs.Transaction, "fromBuffer");
-    const verifyInput = createP2mrPaymentInputVerifier(psbt, true);
+    const verifyInput = createShrincsPaymentInputVerifier(psbt, true, { shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" });
     expect(verifyInput(index, witness)).toBe(true);
     const decodes = decode.mock.calls.length;
     expect(decodes).toBe(1 + psbt.txInputs.length);
@@ -141,19 +141,23 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const sponsorKey = inputKey(wallet.txInputs[1 - userIndex]);
     expect(sponsorUtxo).toEqual(funding);
     expect(available).toHaveBeenCalledWith(expect.objectContaining({ key: { $in: [sponsorKey] } }));
-    const built = await service.buildSponsoredBurn(transfer, sponsorAddress, sponsorUtxo, selected);
+    const paymentStatus = { chain: "test", blocks: 100, p2mr: {
+      genesisHash: "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222", nextBlockHeight: 101, preparationActive: true,
+      shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1",
+    } };
+    const built = await service.buildSponsoredBurn(transfer, sponsorAddress, sponsorUtxo, selected, paymentStatus);
     const prepared = await exportPsbtWithPrevouts(built.psbt, built.assets, async (id) =>
       parents.find((tx: any) => tx.getId() === id)?.toHex());
     const canonical = syscoinUtils.importPsbtFromJson(prepared, network).psbt;
     service.checkSponsoredPaymentParents(canonical, sponsorKey, sponsorAddress, paymentFixture.address);
     service.mergeUserSignatures(canonical, wallet, sponsorKey);
-    service.validatePreparedUserSignatures(canonical, sponsorKey, legacyPayment);
-    const signed = await service.signPreparedUtxo(canonical, sponsor.toWIF(), legacyPayment);
+    service.validatePreparedUserSignatures(canonical, sponsorKey, shaPayment);
+    const signed = await service.signPreparedUtxo(canonical, sponsor.toWIF(), shaPayment);
     const tx = syscoinUtils.bitcoinjs.Transaction.fromHex(signed.rawTransaction);
-    expect(tx.ins[userIndex].witness.map((item: Uint8Array) => item.length)).toEqual([7856, 32, 68, 33]);
+    expect(tx.ins[userIndex].witness.map((item: Uint8Array) => item.length)).toEqual([5777, 48, 68, 33]);
     expect(tx.ins[1 - userIndex].witness).toHaveLength(2);
-    expect(tx.virtualSize()).toBe(2232);
-    expect(canonical.getFee()).toBe(BigInt(22390));
+    expect(tx.virtualSize()).toBe(1716);
+    expect(canonical.getFee()).toBe(BigInt(17240));
     expect(signed.txid).toBe(tx.getId());
     await expect(service.getEligibleBurnInputs({ ...transfer, utxoAddress: sponsorAddress })).rejects.toThrow("transfer address");
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -198,11 +202,11 @@ describe("mixed-owner sponsored PSBT signing", () => {
         psbt.data.inputs[sponsorIndex].witnessUtxo.value += BigInt(1);
       } else {
         const witness = psbt.data.inputs[user].finalScriptWitness;
-        const offsets = { signature: 4, "public key": 7861, leaf: 7894, control: witness.length - 1 };
+        const offsets = { signature: 4, "public key": 5782, leaf: 5831, control: witness.length - 1 };
         witness[offsets[changed]] ^= 1;
       }
       const service = new SponsorWalletService() as any;
-      expect(() => service.validatePreparedUserSignatures(psbt, inputKey(psbt.txInputs[sponsorIndex]), legacyPayment))
+      expect(() => service.validatePreparedUserSignatures(psbt, inputKey(psbt.txInputs[sponsorIndex]), shaPayment))
         .toThrow("invalid user signature");
     }
   );

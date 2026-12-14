@@ -10,7 +10,7 @@ const project = "b".repeat(32);
 const endpoint = "https://blockbook.example";
 const commitment = "42".repeat(32);
 const address = utils.paymentAddressFromCommitment(commitment, utils.syscoinNetworks.testnet);
-const prePq = { bridgeRequiresP2MR: false, paymentProfile: "legacy-shake" } as const;
+const prePq = { bridgeRequiresP2MR: false, paymentProfile: "unavailable" } as const;
 const pq = { bridgeRequiresP2MR: true, paymentProfile: "shrincs-sha256-v1" } as const;
 const walletAccount = { address, xpub: address, paymentCommitment: commitment };
 const wireUri = `wc:${"c".repeat(64)}@2?relay-protocol=irn&symKey=${"d".repeat(64)}`;
@@ -21,7 +21,7 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 
 function fake(options: { session?: MobileSession; account?: unknown; address?: string; chainId?: number; genesisHash?: string; bridgePolicy?: typeof prePq | typeof pq } = {}) {
   const state = jest.fn<(value: MobileWalletState) => void>();
-  let report: unknown = options.account ?? walletAccount;
+  let report: unknown = options.account ?? { ...walletAccount, paymentSignatureSuite: "shrincs-sha256-v1", supportsPartialPsbt: true };
   let deferredSign: Promise<unknown> | undefined;
   let resolveApproval!: (value: MobileSession) => void;
   const approval = new Promise<MobileSession>(resolve => { resolveApproval = resolve; });
@@ -39,7 +39,7 @@ function fake(options: { session?: MobileSession; account?: unknown; address?: s
     request: jest.fn<MobileWalletClient["request"]>(async args => {
       calls.push(args);
       if (args.request.method === "sys_getNetwork") {
-        return { chainId: options.chainId ?? network.chainId, genesisHash: options.genesisHash };
+        return { chainId: options.chainId ?? network.chainId, genesisHash: options.genesisHash ?? (options.bridgePolicy ? undefined : network.genesis) };
       }
       if (args.request.method === "wallet_getAccount") return report;
       return deferredSign ?? (args.request.method === "sys_sign" ? { psbt: "synthetic signed" } : { txid: "a".repeat(64) });
@@ -49,7 +49,7 @@ function fake(options: { session?: MobileSession; account?: unknown; address?: s
     off: (event) => { handlers.delete(event); },
   };
   const verify = jest.fn(async () => undefined);
-  const policy = jest.fn(async () => options.bridgePolicy ?? prePq);
+  const policy = jest.fn(async () => options.bridgePolicy ?? pq);
   const wallet = createPaliMobileWallet(state, async () => client, verify, () => now, policy);
   const approve = () => resolveApproval(options.session ?? session);
   return { state, client, calls, handlers, verify, policy, wallet, approve, session,
@@ -169,7 +169,7 @@ test("native HD wallet_getAccount supplies public xpub without balance or hardwa
   const xpub = key.neutered().toBase58();
   const child = key.derive(0).derive(0);
   const anchor = utils.bitcoinjs.payments.p2wpkh({ pubkey: Buffer.from(child.publicKey), network: coin }).address!;
-  const f = fake({ address: anchor, account: { id: 0, label: "Syscoin HD", address: anchor, xpub } });
+  const f = fake({ bridgePolicy: prePq, address: anchor, account: { id: 0, label: "Syscoin HD", address: anchor, xpub } });
   const account = await f.connect();
   expect(account).toEqual({ address: anchor, xpub, partial: false });
   await expect(f.wallet.sign(network, account, "sys_sign", psbt, xpub)).resolves.toEqual({ psbt: "synthetic signed" });
@@ -198,8 +198,17 @@ test("explicit HD funding is address-only and wallet-funded through each live ch
   expect(f.client.disconnect).toHaveBeenCalled();
 });
 
+test("an HD receive commitment must match the funding address and cannot enable partial signing", async () => {
+  const f = fake({ genesisHash: network.genesis, bridgePolicy: pq, account: { ...mnemonicAccount, paymentCommitment: commitment } });
+  const account = await f.connect();
+  expect(account).toEqual({ address, paymentFundingAddress: address, xpub: address, paymentCommitment: commitment, partial: false });
+  f.setAccount({ ...mnemonicAccount, paymentCommitment: "16".repeat(32) });
+  await expect(f.wallet.sign(network, account, "sys_sign", psbt, address)).rejects.toThrow();
+  expect(f.calls.some(call => call.request.method === "sys_sign")).toBe(false);
+});
+
 test.each([
-  { paymentFundingAddress: "other" }, { xpub: address }, { paymentCommitment: commitment },
+  { paymentFundingAddress: "other" }, { xpub: address }, { paymentCommitment: "16".repeat(32) },
   { paymentSignatureSuite: undefined }, { paymentSignatureSuite: "legacy-shake" }, { supportsPartialPsbt: true },
   { isTrezorWallet: true }, { isLedgerWallet: true },
 ])("HD funding rejects ambiguous capabilities %j", async (override) => {
@@ -248,7 +257,7 @@ test.each(["missing full genesis", "missing suite", "wrong suite", "redacted ide
 test("profile transitions retire the bound session before transfer creation or signing", async () => {
   const f = fake();
   const account = await f.connect();
-  f.policy.mockResolvedValueOnce(pq);
+  f.policy.mockResolvedValueOnce(prePq);
   await expect(f.wallet.assertTransferAccount(network, account, address, address)).rejects.toThrow(/policy/);
   await expect(f.wallet.sign(network, account, "sys_signAndSend", psbt, address)).rejects.toThrow();
   expect(f.calls.every(call => !call.request.method.startsWith("sys_sign"))).toBe(true);
@@ -275,4 +284,19 @@ test("SHA sponsor eligibility requires explicit capability and a validated commi
     account: { ...walletAccount, paymentSignatureSuite: "shrincs-sha256-v1", supportsPartialPsbt: true } });
   expect(await f.connect()).toEqual({ ...walletAccount, partial: true });
   f.wallet.disconnect();
+});
+
+test("Pali's testnet SHA-256 payment opening signs without exposing the HD window", async () => {
+  // Pin the Pali shrincsReleasePaymentOpening vector independently of the Bridge SDK.
+  const address = "tsys1z2j38scxjzknrqlt70xv0g5wcht48syjs69j36mglsykraw6uc4jql5wf5x";
+  const paymentCommitment = "9bc321a3aa32914c4145facf0fc9366b58b951f912b2cfc15336df809e955067";
+  const account = { address, paymentFundingAddress: address, paymentCommitment, paymentSignatureSuite: "shrincs-sha256-v1" };
+  const f = fake({ address, account, genesisHash: network.genesis, bridgePolicy: pq });
+  const selected = await f.connect();
+  expect(selected).toEqual({ address, xpub: address, paymentFundingAddress: address, paymentCommitment, partial: false });
+  await f.wallet.assertTransferAccount(network, selected, address, address);
+  await expect(f.wallet.sign(network, selected, "sys_sign", psbt, address)).resolves.toEqual({ psbt: "synthetic signed" });
+  f.setAccount({ ...account, paymentCommitment: undefined });
+  await expect(f.wallet.sign(network, selected, "sys_sign", psbt, address)).rejects.toThrow();
+  expect(f.calls.filter(call => call.request.method === "sys_sign")).toHaveLength(1);
 });

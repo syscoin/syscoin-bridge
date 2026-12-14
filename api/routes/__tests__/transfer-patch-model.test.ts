@@ -158,8 +158,8 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
   });
 
   const forkStatus = {
-    ...bridgeStatus, backend: { blocks: 101, headers: 101,
-      p2mr: { ...bridgeStatus.backend.p2mr, nextBlockHeight: 102, bridgeRequiresP2MR: true } },
+    ...bridgeStatus, backend: { chain: "main", blocks: 101, headers: 101,
+      p2mr: { ...bridgeStatus.backend.p2mr, nextBlockHeight: 102, bridgeRequiresP2MR: true, shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" } },
   };
   const outbound: ITransfer = { ...base, type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS };
   it("withholds both the signing challenge and the insert when next-block rules are unavailable", async () => {
@@ -216,7 +216,7 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
       .mockResolvedValue({ acknowledged: true, modifiedCount: 1, upsertedCount: 0, matchedCount: 1, upsertedId: null });
     const commitment = "11".repeat(32);
     // Mainnet PAYMENT address for the public commitment above.
-    const payment = "sys1zxermul2p9yqra378jlsw4pmqvtnvag7laya7pd4cplzu8tljy47qdvp2w7";
+    const payment = "sys1z49ugvpu7qaul8pdjtgd0r7ctmn60ljzh5rxrf24t2yss0jtunf7s7rfpgm";
     const candidate = { ...direction, utxoAddress: payment, utxoXpub: payment,
       ...(direction.type === "nevm-to-sys" && { paymentCommitment: commitment }) };
     const prepared = response();

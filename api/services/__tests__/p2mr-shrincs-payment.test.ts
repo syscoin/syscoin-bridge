@@ -180,7 +180,7 @@ describe("sponsored burn payment profiles", () => {
         const gone = scenario === "before-fee-signing" && reads === 2 || scenario === "before-relay" && reads === 4;
         return Response.json({
           ...status, backend: {
-            ...status.backend, p2mr: { ...status.backend.p2mr, genesisHash: genesis,
+            ...status.backend, chain: "test", p2mr: { ...status.backend.p2mr, genesisHash: genesis,
               bridgeRequiresP2MR: true, shrincsPaymentActive: !gone,
               ...(gone ? {} : { paymentSignatureSuite: "shrincs-sha256-v1" }) },
           },
@@ -279,7 +279,7 @@ describe("sponsored burn payment profiles", () => {
           const { p2mr: _omitted, ...backend } = status.backend;
           return Response.json({ ...status, backend });
         }
-        return Response.json({ ...status, backend: { ...status.backend, p2mr: { ...status.backend.p2mr,
+        return Response.json({ ...status, backend: { ...status.backend, chain: "test", p2mr: { ...status.backend.p2mr,
           genesisHash: genesis, bridgeRequiresP2MR: true, shrincsPaymentActive: false } } });
       });
       jest.spyOn(SponsorWalletTransactions, "findOne").mockResolvedValue(record as any);

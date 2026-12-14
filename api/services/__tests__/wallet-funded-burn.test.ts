@@ -6,7 +6,7 @@ import { findWalletBurnSpend } from "../wallet-burn-spend";
 import { ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import fixture from "./fixtures/pali-p2mr-sponsored-burn.json";
 
-jest.mock("../bridge-activation", () => ({ checkBridgeDepositAccount: jest.fn() }));
+
 const base = "https://blockbook.example";
 const network = utils.syscoinNetworks.testnet;
 const { bitcoinjs } = utils;
@@ -31,6 +31,8 @@ it("durably selects one wallet-funded PSBT across tabs, rejection, propagation d
     return tx;
   };
   const asset = parent(1, BigInt(546));
+  asset.version = 142;
+  asset.addOutput(Buffer.from("6a070186c340010008", "hex"), BigInt(0));
   const fee = parent(2, BigInt(1000000));
   let availableFee = fee;
   let confirmedConflict: string | undefined;
@@ -40,6 +42,12 @@ it("durably selects one wallet-funded PSBT across tabs, rejection, propagation d
   const blockhash = "ab".repeat(32);
   let selections = 0;
   jest.spyOn(global, "fetch").mockImplementation(async url => {
+    if (String(url) === base + "/api/v2/") return Response.json({
+      blockbook: { inSync: true }, backend: { chain: "test", blocks: 100, headers: 100, p2mr: {
+        genesisHash: "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222", nextBlockHeight: 101,
+        preparationActive: true, bridgeRequiresP2MR: true, shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1",
+      } },
+    });
     if (unavailable) throw new Error("offline");
     if (String(url).endsWith("/utxo/" + fixture.address)) {
       selections++;
@@ -90,6 +98,8 @@ it("durably selects one wallet-funded PSBT across tabs, rejection, propagation d
   await expect(prepare()).rejects.toThrow("Unable to verify the existing wallet burn");
   unavailable = false;
   const included = psbt.extractTransaction(true, true);
+  const outputs = included.outs.reduce((total: bigint, out: { value: bigint }) => total + out.value, BigInt(0));
+  expect(BigInt(1000546) - outputs).toBe(BigInt(31900));
   const payload = bitcoinjs.script.decompile(included.outs.find((o: { script: Uint8Array }) => o.script[0] === 0x6a).script)[1];
   const decoded = require("syscointx-js").bufferUtils.deserializeAllocationBurn(Buffer.from(payload), true);
   expect(decoded.ethaddress.toString("hex")).toBe(transfer.nevmAddress!.slice(2));

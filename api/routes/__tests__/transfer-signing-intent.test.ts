@@ -53,7 +53,7 @@ beforeEach(() => {
   process.env.IS_TESTNET = "false";
   mockVaultCall.mockReset().mockResolvedValue("0x" + "0".repeat(64));
   jest.spyOn(global, "fetch").mockImplementation(async () => Response.json({
-    ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeActivationHeight: 0, nevmStartHeight: 1 } },
+    ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeActivationHeight: 0, nevmStartHeight: 1, shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" } },
   }));
 });
 
@@ -68,7 +68,7 @@ describe("GET transfer signing intent", () => {
     mockVaultCall.mockResolvedValue("0x" + (101).toString(16).padStart(64, "0"));
     jest.mocked(fetch).mockResolvedValueOnce(Response.json({
       ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr,
-        bridgeActivationHeight: 101, nevmStartHeight: 1, bridgeRequiresP2MR: true } },
+        bridgeActivationHeight: 101, nevmStartHeight: 1, bridgeRequiresP2MR: true, shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" } },
     }));
     const commitment = "12".repeat(32);
     const payment = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
