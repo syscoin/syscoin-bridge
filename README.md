@@ -347,7 +347,7 @@ No broadcast or live deployment is required for these tests.
 ### Coordinating the return-deposit cutoff
 
 For a configured Syscoin PQ activation height `A`, the vault owner must schedule
-`p2mrActivationBlock = A - nNEVMStartBlock + 1` before that NEVM execution block.
+`p2mrActivationBlock = A - nNEVMStartBlock + 1` at least two NEVM blocks in advance.
 Pause new deposits and confirm every outstanding legacy mint by Syscoin height
 `A - 1`. The vault's `setPaused(true)` also pauses SYS-to-NEVM payouts, so
 settle those relays before the vault pause. Resume deposits after both chains
@@ -357,7 +357,12 @@ commitment for every mint, including claims for earlier deposits.
 Before either return-deposit signature, the bridge reads Core's next-block rules
 and the configured vault's cutoff. It requires matching schedules and synchronized
 next-block heights. A disabled Core fork and an unscheduled vault both use zero
-and allow legacy deposits. If Core has a configured fork and the vault remains
+and allow legacy deposits. At `A - 1` both the updated vault and the bridge refuse
+new legacy deposits because the first possible claim would land at `A`. Existing
+legacy claims may still settle at `A - 1`. Pause the vault earlier to allow time
+for signing, transaction inclusion and confirmations.
+
+If Core has a configured fork and the vault remains
 unscheduled, direct legacy calls can still lock assets at or after the fork.
 Core rejects those receipts, and the bridge cannot redeem the deposit. Direct
 contract callers bypass the bridge's signing checks.

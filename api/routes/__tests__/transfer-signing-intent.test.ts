@@ -168,6 +168,24 @@ describe("GET transfer signing intent", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("closes new legacy deposits while existing claims can still settle at A-1", async () => {
+    const schedule = { ...bridgeStatus.backend.p2mr, bridgeActivationHeight: 102, nevmStartHeight: 1 };
+    jest.mocked(fetch).mockImplementation(async () => Response.json({
+      ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: schedule },
+    }));
+    mockVaultCall.mockResolvedValue("0x" + (102).toString(16).padStart(64, "0"));
+    const row = jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => transfer) as any);
+    const req = makeRequest({ authorization: `Bearer ${token}` });
+    const deposit = makeResponse();
+    await handler(req, deposit);
+    expect(deposit.status).toHaveBeenCalledWith(422);
+    const status = ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX;
+    row.mockImplementation((async () => ({ ...transfer, status, progressStatus: status })) as any);
+    const claim = makeResponse();
+    await handler(req, claim);
+    expect(claim.status).toHaveBeenCalledWith(200);
+  });
+
   it("permits a legacy return mint before activation and rejects the same saved receipt at the cutoff", async () => {
     const status = ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX;
     jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => ({ ...transfer, status, progressStatus: status })) as any);
