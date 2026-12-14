@@ -62,8 +62,9 @@ suite("durable sponsored UTXO submission", () => {
         return Response.json({ txid: hash, hex: raw, ...(chain !== "mempool" &&
           { blockhash: "77".repeat(32), confirmations: chain === "mined" ? 4 : 0 }) });
       }
+      // The saved Pali PSBT uses the SHAKE suite from the P2MR preparation window.
       return Response.json({ backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr,
-        genesisHash: "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222", bridgeRequiresP2MR: true } } });
+        genesisHash: "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222" } } });
     });
     const send = jest.spyOn(utils, "sendRawTransaction").mockResolvedValue({ result: hash });
     return { send, set: (value: typeof chain) => { chain = value; } };

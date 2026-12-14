@@ -151,7 +151,7 @@ describe("canonical SHRINCS 0xc4 payment inputs", () => {
 });
 
 
-describe("outbound sponsor release capability", () => {
+describe("sponsored burn payment profiles", () => {
   const oldTestnet = process.env.IS_TESTNET;
   afterEach(() => {
     if (oldTestnet === undefined) delete process.env.IS_TESTNET;
@@ -159,9 +159,13 @@ describe("outbound sponsor release capability", () => {
     jest.restoreAllMocks();
   });
 
-  it.each(["accepted", "before-fee-signing", "before-relay"] as const)(
-    "uses the two exact 0xc4 verification phases and preserves the original attempt (%s)",
-    async scenario => {
+  it.each([
+    ["sys-to-nevm", "accepted"], ["nevm-to-sys", "accepted"],
+    ["sys-to-nevm", "before-fee-signing"], ["nevm-to-sys", "before-fee-signing"],
+    ["sys-to-nevm", "before-relay"], ["nevm-to-sys", "before-relay"],
+  ])(
+    "checks the 0xc4 payment profile through sponsored %s burns (%s)",
+    async (type, scenario) => {
       process.env.IS_TESTNET = "true";
       syscoinUtils.bitcoinjs.initEccLib(secp256k1);
       const { psbt, witness, sponsor, sponsorAddress, genesis, paymentAddress } = makePaymentPsbt();
@@ -200,11 +204,12 @@ describe("outbound sponsor release capability", () => {
       jest.spyOn(service, "recordUtxoSponsorSubmission").mockResolvedValue(undefined);
       let savedHash: string | undefined;
       const begin = jest.spyOn(service, "beginUtxoSponsorBroadcast").mockImplementation(
-        async (_row, signed: any, _key, _source, _outbound, suite) => {
+        async (_row, signed: any, _key, _source, outbound, suite) => {
+          expect(outbound).toBe(type === "sys-to-nevm");
           savedHash = signed.txid;
           expect(suite).toBe("shrincs-sha256-v1");
           return { ...placeholder, transaction: { hash: signed.txid, rawData: signed.rawTransaction,
-            broadcastAttempted: false, p2mrPaymentSuite: suite } };
+            ...(outbound ? { broadcastAttempted: false } : {}), p2mrPaymentSuite: suite } };
         });
       const send = jest.spyOn(syscoinUtils, "sendRawTransaction").mockImplementation(async (_url, hex) => {
         const signed = Transaction.fromHex(hex);
@@ -212,7 +217,7 @@ describe("outbound sponsor release capability", () => {
         expect(signed.ins[1].witness).toHaveLength(2);
         return { result: signed.getId() };
       });
-      const result = service.submitSponsoredUtxoBurn({ id: "fixture", type: "sys-to-nevm",
+      const result = service.submitSponsoredUtxoBurn({ id: "fixture", type,
         utxoAddress: paymentAddress, utxoXpub: paymentAddress }, toJson(user));
       if (scenario === "accepted") {
         await expect(result).resolves.toMatchObject({ sponsored: true, status: "pending" });
@@ -229,9 +234,13 @@ describe("outbound sponsor release capability", () => {
           expect(release).toHaveBeenCalledTimes(1);
         } else {
           expect(savedHash).toMatch(/^[0-9a-f]{64}$/);
-          expect(fence).toHaveBeenCalledTimes(1);
-          expect(fence).toHaveBeenCalledWith(expect.anything(),
-            { $set: { "transaction.broadcastAttempted": true } }, { writeConcern: { w: "majority", j: true } });
+          if (type === "sys-to-nevm") {
+            expect(fence).toHaveBeenCalledTimes(1);
+            expect(fence).toHaveBeenCalledWith(expect.anything(),
+              { $set: { "transaction.broadcastAttempted": true } }, { writeConcern: { w: "majority", j: true } });
+          } else {
+            expect(fence).not.toHaveBeenCalled();
+          }
           expect(fail).not.toHaveBeenCalled();
           expect(release).not.toHaveBeenCalled();
         }
@@ -240,9 +249,13 @@ describe("outbound sponsor release capability", () => {
     },
     20_000,
   );
-  it.each(["confirmed", "confirmed-without-p2mr", "mempool", "unsent"] as const)(
-    "reconciles only an already confirmed fenced burn after the capability changes (%s)",
-    async scenario => {
+  it.each([
+    ["sys-to-nevm", "confirmed"], ["nevm-to-sys", "confirmed"],
+    ["sys-to-nevm", "confirmed-without-p2mr"], ["nevm-to-sys", "confirmed-without-p2mr"],
+    ["sys-to-nevm", "mempool"], ["nevm-to-sys", "mempool"], ["sys-to-nevm", "unsent"],
+  ])(
+    "reconciles only an already confirmed %s burn after the capability changes (%s)",
+    async (type, scenario) => {
       process.env.IS_TESTNET = "true";
       syscoinUtils.bitcoinjs.initEccLib(secp256k1);
       const { psbt, witness, sponsor, genesis, paymentAddress } = makePaymentPsbt();
@@ -254,7 +267,7 @@ describe("outbound sponsor release capability", () => {
       const record = { _id: "saved", action: "burn-sysx", status: "pending", reservationPhase: "broadcasting",
         reservationOwner: "synthetic", utxoReservationKey: sponsorKey,
         transaction: { hash: signed.txid, rawData: signed.rawTransaction, p2mrPaymentSuite: "shrincs-sha256-v1",
-          broadcastAttempted: scenario !== "unsent" } };
+          ...(type === "sys-to-nevm" ? { broadcastAttempted: scenario !== "unsent" } : {}) } };
       const confirmed = scenario === "confirmed" || scenario === "confirmed-without-p2mr";
       const fetch = jest.spyOn(globalThis, "fetch").mockImplementation(async request => {
         if (String(request).includes("/tx-specific/")) {
@@ -274,7 +287,7 @@ describe("outbound sponsor release capability", () => {
       const finalize = jest.spyOn(service, "confirmUtxoSponsorTransaction").mockResolvedValue(undefined);
       jest.spyOn(service, "markSponsorUtxoBroadcasting").mockResolvedValue(undefined);
       const send = jest.spyOn(syscoinUtils, "sendRawTransaction").mockRejectedValue(new Error("unexpected relay"));
-      const result = service.reconcileSubmittedUtxo({ id: "saved", type: "sys-to-nevm",
+      const result = service.reconcileSubmittedUtxo({ id: "saved", type,
         utxoAddress: paymentAddress, utxoXpub: paymentAddress }, signed.txid);
       if (confirmed) {
         await expect(result).resolves.toEqual({ sponsored: true, status: "success", txid: signed.txid });
