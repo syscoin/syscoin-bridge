@@ -85,11 +85,15 @@ test.each([
   { name: "ordinary", account: ordinary, funding: ordinary.xpub, partial: true },
   { name: "ordinary Ledger", account: { ...ordinary, isLedgerWallet: true }, funding: ordinary.xpub, partial: false },
   { name: "address only", account: { address, xpub: address }, funding: address, partial: false },
+  { name: "hardware SHA", account: { ...sha, isLedgerWallet: true }, funding: address, partial: false },
   { name: "imported SHA", account: sha, funding: address, partial: false },
-  { name: "verified legacy", account: imported, funding: address, partial: true },
-  { name: "declined", account: { ...imported, supportsPartialPsbt: false }, funding: address, partial: false },
-  { name: "non-boolean grant", account: { ...imported, supportsPartialPsbt: "true" }, funding: address, partial: false },
-  { name: "wrong opening", account: { ...imported, supportsPartialPsbt: true, paymentCommitment: "21".repeat(32) }, funding: address, partial: false },
+  { name: "declined", account: { ...sha, supportsPartialPsbt: false }, funding: address, partial: false },
+  { name: "mnemonic", account: { address, paymentCommitment, paymentFundingAddress: address, paymentSignatureSuite: "shrincs-sha256-v1", isImported: false }, funding: address, partial: false },
+  { name: "explicit", account: { ...sha, supportsPartialPsbt: true }, funding: address, partial: true },
+  { name: "non-boolean grant", account: { ...sha, supportsPartialPsbt: "true" }, funding: address, partial: false },
+  { name: "missing opening", account: { ...sha, paymentCommitment: undefined, supportsPartialPsbt: true }, funding: address, partial: false },
+  { name: "wrong suite", account: { ...imported, supportsPartialPsbt: true }, funding: address, partial: false },
+  { name: "wrong opening", account: { ...sha, supportsPartialPsbt: true, paymentCommitment: "21".repeat(32) }, funding: undefined, partial: false },
 ])("keeps injected $name funding independent of partial signing", ({ account, funding, partial }) => {
   mockRequest.mockClear();
   mockAccount = account;
@@ -100,6 +104,8 @@ test.each([
     expect(wallet.connectedAccount).toBe(funding ? account.address : undefined);
     expect(wallet.xpubAddress).toBe(funding);
     expect(wallet.supportsPartialUtxoSigning).toBe(partial);
+    expect(wallet.paymentSignatureSuite).toBe(funding && "paymentSignatureSuite" in account &&
+      !("isLedgerWallet" in account) ? account.paymentSignatureSuite : undefined);
     return null;
   }
   try {

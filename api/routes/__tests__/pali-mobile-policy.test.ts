@@ -23,7 +23,7 @@ const genesisHash = bridgeStatus.backend.p2mr.genesisHash;
 const shrincs = { shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" };
 
 test.each([
-  [false, {}, "legacy-shake", true],
+  [false, {}, "unavailable", true],
   [true, {}, "unavailable", false],
   [true, shrincs, "shrincs-sha256-v1", true],
   [true, { ...shrincs, paymentSignatureSuite: "unknown" }, "unavailable", false],

@@ -2,7 +2,9 @@ import { TransferAccessError } from "utils/transfer-access";
 import type { ITransfer } from "@contexts/Transfer/types";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getTransferWriteToken } from "utils/transfer-write-token";
-import { isP2mrPaymentAddress } from "utils/utxo-account";
+import { isP2mrPaymentAddress, matchesPaymentCommitment } from "utils/utxo-account";
+import { utils, type Network } from "syscoinjs-lib";
+import type { IPaliWalletV2Context } from "@contexts/PaliWallet/V2Provider";
 
 type TransferIdentity = Pick<
   ITransfer,
@@ -22,8 +24,27 @@ export type TransferSigningIntent = TransferIdentity & {
   utxoAddress: string;
   nevmAddress: string;
   bridgeRequiresP2MR?: boolean;
+  paymentStatus?: object;
   returnVault?: { address: string; chainId: number };
 };
+
+// Only the selected wallet can identify the hidden leaf. The estimate grants no signing rights.
+export function returnPaymentStatus(
+  intent: TransferSigningIntent, wallet: IPaliWalletV2Context, network: Network
+) {
+  const { paymentStatus, paymentCommitment, utxoAddress, utxoXpub } = intent;
+  // Outbound SYS conversions keep the commitment in the wallet, never in the transfer.
+  if (intent.type === "sys-to-nevm") {
+    if (intent.status !== "burn-sys" || paymentCommitment !== undefined) return undefined;
+  } else if (intent.type !== "nevm-to-sys" || wallet.paymentCommitment !== paymentCommitment) return undefined;
+  if (!paymentStatus || wallet.isBitcoinBased !== true ||
+      wallet.isTestnet !== (network.bech32 === "tsys") ||
+      wallet.paymentSignatureSuite !== "shrincs-sha256-v1" ||
+      utxoXpub !== utxoAddress || wallet.connectedAccount !== utxoAddress || wallet.xpubAddress !== utxoAddress ||
+      !matchesPaymentCommitment(utxoAddress, wallet.paymentCommitment) || !utxoAddress.startsWith(network.bech32 + "1") ||
+      !utils.shrincsPaymentSuiteActive(network, paymentStatus)) return undefined;
+  return paymentStatus;
+}
 
 export class TransferSigningIntentError extends Error {
   constructor(message: string, public readonly statusCode?: number) {

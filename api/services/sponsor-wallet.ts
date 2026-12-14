@@ -21,18 +21,19 @@ import { getUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { TransactionConfig } from "web3-core";
 import { BridgeActivationError, checkBridgeDepositAccount, checkBridgeMintPayout, getBridgeActivation } from "./bridge-activation";
 import { getConfirmedUtxoBroadcastConflict } from "./sponsor-utxo-conflict";
-import { createP2mrPaymentInputVerifier, createShrincsPaymentInputVerifier, type P2mrPaymentInputVerifier } from "./p2mr-payment-signature";
+import { createShrincsPaymentInputVerifier, type P2mrPaymentInputVerifier } from "./p2mr-payment-signature";
 import { assertMatchingPaymentAddress, isP2mrPaymentAddress } from "utils/utxo-account";
 export { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 
-type SponsorPaymentProfile = { isTestnet: boolean; suite: "legacy-shake" | "shrincs-sha256-v1" };
+type PaymentStatus = Awaited<ReturnType<typeof getBridgeActivation>>["paymentStatus"];
+type SponsorPaymentProfile = { isTestnet: boolean; suite: "shrincs-sha256-v1"; paymentStatus?: PaymentStatus };
 type SponsorPaymentSuite = SponsorPaymentProfile["suite"];
 
 function assertPreparedSponsorProfile(
   current: SponsorPaymentProfile | undefined,
   saved: SponsorPaymentSuite | undefined,
 ) {
-  if (current?.suite !== (saved ?? (current ? "legacy-shake" : undefined))) {
+  if (current?.suite !== saved) {
     throw new BridgeActivationError(503, "Sponsored burn payment suite changed. Do not sign or retry the saved burn.");
   }
 }
@@ -102,6 +103,19 @@ const getUtxoNetwork = () =>
   process.env.IS_TESTNET === "true"
     ? syscoinUtils.syscoinNetworks.testnet
     : syscoinUtils.syscoinNetworks.mainnet;
+
+const sponsorFunding = (address: string, wif: string) => {
+  const { ECPair, payments } = syscoinUtils.bitcoinjs;
+  const network = getUtxoNetwork();
+  let compressed = false;
+  try {
+    const key = ECPair.fromWIF(wif, network);
+    compressed = key.compressed === true && payments.p2pkh({ pubkey: key.publicKey, network }).address === address;
+  } catch {
+    // Keep the larger P2PKH estimate if the configured key cannot be verified.
+  }
+  return { address, compressed };
+};
 
 const isDuplicateKeyError = (error: unknown) => {
   return (
@@ -406,7 +420,7 @@ export class SponsorWalletService {
       const prepared = await this.prepareSponsoredMint(
         transfer,
         transactionHash,
-        sponsorAddress,
+        sponsorFunding(sponsorAddress, sponsorWif),
         reservation.utxo
       );
       const signed = await this.signPreparedUtxo(prepared.psbt, sponsorWif);
@@ -457,7 +471,7 @@ export class SponsorWalletService {
     if (existing?.reservationPhase === "signing" && this.hasLiveReservation(existing)) {
       throw new SponsorshipInProgressError();
     }
-    const { sponsorAddress } = this.getUtxoSponsorConfig();
+    const { sponsorAddress, sponsorWif } = this.getUtxoSponsorConfig();
     if (existing?.transaction?.rawData && this.hasLiveReservation(existing)) {
       assertPreparedSponsorProfile(paymentProfile, existing.transaction.p2mrPaymentSuite);
       return {
@@ -489,9 +503,10 @@ export class SponsorWalletService {
       const sponsorKey = this.psbtInputKeyFromReservation(sponsorUtxo);
       const prepared = await this.buildSponsoredBurn(
         transfer,
-        sponsorAddress,
+        sponsorFunding(sponsorAddress, sponsorWif),
         sponsorUtxo,
-        userUtxos
+        userUtxos,
+        paymentProfile?.paymentStatus
       );
       const exported = await exportPsbtWithPrevouts(
         prepared.psbt,
@@ -629,7 +644,7 @@ export class SponsorWalletService {
         rules.paymentProfile === "unavailable") {
       throw new BridgeActivationError(503, "Unable to verify the active P2MR sponsor payment suite.");
     }
-    return { isTestnet: rules.isTestnet, suite: rules.paymentProfile };
+    return { isTestnet: rules.isTestnet, suite: rules.paymentProfile, paymentStatus: rules.paymentStatus };
   }
 
   private makeSponsorPaymentVerifier(psbt: any, profile?: SponsorPaymentProfile): P2mrPaymentInputVerifier {
@@ -638,7 +653,6 @@ export class SponsorWalletService {
         shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1",
       });
     }
-    if (profile?.suite === "legacy-shake") return createP2mrPaymentInputVerifier(psbt, profile.isTestnet);
     return () => false;
   }
 
@@ -665,12 +679,13 @@ export class SponsorWalletService {
     }
 
     if (!prepareWallet) return { sponsored: false, reason: "Refresh the bridge to prepare a wallet-funded burn." };
-    if (transfer.type === "sys-to-nevm") await checkBridgeDepositAccount(transfer);
+    const policy = transfer.type === "sys-to-nevm" ? await checkBridgeDepositAccount(transfer) : undefined;
+    const status = isP2mrPaymentAddress(transfer.utxoXpub) ? policy?.paymentStatus : undefined;
     if (existing?.status === "user-funded") {
       if (existing.walletBurnVersion !== 1) {
         throw new SponsorNonceRecoveryError("This transfer predates wallet burn tracking. Recover its existing wallet transaction hash.");
       }
-      return this.prepareWalletBurn(transfer, existing.walletBurnPsbt);
+      return this.prepareWalletBurn(transfer, status, existing.walletBurnPsbt);
     }
     if (!existing) {
       // The unique (transferId, action) index arbitrates with a concurrent sponsor preparation.
@@ -697,10 +712,10 @@ export class SponsorWalletService {
       });
       if (result.matchedCount !== 1) throw new SponsorshipInProgressError();
     }
-    return this.prepareWalletBurn(transfer);
+    return this.prepareWalletBurn(transfer, status);
   }
 
-  private async prepareWalletBurn(transfer: ITransfer, stored?: string) {
+  private async prepareWalletBurn(transfer: ITransfer, status?: PaymentStatus, stored?: string) {
     const authorized = { sponsored: false, userFundingAuthorized: true, reason: "This outbound burn uses wallet funding" };
     const filter = { transferId: transfer.id, action: UTXO_BURN_ACTION, status: "user-funded", walletBurnVersion: 1 };
     const blockbook = getUtxoBlockbookUrl();
@@ -718,7 +733,7 @@ export class SponsorWalletService {
     }
     const walletPsbt = await burnSysx(new syscoin(null, blockbook, network), transfer.amount, SYSX_ASSET_GUID,
       transfer.utxoAddress!, transfer.utxoXpub!, transfer.nevmAddress!.replace(/^0x/i, ""),
-      txid => syscoinUtils.fetchBackendRawTx(blockbook, txid));
+      txid => syscoinUtils.fetchBackendRawTx(blockbook, txid), status);
     const encoded = JSON.stringify(walletPsbt);
     const persisted = await SponsorWalletTransactions.updateOne({ ...filter, walletBurnPsbt: { $exists: false } },
       { $set: { walletBurnPsbt: encoded } }, { writeConcern: { w: "majority", j: true } });
@@ -900,9 +915,10 @@ export class SponsorWalletService {
   private async prepareSponsoredMint(
     transfer: ITransfer,
     sourceTxHash: string,
-    sponsorAddress: string,
+    p2pkhFunding: ReturnType<typeof sponsorFunding>,
     sponsorUtxo: SponsorUtxo
   ) {
+    const sponsorAddress = p2pkhFunding.address;
     const syscoinInstance = new syscoin(
       null,
       getUtxoBlockbookUrl(),
@@ -919,7 +935,7 @@ export class SponsorWalletService {
           ethtxid: sourceTxHash,
           ...paymentProofOptions(transfer),
         },
-        { rbf: true },
+        { rbf: true, p2pkhFunding },
         null,
         sponsorAddress,
         new syscoinUtils.BN(DEFAULT_UTXO_FEE_RATE),
@@ -943,10 +959,12 @@ export class SponsorWalletService {
 
   private async buildSponsoredBurn(
     transfer: ITransfer,
-    sponsorAddress: string,
+    p2pkhFunding: ReturnType<typeof sponsorFunding>,
     sponsorUtxo: SponsorUtxo,
-    userUtxos: SysxUtxo[]
+    userUtxos: SysxUtxo[],
+    paymentStatus?: PaymentStatus
   ) {
+    const sponsorAddress = p2pkhFunding.address;
     const syscoinInstance = new syscoin(
       null,
       getUtxoBlockbookUrl(),
@@ -977,7 +995,11 @@ export class SponsorWalletService {
             "hex"
           ),
         },
-        { rbf: true },
+        {
+          rbf: true,
+          p2pkhFunding,
+          ...(paymentStatus && { shrincsPayment: { status: paymentStatus, addresses: [transfer.utxoXpub!] } }),
+        },
         assetMap,
         sponsorAddress,
         new syscoinUtils.BN(DEFAULT_UTXO_FEE_RATE),

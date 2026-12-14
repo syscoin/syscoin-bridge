@@ -53,7 +53,7 @@ beforeEach(() => {
   process.env.IS_TESTNET = "false";
   mockVaultCall.mockReset().mockResolvedValue("0x" + "0".repeat(64));
   jest.spyOn(global, "fetch").mockImplementation(async () => Response.json({
-    ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeActivationHeight: 0, nevmStartHeight: 1 } },
+    ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeActivationHeight: 0, nevmStartHeight: 1, shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" } },
   }));
 });
 
@@ -68,7 +68,7 @@ describe("GET transfer signing intent", () => {
     mockVaultCall.mockResolvedValue("0x" + (101).toString(16).padStart(64, "0"));
     jest.mocked(fetch).mockResolvedValueOnce(Response.json({
       ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr,
-        bridgeActivationHeight: 101, nevmStartHeight: 1, bridgeRequiresP2MR: true } },
+        bridgeActivationHeight: 101, nevmStartHeight: 1, bridgeRequiresP2MR: true, shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" } },
     }));
     const commitment = "12".repeat(32);
     const payment = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
@@ -166,6 +166,42 @@ describe("GET transfer signing intent", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ utxoXpub: transfer.utxoXpub, type, status }));
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("uses the checked A-1 rules for a SYS conversion without requesting a commitment", async () => {
+    const address = syscoinUtils.paymentAddressFromCommitment("34".repeat(32), syscoinUtils.syscoinNetworks.mainnet);
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => ({
+      ...transfer, type: "sys-to-nevm", utxoAddress: address, utxoXpub: address, status: "burn-sys", progressStatus: "burn-sys",
+    })) as any);
+    const p2mr = { ...bridgeStatus.backend.p2mr, bridgeActivationHeight: 101, bridgeRequiresP2MR: true,
+      shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" };
+    jest.mocked(fetch).mockResolvedValueOnce(Response.json({ ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr } }));
+    const res = makeResponse();
+    await handler(makeRequest({ authorization: `Bearer ${token}` }), res);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const intent = res.json.mock.calls[0][0];
+    expect(intent).toHaveProperty("paymentStatus", { chain: "main", blocks: 100, p2mr });
+    expect(intent).not.toHaveProperty("paymentCommitment", expect.anything());
+  });
+
+  it("quotes an existing P2MR conversion without making its recovery depend on a profile read", async () => {
+    const paymentCommitment = "34".repeat(32);
+    const address = syscoinUtils.paymentAddressFromCommitment(paymentCommitment, syscoinUtils.syscoinNetworks.mainnet);
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => ({
+      ...transfer, paymentCommitment, utxoAddress: address, utxoXpub: address, status: "burn-sysx", progressStatus: "burn-sysx",
+    })) as any);
+    const req = makeRequest({ authorization: `Bearer ${token}` });
+    const priced = makeResponse();
+    await handler(req, priced);
+    expect(priced.json).toHaveBeenCalledWith(expect.objectContaining({
+      paymentStatus: expect.objectContaining({ chain: "main", blocks: 100 }),
+    }));
+    jest.mocked(fetch).mockRejectedValueOnce(new Error("No profile"));
+    const fallback = makeResponse();
+    await handler(req, fallback);
+    expect(fallback.status).toHaveBeenCalledWith(200);
+    expect(fallback.json.mock.calls[0][0]).not.toHaveProperty("paymentStatus");
   });
 
   it("closes new legacy deposits while existing claims can still settle at A-1", async () => {

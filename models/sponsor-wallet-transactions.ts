@@ -36,7 +36,7 @@ export interface ISponsorWalletTransaction extends mongoose.Document {
     /** Set on new outbound UTXO burns before the first possible network send. */
     broadcastAttempted?: boolean;
     /** P2MR verifier profile used for the prepared and signed outbound burn. */
-    p2mrPaymentSuite?: "legacy-shake" | "shrincs-sha256-v1";
+    p2mrPaymentSuite?: "shrincs-sha256-v1";
   };
 }
 

@@ -8,7 +8,7 @@ import { useConstants } from "@contexts/useConstants";
 import { requestSponsoredUtxo } from "./sponsored-utxo";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import { submitReturnConversion } from "../pending-native-conversion";
-import { type TransferSigningIntent, TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
+import { type TransferSigningIntent, returnPaymentStatus, TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 export class MintSponsorUnavailable extends Error {
   constructor(reason: string) {
@@ -20,7 +20,7 @@ export class MintSponsorUnavailable extends Error {
 export const useMintSysx = (transfer: ITransfer) => {
   const syscoinInstance = useSyscoin();
   const { constants } = useConstants();
-  const { sendTransaction } = usePaliWalletV2();
+  const wallet = usePaliWalletV2();
   const mint = (intent: TransferSigningIntent, transactionHash: string, funding: "wallet" | "sponsor") =>
     async (pending: () => string | undefined) => {
       if (funding === "sponsor") {
@@ -34,7 +34,8 @@ export const useMintSysx = (transfer: ITransfer) => {
         throw new Error("UTXO account information is missing");
       }
       const feeRate = new utils.BN(10);
-      const txOpts = { rbf: true };
+      const status = returnPaymentStatus(intent, wallet, syscoinInstance.network);
+      const txOpts = { rbf: true, ...(status && { shrincsPayment: { status, addresses: [intent.utxoXpub] } }) };
       const assetOpts = {
         web3url: constants?.rpc.nevm ?? "https://rpc.syscoin.org",
         ethtxid: transactionHash,
@@ -59,7 +60,7 @@ export const useMintSysx = (transfer: ITransfer) => {
       await verifyTransferSigningIntent(intent);
       const saved = pending();
       if (saved) return saved;
-      const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
+      const { tx, error } = await wallet.sendTransaction(psbt, intent.utxoXpub);
 
       if (error) {
         throw new Error(error);

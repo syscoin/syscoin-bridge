@@ -7,7 +7,7 @@ import PaliWalletContextProvider, {
 } from "./Provider";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import { PaliWallet } from "./types";
-import { isP2mrPaymentAddress, isValidSyscoinAddress, isValidUtxoAccount, matchesPaymentCommitment } from "utils/utxo-account";
+import { isP2mrPaymentAddress, isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { useConstants } from "@contexts/useConstants";
 import {
   getSyscoinChainId,
@@ -20,6 +20,7 @@ import {
 } from "./network-query-policy";
 import {
   assertSelectedPaymentAccount,
+  paliFundingIdentifier,
   discoverPaliUtxoAccount,
   getPaliSyscoinSwitchRequest,
   readPaliBitcoinBasedState,
@@ -43,8 +44,9 @@ export interface ProviderState {
 
 export interface Account {
   supportsPartialPsbt?: boolean;
-  paymentSignatureSuite?: string;
   paymentCommitment?: string;
+  paymentFundingAddress?: string;
+  paymentSignatureSuite?: string;
   address: string;
   id: number;
   isTrezorWallet: boolean;
@@ -84,6 +86,7 @@ interface Provider {
 }
 
 export interface IPaliWalletV2Context extends IPaliWalletContext {
+  paymentSignatureSuite?: string;
   paymentCommitment?: string;
   chainType: string | undefined;
   isBitcoinBased: boolean;
@@ -299,18 +302,17 @@ export const PaliWalletV2Provider: React.FC<{
     utxoAccount,
   ]);
 
+  const xpubAddress = finalAccount ? paliFundingIdentifier(finalAccount) : undefined;
   const sysAddress = useMemo(
     () =>
       finalAccount &&
       isValidSyscoinAddress(finalAccount.address, isBridgeTestnet) &&
-      isValidUtxoAccount(finalAccount.xpub, isBridgeTestnet, finalAccount.address)
+      isValidUtxoAccount(xpubAddress, isBridgeTestnet, finalAccount.address)
         ? finalAccount.address
         : undefined,
-    [finalAccount, isBridgeTestnet]
+    [finalAccount, xpubAddress, isBridgeTestnet]
   );
 
-  // An injected receive-only grant can omit both the funding key and the wallet balance.
-  const xpubAddress = finalAccount?.xpub;
   const balance = finalAccount?.balances?.syscoin;
 
   const connectWallet = useCallback(async () => {
@@ -651,15 +653,16 @@ export const PaliWalletV2Provider: React.FC<{
       supportsPartialUtxoSigning: mobileSelected ? Boolean(selectedMobileAccount?.partial) : Boolean(
         sysAddress && finalAccount?.xpub && !finalAccount.isTrezorWallet && !finalAccount.isLedgerWallet &&
           (!isP2mrPaymentAddress(sysAddress) ||
-            (finalAccount.xpub === sysAddress && finalAccount.paymentSignatureSuite === undefined &&
-              (finalAccount.supportsPartialPsbt === undefined || finalAccount.supportsPartialPsbt === true) &&
-              matchesPaymentCommitment(sysAddress, finalAccount.paymentCommitment)))
+            (finalAccount.xpub === sysAddress && finalAccount.paymentSignatureSuite === "shrincs-sha256-v1" &&
+              finalAccount.paymentCommitment !== undefined && finalAccount.supportsPartialPsbt === true))
       ),
       connectWallet,
       isTestnet: isBridgeTestnet,
       balance,
       connectedAccount: selectedMobileAccount?.address ?? sysAddress,
-      paymentCommitment: selectedMobileAccount?.paymentCommitment ?? finalAccount?.paymentCommitment,
+      paymentSignatureSuite: selectedMobileAccount?.paymentSignatureSuite ??
+        (sysAddress && !finalAccount?.isLedgerWallet && !finalAccount?.isTrezorWallet ? finalAccount?.paymentSignatureSuite : undefined),
+      paymentCommitment: selectedMobileAccount?.paymentCommitment ?? (sysAddress && finalAccount?.paymentCommitment),
       xpubAddress: selectedMobileAccount?.xpub ?? xpubAddress,
       version: "v2",
       chainType:

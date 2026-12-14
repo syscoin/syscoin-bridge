@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "@jest/globals";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import { bech32 } from "bech32";
-import { getUtxoAccountKind, isValidSyscoinAddress, isValidUtxoAccount } from "./utxo-account";
+import { getUtxoAccountKind, isValidSyscoinAddress, isValidUtxoAccount, matchesPaymentCommitment } from "./utxo-account";
 
 const versions = [
   { prefix: "xpub", isTestnet: false, public: 0x0488b21e, private: 0x0488ade4 },
@@ -29,6 +29,19 @@ afterEach(() => {
 });
 
 describe("UTXO public account validation", () => {
+  // Deriving the expected recipient with the installed SDK would hide a payment leaf change.
+  it.each([
+    ["sys", "sys1ztz77c8yxksj4v5vjagxj05l2jgxlesgu36q62shhfux83j70539svmdhes",
+      "sys1zp5arjpfl7gcalpsdj5sckhkej2ud9ssvktyhycpax6ua6hedgzxqc90umf"],
+    ["tsys", "tsys1zrw0ac6qa8we4jlmssegxzsqcvpw904n2yv6ckk8t38spyt0rgwaq40c5dd",
+      "tsys1z6aeg0g5v979rafyld4pxecg84h03pdcsuz90qndwwcs65f70v3vsgs0ju5"],
+  ])("matches the 0xc4 mint recipient and rejects its 0xc2 counterpart on %s", (prefix, recipient, retired) => {
+    const commitment = "da39f041063a0390f5346f958350043a6a31bb9e84936f51402d5f9ba5ce93a4";
+    expect(isValidSyscoinAddress(retired, prefix === "tsys")).toBe(true);
+    expect(matchesPaymentCommitment(recipient, commitment)).toBe(true);
+    expect(matchesPaymentCommitment(retired, commitment)).toBe(false);
+  });
+
   it.each(["sys", "tsys"])("recognizes only a canonical v2/32 payment account on %s", (prefix) => {
     const isTestnet = prefix === "tsys";
     const root = Buffer.alloc(32, 17);

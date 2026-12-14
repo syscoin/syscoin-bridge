@@ -8,15 +8,16 @@ import { useFeatureFlags } from "./useFeatureFlags";
 import { getBurnSigningIntentOrConfirmedTxid, requestSponsoredUtxo } from "./sponsored-utxo";
 import { assertWalletBurnIntent } from "utils/wallet-burn-intent";
 import { submitReturnConversion } from "../pending-native-conversion";
-import { type TransferSigningIntent, verifyTransferSigningIntent } from "../transfer-signing-intent";
+import { type TransferSigningIntent, returnPaymentStatus, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 export const useBurnSysx = (transfer: ITransfer) => {
   const syscoinInstance = useSyscoin();
+  const wallet = usePaliWalletV2();
   const {
     sendTransaction,
     signTransaction,
     supportsPartialUtxoSigning,
-  } = usePaliWalletV2();
+  } = wallet;
   const { isEnabled } = useFeatureFlags();
   const burn = (intent: TransferSigningIntent) =>
     async (pending: () => string | undefined) => {
@@ -74,7 +75,7 @@ export const useBurnSysx = (transfer: ITransfer) => {
         psbt = funding.psbt;
       } else {
         psbt = await burnSysx(syscoinInstance, intent.amount, SYSX_ASSET_GUID,
-          intent.utxoAddress, intent.utxoXpub, "");
+          intent.utxoAddress, intent.utxoXpub, "", undefined, returnPaymentStatus(intent, wallet, syscoinInstance.network));
       }
 
       await verifyTransferSigningIntent(intent);

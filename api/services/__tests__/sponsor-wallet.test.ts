@@ -1390,7 +1390,9 @@ describe("SponsorWalletService", () => {
 
       await service.sponsorUtxoMint(transfer, sourceKey);
       expect(service.getExistingUtxoSponsorship).toHaveBeenCalledWith(transfer.id, "mint-sysx", sourceKey);
-      expect(service.prepareSponsoredMint).toHaveBeenCalledWith(transfer, sourceKey, "sys1sponsor", expect.anything());
+      expect(service.prepareSponsoredMint).toHaveBeenCalledWith(
+        transfer, sourceKey, { address: "sys1sponsor", compressed: false }, expect.anything()
+      );
 
       expect(order).toEqual(["persist", "lock"]);
       expect(begin).toHaveBeenCalledWith(

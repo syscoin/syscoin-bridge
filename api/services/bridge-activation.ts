@@ -46,18 +46,19 @@ export async function getBridgeActivation() {
   if (rules.genesisHash !== (isTestnet ? testnetGenesis : mainnetGenesis)) {
     throw new BridgeActivationError(503, "Syscoin Blockbook genesis does not match the bridge network.");
   }
-  const paymentProfile: "shrincs-sha256-v1" | "legacy-shake" | "unavailable" = rules.preparationActive &&
+  const paymentProfile: "shrincs-sha256-v1" | "unavailable" = rules.preparationActive &&
       info?.blockbook?.inSync === true && backend.headers === backend.blocks &&
+      backend.chain === (isTestnet ? "test" : "main") &&
       rules.shrincsPaymentActive === true && rules.paymentSignatureSuite === "shrincs-sha256-v1"
     ? "shrincs-sha256-v1"
-    : !rules.bridgeRequiresP2MR && (rules.shrincsPaymentActive === undefined || rules.shrincsPaymentActive === false) &&
-        rules.paymentSignatureSuite === undefined
-      ? "legacy-shake"
-      : "unavailable";
+    : "unavailable";
   return {
     isTestnet,
     genesisHash: isTestnet ? testnetGenesis : mainnetGenesis,
     paymentProfile,
+    ...(paymentProfile === "shrincs-sha256-v1" && {
+      paymentStatus: { chain: backend.chain, blocks: backend.blocks, p2mr: rules },
+    }),
     bridgeActivationHeight: rules.bridgeActivationHeight as number | undefined,
     nevmStartHeight: rules.nevmStartHeight as number | undefined,
     nextBlockHeight: rules.nextBlockHeight as number,
@@ -74,6 +75,9 @@ export async function checkBridgeDepositAccount(transfer: Pick<ITransfer, "utxoA
   }
   if (payment && !rules.preparationActive) {
     throw new BridgeActivationError(422, "P2MR payments are not active on the selected Syscoin network.");
+  }
+  if (payment && rules.paymentProfile === "unavailable") {
+    throw new BridgeActivationError(503, "Unable to verify the active P2MR payment suite.");
   }
   return rules;
 }

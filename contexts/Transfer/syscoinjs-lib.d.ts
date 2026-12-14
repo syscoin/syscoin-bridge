@@ -71,6 +71,7 @@ declare module "syscoinjs-lib" {
     ): Promise<{ psbt; assets }>;
   }
   declare module utils {
+    export function shrincsPaymentSuiteActive(network: Network, status: object): boolean;
     export function paymentAddressFromCommitment(commitment: string, network: Network): string;
     export const BN: any;
     export const bitcoinjs: any;

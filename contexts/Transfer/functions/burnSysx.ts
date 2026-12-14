@@ -10,10 +10,11 @@ export const burnSysx = async (
   sysChangeAddress: string,
   fundingAccount: string,
   ethAddressStripped: string,
-  fetchRawTransaction?: Parameters<typeof exportPsbtWithPrevouts>[2]
+  fetchRawTransaction?: Parameters<typeof exportPsbtWithPrevouts>[2],
+  paymentStatus?: object
 ) => {
   const feeRate = new syscoinUtils.BN(WALLET_BURN_FEE_RATE);
-  const txOpts = { rbf: true };
+  const txOpts = { rbf: true, ...(paymentStatus && { shrincsPayment: { status: paymentStatus, addresses: [fundingAccount] } }) };
   const assetOpts = { ethaddress: Buffer.from(ethAddressStripped, "hex") };
   const assetChangeAddress = sysChangeAddress;
   const assetMap = new Map([

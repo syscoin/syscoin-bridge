@@ -10,6 +10,7 @@ const withRules = (fields: Record<string, unknown>) => ({
   ...status, backend: { ...backend, p2mr: { ...backend.p2mr, ...fields } },
 });
 const payment = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 17), 2, "sys") as string;
+const sha = { shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" };
 const legacy = { utxoAddress: "sys1qtrgef9gy95ree902dkltyt4vcku8sg8ank49zp" };
 const single = { utxoAddress: payment, utxoXpub: payment };
 const originalTestnet = process.env.IS_TESTNET;
@@ -82,13 +83,15 @@ describe("next-block bridge activation", () => {
     await expect(checkBridgeDepositAccount(legacy)).resolves.toMatchObject({ bridgeRequiresP2MR: false });
     await expect(checkBridgeDepositAccount(single)).rejects.toMatchObject({ statusCode: 422 });
     jest.mocked(fetch).mockImplementation(async () => Response.json(status));
+    await expect(checkBridgeDepositAccount(single)).rejects.toMatchObject({ statusCode: 503 });
+    jest.mocked(fetch).mockImplementation(async () => Response.json(withRules(sha)));
     await expect(checkBridgeDepositAccount(single)).resolves.toMatchObject({ bridgeRequiresP2MR: false });
     await expect(checkBridgeDepositAccount(legacy)).resolves.toMatchObject({ bridgeRequiresP2MR: false });
   });
 
   it.each([
-    [{}, "legacy-shake"],
-    [{ shrincsPaymentActive: false }, "legacy-shake"],
+    [{}, "unavailable"],
+    [{ shrincsPaymentActive: false }, "unavailable"],
     [{ shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" }, "shrincs-sha256-v1"],
     [{ bridgeRequiresP2MR: true }, "unavailable"],
     [{ shrincsPaymentActive: true }, "unavailable"],
@@ -97,6 +100,13 @@ describe("next-block bridge activation", () => {
   ])("uses an explicit, non-downgrading outbound sponsor profile for %j", async (fields, expected) => {
     jest.mocked(fetch).mockResolvedValue(Response.json(withRules(fields)));
     await expect(getBridgeActivation()).resolves.toMatchObject({ paymentProfile: expected });
+  });
+
+  it.each(["test", undefined])("refuses the SHRINCS payment profile when Blockbook chain is %s", async chain => {
+    const info = withRules(sha);
+    jest.mocked(fetch).mockImplementation(async () => Response.json({ ...info, backend: { ...info.backend, chain } }));
+    await expect(getBridgeActivation()).resolves.toMatchObject({ paymentProfile: "unavailable" });
+    await expect(checkBridgeDepositAccount(single)).rejects.toMatchObject({ statusCode: 503 });
   });
 
   it("checks the mint recipient commitment at the payout height and allows an independent SYS fee payer", async () => {
@@ -114,7 +124,7 @@ describe("next-block bridge activation", () => {
   });
 
   it("requires the matching native payment address as the account when the full fork is active", async () => {
-    jest.mocked(fetch).mockImplementation(async () => Response.json(withRules({ bridgeRequiresP2MR: true })));
+    jest.mocked(fetch).mockImplementation(async () => Response.json(withRules({ ...sha, bridgeRequiresP2MR: true })));
     await expect(checkBridgeDepositAccount(single)).resolves.toMatchObject({ bridgeRequiresP2MR: true });
     for (const account of [legacy, { utxoAddress: payment }, { utxoAddress: payment, utxoXpub: "xpub" },
       { utxoAddress: payment, utxoXpub: syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 18), 2, "sys") }]) {

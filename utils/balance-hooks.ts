@@ -1,5 +1,5 @@
 import { useConstants } from "@contexts/useConstants";
-import { isValidEthereumAddress } from "@sidhujag/sysweb3-utils";
+import { isAddress as isValidEthereumAddress } from "ethers/address";
 import Web3 from "web3";
 
 import { useQuery } from "react-query";

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { utils } from "syscoinjs-lib";
+import bridgeStatus from "api/services/__tests__/fixtures/blockbook-bridge-status.json";
 import Mint from "./MintSysx";
 import { clearPendingNativeConversion, recordNativeConversion, returnConversionId } from "../pending-native-conversion";
 import Confirm from "./ConfirmUTXOTransaction";
@@ -26,10 +27,11 @@ const mockMutate = jest.fn<(submission: { funding: "wallet" | "sponsor" | "recov
 const mockSave = jest.fn<any>(), mockLookup = jest.fn<any>(), mockExport = jest.fn<any>();
 jest.mock("../context/TransferContext", () => ({ useTransfer: () => ({ transfer: mockTransfer, saveTransfer: mockSave }) }));
 jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({ constants: { isTestnet: false, rpc: { nevm: "https://example.test" }, explorer: { utxo: "https://example.test" } } }) }));
-jest.mock("../context/Syscoin", () => ({ useSyscoin: () => ({ assetAllocationMint: mockMint }) }));
+jest.mock("../context/Syscoin", () => ({ useSyscoin: () => ({ assetAllocationMint: mockMint, network: utils.syscoinNetworks.mainnet }) }));
 jest.mock("@contexts/PaliWallet/usePaliWallet", () => ({
   usePaliWallet: () => ({ version: "v2", connectedAccount: mockSelected, xpubAddress: mockSelected }),
-  usePaliWalletV2: () => ({ isBitcoinBased: true, sendTransaction: mockSend }),
+  usePaliWalletV2: () => ({ isBitcoinBased: true, isTestnet: false, sendTransaction: mockSend,
+    connectedAccount: mockSelected, xpubAddress: mockSelected, paymentCommitment: mockCommitment, paymentSignatureSuite: "shrincs-sha256-v1" }),
 }));
 jest.mock("../hooks/useFeatureFlags", () => ({ useFeatureFlags: () => ({ isEnabled: () => mockEnabled }) }));
 jest.mock("../transfer-signing-intent", () => ({ ...jest.requireActual<any>("../transfer-signing-intent"), verifyTransferSigningIntent: jest.fn() }));
@@ -89,6 +91,24 @@ describe("external recipient SYSX mint", () => {
       expect.anything(), null, mockAccount, expect.anything(), mockAccount);
     expect(mockSend).toHaveBeenCalledWith({ psbt: "prepared-mint" }, mockAccount);
   });
+
+  it.each(["verified", "wrong account", "missing", "stale", "wrong chain", "wrong suite"])(
+    "reserves the smaller mint witness only for the verified wallet (%s)", async scenario => {
+      mockSelected = scenario === "wrong account" ? mockOther : mockAccount;
+      const paymentStatus = scenario === "missing" ? undefined : {
+        ...bridgeStatus.backend, chain: scenario === "wrong chain" ? "test" : "main",
+        p2mr: { ...bridgeStatus.backend.p2mr, bridgeRequiresP2MR: true, shrincsPaymentActive: true,
+          nextBlockHeight: scenario === "stale" ? 100 : 101,
+          paymentSignatureSuite: scenario === "wrong suite" ? "unknown" : "shrincs-sha256-v1" },
+      };
+      jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...mockTransfer, mintSourceHash: mockSource, paymentStatus } as any);
+      mockMint.mockResolvedValue({ psbt: "prepared", assets: [] });
+      mockSend.mockResolvedValue({ tx: mockTxid });
+      await run("wallet");
+      expect(mockMint.mock.calls[0][1]).toEqual(scenario === "verified"
+        ? { rbf: true, shrincsPayment: { status: paymentStatus, addresses: [mockAccount] } } : { rbf: true });
+    }
+  );
 
   it("shares the wallet reservation and acknowledged mint with sponsor retries even without onSuccess", async () => {
     mockMint.mockResolvedValue({ psbt: "proof-psbt", assets: [] });

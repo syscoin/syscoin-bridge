@@ -4,7 +4,7 @@ import {
   TransferWriteUnauthorizedError,
 } from "api/services/transfer";
 import { TransferValidationError } from "api/services/transfer-validation";
-import { BridgeActivationError, checkBridgeDepositAccount, checkBridgeMintPayout, isBridgeDepositSigningStep } from "api/services/bridge-activation";
+import { BridgeActivationError, checkBridgeDepositAccount, checkBridgeMintPayout, getBridgeActivation, isBridgeDepositSigningStep } from "api/services/bridge-activation";
 import { assertFreezeBurnMatchesTransfer } from "api/services/sponsor-utxo-eligibility";
 import type { TransferSigningIntent } from "components/Bridge/transfer-signing-intent";
 import { isP2mrPaymentAddress, matchesPaymentCommitment } from "utils/utxo-account";
@@ -56,7 +56,13 @@ const handler: NextApiHandler = async (req, res) => {
     const returnVault = rules && type === "nevm-to-sys"
       ? await checkReturnDepositFormat(rules, isP2mrPaymentAddress(utxoAddress)) : undefined;
     const minting = type === "nevm-to-sys" && status === "mint-sysx";
-    if (minting) await checkBridgeMintPayout(transfer);
+    // Mint eligibility remains mandatory. An existing payout only needs a fee estimate.
+    const feeRules = minting ? await checkBridgeMintPayout(transfer)
+      : type === "nevm-to-sys" && status === "burn-sysx" && paymentCommitment && utxoAddress === utxoXpub
+        ? await getBridgeActivation().catch(() => undefined) : undefined;
+    const paymentStatus = type === "sys-to-nevm" && status === "burn-sys" &&
+      utxoAddress === utxoXpub && isP2mrPaymentAddress(utxoAddress, rules?.isTestnet)
+      ? rules?.paymentStatus : paymentCommitment && feeRules?.paymentStatus;
     let mintSourceHash;
     if (minting && paymentCommitment) {
       try {
@@ -79,6 +85,7 @@ const handler: NextApiHandler = async (req, res) => {
       utxoXpub,
       ...(returnVault && { returnVault }),
       ...(mintSourceHash && { mintSourceHash }),
+      ...(paymentStatus && { paymentStatus }),
       ...(rules && { bridgeRequiresP2MR: rules.bridgeRequiresP2MR }),
     };
     return res.status(200).json(intent);

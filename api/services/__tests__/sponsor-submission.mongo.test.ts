@@ -45,7 +45,7 @@ suite("durable sponsored UTXO submission", () => {
     const row = await SponsorWalletTransactions.create({
       transferId: transfer.id, action: "burn-sysx", status: "pending", walletId: "fee-wallet",
       ...(!committed && { reservationOwner: "owner", utxoReservationKey: feeKey, reservationPhase: "broadcasting" }),
-      transaction: { hash, rawData: raw, broadcastAttempted: !committed ? false : true, confirmedHash: "" },
+      transaction: { hash, rawData: raw, p2mrPaymentSuite: "shrincs-sha256-v1", broadcastAttempted: !committed ? false : true, confirmedHash: "" },
     });
     await SponsorUtxoReservation.create({ transferId: transfer.id, reservationOwner: "owner", key: feeKey,
       txid, vout: Number(vout), broadcastHash: hash, status: committed ? "spent" : "broadcasting" });
@@ -62,8 +62,8 @@ suite("durable sponsored UTXO submission", () => {
         return Response.json({ txid: hash, hex: raw, ...(chain !== "mempool" &&
           { blockhash: "77".repeat(32), confirmations: chain === "mined" ? 4 : 0 }) });
       }
-      // The saved Pali PSBT uses the SHAKE suite from the P2MR preparation window.
-      return Response.json({ backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr,
+      return Response.json({ ...bridgeStatus, backend: { ...bridgeStatus.backend, chain: "test", p2mr: { ...bridgeStatus.backend.p2mr,
+        shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1",
         genesisHash: "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222" } } });
     });
     const send = jest.spyOn(utils, "sendRawTransaction").mockResolvedValue({ result: hash });

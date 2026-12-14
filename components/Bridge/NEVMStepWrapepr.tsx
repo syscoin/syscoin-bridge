@@ -1,7 +1,7 @@
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { Alert, Button } from "@mui/material";
-import { isValidEthereumAddress } from "@sidhujag/sysweb3-utils";
+import { isAddress as isValidEthereumAddress } from "ethers/address";
 import { useTransfer } from "./context/TransferContext";
 import { useState } from "react";
 

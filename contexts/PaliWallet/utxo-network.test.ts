@@ -23,6 +23,16 @@ describe("Pali Syscoin UTXO network handling", () => {
       await expect(assertSelectedPaymentAccount(payment, async () => selected)).rejects.toThrow("before signing");
     }
   });
+  it("binds the redacted HD receive capability to its commitment and exact account", async () => {
+    const paymentCommitment = "40".repeat(32);
+    const address = syscoinUtils.paymentAddressFromCommitment(paymentCommitment, syscoinUtils.syscoinNetworks.mainnet);
+    const account = { address, paymentFundingAddress: address, paymentCommitment, paymentSignatureSuite: "shrincs-sha256-v1" };
+    await expect(assertSelectedPaymentAccount(address, async () => account)).resolves.toBeUndefined();
+    for (const override of [{ xpub: address }, { paymentCommitment: "11".repeat(32) }, { paymentSignatureSuite: undefined },
+      { isLedgerWallet: true }, { supportsPartialPsbt: true }, { paymentFundingAddress: "other" }]) {
+      await expect(assertSelectedPaymentAccount(address, async () => ({ ...account, ...override }))).rejects.toThrow("before signing");
+    }
+  });
   it("clears the bridge selection before opening the account picker", async () => {
     const calls: string[] = [];
     const setUtxo = jest.fn(() => calls.push("clear"));

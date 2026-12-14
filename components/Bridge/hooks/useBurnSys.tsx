@@ -4,13 +4,13 @@ import { useMutation } from "react-query";
 import { useSyscoin } from "../context/Syscoin";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { readPendingNativeConversion, recordNativeConversion } from "../pending-native-conversion";
-import { verifyTransferSigningIntent } from "../transfer-signing-intent";
+import { returnPaymentStatus, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 const pendingSignatures = new Set<string>();
 
 export const useBurnSys = (transfer: ITransfer) => {
   const syscoinInstance = useSyscoin();
-  const { sendTransaction } = usePaliWalletV2();
+  const wallet = usePaliWalletV2();
   return useMutation(["burnSys", transfer.id], {
     mutationFn: async () => {
       const pending = readPendingNativeConversion(transfer.id);
@@ -28,13 +28,14 @@ export const useBurnSys = (transfer: ITransfer) => {
           syscoinInstance,
           intent.amount,
           intent.utxoXpub,
-          intent.utxoAddress
+          intent.utxoAddress,
+          returnPaymentStatus(intent, wallet, syscoinInstance.network)
         );
 
         await verifyTransferSigningIntent(intent);
         const broadcast = readPendingNativeConversion(intent.id);
         if (broadcast) return broadcast;
-        const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
+        const { tx, error } = await wallet.sendTransaction(psbt, intent.utxoXpub);
         if (error) throw new Error(error);
         if (typeof tx !== "string" || !/^[a-f0-9]{64}$/i.test(tx)) {
           throw new Error("Pali Wallet did not return a valid SYS conversion transaction ID.");

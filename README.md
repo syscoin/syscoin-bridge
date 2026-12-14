@@ -116,9 +116,11 @@ When `FOUNDATION_FUNDED=true`, the bridge sponsors destination-side transaction 
 
 UTXO sponsorship reserves individual sponsor outputs by `txid:vout` in MongoDB before signing. Pre-split the UTXO sponsor wallet into multiple outputs to support concurrent users. The backend never gives a sponsor signature to the browser: it verifies the Pali-signed PSBT against the stored unsigned transaction, adds its signature last, and broadcasts atomically.
 
-For native P2MR outbound burns, this release supports partial signing only for
-the existing legacy payment profile with a matching commitment. A payment
-address alone does not grant sponsorship.
+For native P2MR outbound burns, a payment address alone does not grant partial
+signing. The bridge requests a sponsor only when the selected software wallet
+provides a matching SHA-256 payment commitment and explicitly reports
+`supportsPartialPsbt: true`. Current Pali SHRINCS accounts fund the SYSX burn
+and its fee from the same payment address.
 
 For an incoming
 sponsored mint, the sender can submit and monitor the mint to an external recipient
@@ -318,10 +320,10 @@ synchronized Core/Blockbook view. It compares the saved suite before verifying
 user signatures, rereads the capability before fee signing, and verifies again
 with a fresh verifier over the signed PSBT. Another fresh check immediately
 before relay refuses to send if the suite changed; an uncertain dispatched
-attempt stays frozen on the recorded transaction. The legacy SHAKE path is
-available only in the pre-PQ, explicitly non-SHRINCS policy. A missing or
-unknown suite after the PQ rule is required is not a fallback. The existing
-bridge cutoff, NEVM creation authorization, and mobile policy are unchanged.
+attempt stays frozen on the recorded transaction. Every P2MR spend requires
+the SHA-256 profile. Ordinary accounts retain their existing pre-PQ policy.
+When Blockbook confirms the matching chain, the burn builder uses the
+stateless SHRINCS fee estimate for that funding address only.
 Before release, test a matching Core, Blockbook and wallet that produces the
 same SHA-256 payment commitment and supplies full authenticated parents.
 

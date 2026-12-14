@@ -3,7 +3,7 @@ import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
 import { CheckCircleOutline } from "@mui/icons-material";
 import { Box, Button, Typography } from "@mui/material";
-import { isValidEthereumAddress } from "@sidhujag/sysweb3-utils";
+import { isAddress as isValidEthereumAddress } from "ethers/address";
 import { isP2mrPaymentAddress, matchesPaymentCommitment, isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { useFormContext } from "react-hook-form";
 import {
