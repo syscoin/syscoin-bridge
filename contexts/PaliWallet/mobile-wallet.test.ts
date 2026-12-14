@@ -184,6 +184,38 @@ test("native redaction of an internal account identifier does not make the addre
 });
 
 
+const mnemonicAccount = { address, paymentFundingAddress: address, paymentSignatureSuite: "shrincs-sha256-v1" };
+
+test("explicit HD funding is address-only and wallet-funded through each live check", async () => {
+  const f = fake({ genesisHash: network.genesis, bridgePolicy: pq, account: mnemonicAccount });
+  const account = await f.connect();
+  expect(account).toEqual({ address, paymentFundingAddress: address, xpub: address, partial: false });
+  await f.wallet.assertTransferAccount(network, account, address, address);
+  await expect(f.wallet.sign(network, account, "sys_sign", psbt, address)).resolves.toEqual({ psbt: "synthetic signed" });
+  f.setAccount({ address, xpub: address, paymentSignatureSuite: mnemonicAccount.paymentSignatureSuite });
+  await expect(f.wallet.sign(network, account, "sys_signAndSend", psbt, address)).rejects.toThrow();
+  expect(f.calls.filter(call => call.request.method.startsWith("sys_sign"))).toHaveLength(1);
+  expect(f.client.disconnect).toHaveBeenCalled();
+});
+
+test.each([
+  { paymentFundingAddress: "other" }, { xpub: address }, { paymentCommitment: commitment },
+  { paymentSignatureSuite: undefined }, { paymentSignatureSuite: "legacy-shake" }, { supportsPartialPsbt: true },
+  { isTrezorWallet: true }, { isLedgerWallet: true },
+])("HD funding rejects ambiguous capabilities %j", async (override) => {
+  const f = fake({ genesisHash: network.genesis, bridgePolicy: pq, account: { ...mnemonicAccount, ...override } });
+  expect(await f.connect()).toBeUndefined();
+  expect(f.client.disconnect).toHaveBeenCalled();
+});
+
+test("HD funding requires the public policy and full genesis", async () => {
+  for (const f of [fake({ bridgePolicy: pq, account: mnemonicAccount }),
+    fake({ genesisHash: network.genesis, bridgePolicy: prePq, account: mnemonicAccount })]) {
+    expect(await f.connect()).toBeUndefined();
+    expect(f.client.disconnect).toHaveBeenCalled();
+  }
+});
+
 test("the mandatory PQ policy only dispatches for a fixed SHA-256 wallet with full genesis", async () => {
   const f = fake({ genesisHash: network.genesis, bridgePolicy: pq,
     account: { ...walletAccount, paymentSignatureSuite: "shrincs-sha256-v1" } });

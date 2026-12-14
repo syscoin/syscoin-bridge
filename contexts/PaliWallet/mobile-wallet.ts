@@ -84,7 +84,7 @@ export async function assertPaliMobilePolicy(network: Network, signal?: AbortSig
 }
 
 const invalid = () => new Error("The Pali mobile connection changed. Reconnect Pali and review the transfer again.");
-type MobileAccount = { address: string; xpub: string; paymentCommitment?: string; partial: boolean };
+type MobileAccount = { address: string; xpub: string; paymentCommitment?: string; paymentFundingAddress?: string; partial: boolean };
 export type MobileWalletState = { pairing?: string; connecting?: boolean; account?: MobileAccount; error?: string };
 type Active = { policy: MobilePolicy; client: MobileWalletClient; session: MobileSession; network: Network; address: string; account?: MobileAccount; remove(): void };
 
@@ -122,9 +122,17 @@ function validateSession(session: MobileSession, network: Network, now: () => nu
 }
 
 function accountDetails(value: unknown, view: Active, fullGenesis: boolean): MobileAccount {
-  const { address, xpub, paymentCommitment, paymentSignatureSuite, supportsPartialPsbt, isTrezorWallet, isLedgerWallet } =
+  const { address, xpub: identifier, paymentFundingAddress, paymentCommitment, paymentSignatureSuite, supportsPartialPsbt, isTrezorWallet, isLedgerWallet } =
     (value ?? {}) as Record<string, unknown>;
   const p2mr = isP2mrPaymentAddress(address, view.network.testnet);
+  // A mnemonic wallet can elect one fixed funding address without disclosing
+  // its watch window. This capability never authorizes sponsored inputs.
+  if (paymentFundingAddress !== undefined &&
+      (!p2mr || paymentFundingAddress !== view.address || identifier !== undefined ||
+       paymentCommitment !== undefined || isTrezorWallet || isLedgerWallet ||
+       (supportsPartialPsbt !== undefined && supportsPartialPsbt !== false) ||
+       view.policy.paymentProfile !== "shrincs-sha256-v1")) throw invalid();
+  const xpub = paymentFundingAddress ?? identifier;
   if (address !== view.address || !isValidUtxoAccount(xpub, view.network.testnet, view.address) ||
       (paymentCommitment !== undefined && !matchesPaymentCommitment(address, paymentCommitment))) {
     throw invalid();
@@ -141,6 +149,7 @@ function accountDetails(value: unknown, view: Active, fullGenesis: boolean): Mob
   }
   return {
     address: view.address, xpub,
+    ...(paymentFundingAddress !== undefined && { paymentFundingAddress: view.address }),
     ...(typeof paymentCommitment === "string" && { paymentCommitment }),
     // Native account reads do not currently attest software custody for HD
     // accounts. For that case keep sponsor-funded partial signing unavailable.
@@ -213,6 +222,7 @@ export function createPaliMobileWallet(
   async function assertLiveAccount(view: Active, account: MobileAccount) {
     const selected = await readAccount(view);
     if (selected.address !== account.address || selected.xpub !== account.xpub ||
+        selected.paymentFundingAddress !== account.paymentFundingAddress ||
         selected.paymentCommitment !== account.paymentCommitment || selected.partial !== account.partial) {
       if (active === view) invalidate(true, invalid().message);
       throw invalid();
