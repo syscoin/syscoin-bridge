@@ -105,7 +105,7 @@ describe("user-paid outbound P2MR burn", () => {
   });
 
   describe.each(["mainnet", "testnet"] as const)("fragmented SYS conversion on %s", name => {
-    const prepare = (amount: string, extra = 0, partial = false) => {
+    const prepare = (amount: string, extra: number | number[] = 0, partial = false) => {
       const net = syscoinUtils.syscoinNetworks[name];
       const test = name === "testnet";
       mockBuilder = new syscoin(null, "https://blockbook.example", net);
@@ -113,7 +113,9 @@ describe("user-paid outbound P2MR burn", () => {
       const address = syscoinUtils.paymentAddressFromCommitment(commitment, net);
       const payout = syscoinUtils.bitcoinjs.address.toOutputScript(address, net);
       const coins = Array.from({ length: 7 }, (_, i) => parent(10 + i, 10000000, payout));
-      if (extra) coins.push(parent(21, extra, payout));
+      const values = Array.isArray(extra) ? extra : extra ? [extra] : [];
+      const spares = values.map((value, i) => parent(21 + i, value, payout));
+      coins.push(...spares);
       const status = { chain: test ? "test" : "main", blocks: 100, p2mr: { nextBlockHeight: 101, preparationActive: true,
         genesisHash: test ? "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222"
           : "0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab",
@@ -121,7 +123,7 @@ describe("user-paid outbound P2MR burn", () => {
       mockWallet = { connectedAccount: address, xpubAddress: address, isBitcoinBased: true, isTestnet: test,
         paymentSignatureSuite: "shrincs-sha256-v1", paymentCommitment: commitment };
       mockSupportsPartialSigning = partial;
-      const id = [name, amount.replace(".", "-"), extra, partial, mockFundingEnabled].join("-");
+      const id = [name, amount.replace(".", "-"), values.join("-"), partial, mockFundingEnabled].join("-");
       const conversion: ITransfer = { ...transfer, id, amount, utxoAssetType: "sys",
         status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS, utxoAddress: address, utxoXpub: address };
       const request = jest.spyOn(global, "fetch").mockImplementation(async input => {
@@ -135,16 +137,20 @@ describe("user-paid outbound P2MR burn", () => {
         throw new Error("Unexpected request");
       });
       const hook = burnSysHook(conversion) as unknown as { mutationFn(): Promise<unknown> };
-      return { address, conversion, hook, net, request, status };
+      return { address, conversion, hook, net, request, status, spares };
     };
 
     it.each([
       { entered: "0.699", suggested: "0.6987588", left: 16580, units: "69875880", fee: 16250 },
       { entered: "0.69892130", suggested: "0.6987588", left: 16580, units: "69875880", fee: 16250 },
       { entered: "0.69875879", suggested: "0.6987586", left: 16600, units: "69875860", fee: 16270 },
-    ])("offers a checked smaller draft for $entered without another read or prompt", async test => {
-      const { entered, suggested, left, units, fee } = test;
-      const { address, conversion, hook, net, request, status } = prepare(entered);
+      { entered: "0.69892130", suggested: "0.6988063", left: 11830, units: "69880630", fee: 31500, extra: [20000] },
+      { entered: "0.69892130", suggested: "0.6988538", left: 7080, units: "69885380", fee: 46750, extra: [20000, 20000] },
+      { entered: "0.69892130", suggested: "0.6987588", left: 16580, units: "69875880", fee: 16250, extra: [10000, 10000] },
+      { entered: "0.69892130", suggested: "0.6989061", left: 1850, units: "69890610", fee: 31930, extra: [31499] },
+    ])("offers $suggested for $entered without another funding read or prompt (case $#)", async test => {
+      const { entered, suggested, left, units, fee, extra } = test;
+      const { address, conversion, hook, net, request, status, spares } = prepare(entered, extra);
       const result = await hook.mutationFn().catch(error => error);
       expect(result).toBeInstanceOf(SmallerNativeConversion);
       expect(result).toMatchObject({ address, suggested });
@@ -167,15 +173,21 @@ describe("user-paid outbound P2MR burn", () => {
       expect(allocation.value.toString()).toBe(units);
       request.mockImplementation(async input => {
         if (!String(input).endsWith("/utxo/" + address)) throw new Error("Unexpected request");
-        return Response.json([{ txid: raw.getId(), vout: allocation.n, value: change.value.toString(), confirmations: 6,
-          assetInfo: { assetGuid: "123456", value: allocation.value.toString() } }]);
+        return Response.json([
+          { txid: raw.getId(), vout: allocation.n, value: change.value.toString(), confirmations: 6,
+            assetInfo: { assetGuid: "123456", value: allocation.value.toString() } },
+          ...spares.map(coin => ({ txid: coin.getId(), vout: 0, value: coin.outs[0].value.toString(), confirmations: 6 })),
+        ]);
       });
+      const parents = [raw, ...spares];
       const second = await burnSysx(mockBuilder, amount, "123456", address, address,
-        conversion.nevmAddress!.slice(2), async () => ({ hex: raw.toHex() }), status);
+        conversion.nevmAddress!.slice(2), async id => ({ hex: parents.find(tx => tx.getId() === id).toHex() }), status);
       assertWalletBurnIntent(second, { ...conversion, amount }, net);
       const burn = syscoinUtils.importPsbtFromJson(second, net).psbt;
       expect(burn.version).toBe(141);
-      expect(change.value - burn.txOutputs.reduce((sum: bigint, out: { value: bigint }) => sum + out.value, BigInt(0)))
+      const paid = burn.data.inputs.reduce((sum: bigint, input: { witnessUtxo: { value: bigint } }) =>
+        sum + input.witnessUtxo.value, BigInt(0));
+      expect(paid - burn.txOutputs.reduce((sum: bigint, out: { value: bigint }) => sum + out.value, BigInt(0)))
         .toBe(BigInt(fee));
       expect(mockSend).not.toHaveBeenCalled();
     });
@@ -192,6 +204,10 @@ describe("user-paid outbound P2MR burn", () => {
       { amount: "0.6987588", extra: 0, sponsored: false, left: 16580 },
       { amount: "0.6987586", extra: 0, sponsored: false, left: 16600 },
       { amount: "0.69892130", extra: 50000, sponsored: false, left: 330 },
+      { amount: "0.69892130", extra: 31500, sponsored: false, left: 330 },
+      { amount: "0.69892130", extra: [23375, 23375], sponsored: false, left: 330 },
+      { amount: "0.69892130", extra: 20000, sponsored: true, left: 330 },
+      { amount: "0.6988063", extra: 20000, sponsored: false, left: 11830 },
       { amount: "0.69892130", extra: 0, sponsored: true, left: 330 },
     ])("keeps $amount with $extra extra sats and sponsorship $sponsored", async test => {
       const { amount, extra, sponsored, left } = test;

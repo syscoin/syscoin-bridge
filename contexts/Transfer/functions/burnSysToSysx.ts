@@ -2,7 +2,7 @@ import { syscoin, utils as syscoinUtils } from "syscoinjs-lib";
 import { MIN_AMOUNT } from "@constants";
 import { formatSyscoinBaseUnits, toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { isP2mrPaymentAddress } from "utils/utxo-account";
-import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
+import { equalBytes, exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import { SYSX_ASSET_GUID, WALLET_BURN_FEE_RATE } from "../constants";
 
 export class SmallerNativeConversion extends Error {
@@ -36,56 +36,85 @@ export const burnSysToSysx = async (
   }]]);
   // The SDK populates missing addresses when sanitizing an address query.
   // Restrict local retries to witness inputs that need no previous transaction fetch.
-  const nativeInputCount = () => Array.isArray(snapshot) &&
-    snapshot.every(coin => coin?.address === fundingAccount && !coin.assetInfo) ? snapshot.length : 0;
+  const nativeInputs = () => Array.isArray(snapshot) && snapshot.length &&
+    snapshot.every(coin => coin?.address === fundingAccount && !coin.assetInfo) ? snapshot : undefined;
+
+  const shortfall = (error: unknown) => {
+    const failure = error as { code?: string; shortfall?: unknown } | null;
+    if (failure?.code !== "INSUFFICIENT_FUNDS" || !syscoinUtils.BN.isBN(failure.shortfall)) return;
+    const gap = BigInt(String(failure.shortfall));
+    if (gap > BigInt(0)) return gap;
+  };
+  let retryGap: bigint | undefined;
 
   const build = async (value: bigint) => {
+    retryGap = undefined;
     const quote = await syscoinInstance.syscoinBurnToAssetAllocation(
       { ...txOpts }, assetMap(value), sysAddress, feeRate, fundingAccount, snapshot
     );
     if (!quote) throw new Error("Unable to create the SYS burn transaction");
-    const count = nativeInputCount();
-    if (!destination || !count) return quote;
-
-    // Only the allocation can pay for the next step if the conversion uses
-    // every coin and has no separate change. Never rule out a funded path
-    // using that output alone. Smaller drafts must always cover both steps.
-    if (value === requested && (sponsorAvailable || quote.psbt.txInputs.length !== count ||
-        quote.psbt.txOutputs.length !== 2)) return quote;
+    const inputs = nativeInputs();
+    if (!destination || !inputs || (value === requested && sponsorAvailable)) return quote;
 
     const { bitcoinjs } = syscoinUtils;
     const parent = bitcoinjs.Transaction.fromBuffer(quote.psbt.data.globalMap.unsignedTx.toBuffer());
-    const allocations = require("syscointx-js").getAllocationsFromTx(parent);
+    const { coinSelect, getAllocationsFromTx } = require("syscointx-js");
+    const allocations = getAllocationsFromTx(parent);
     const allocation = allocations?.[0]?.values?.[0];
     const output = allocation && parent.outs[allocation.n];
-    if (!output || String(allocations[0].assetGuid) !== SYSX_ASSET_GUID ||
-        String(allocation.value) !== value.toString() ||
-        !Buffer.from(output.script).equals(bitcoinjs.address.toOutputScript(sysAddress, syscoinInstance.network))) {
+    const script = bitcoinjs.address.toOutputScript(sysAddress, syscoinInstance.network);
+    if (!output || allocations.length !== 1 || allocations[0].values.length !== 1 ||
+        String(allocations[0].assetGuid) !== SYSX_ASSET_GUID ||
+        String(allocation.value) !== value.toString() || !equalBytes(output.script, script)) {
       throw new Error("Unable to check the SYSX output for the next step");
     }
-    const burn = await syscoinInstance.assetAllocationBurn(
+
+    // A spare coin can cost more to spend than it contributes. Recreate the
+    // selected address's post-conversion UTXOs and let the burn builder choose.
+    const remaining = new Map<string, object>(inputs.map(coin => [
+      `${String(coin.txId ?? coin.txid).toLowerCase()}:${Number(coin.vout)}`, coin,
+    ]));
+    for (const { hash, index } of parent.ins) {
+      remaining.delete(`${Buffer.from(hash).reverse().toString("hex")}:${index}`);
+    }
+    const txid = parent.getId();
+    const created = parent.outs.flatMap((out: { script: Uint8Array; value: bigint }, vout: number) =>
+      equalBytes(out.script, script) ? [{
+        txid, vout, address: sysAddress, value: out.value.toString(),
+        ...(vout === allocation.n && { assetInfo: { assetGuid: SYSX_ASSET_GUID, value: value.toString() } }),
+      }] : []);
+    const project = (coins: object[]) => syscoinInstance.assetAllocationBurn(
       { ethaddress: Buffer.from(destination.slice(2), "hex") }, { ...txOpts }, assetMap(value),
-      sysAddress, feeRate, fundingAccount, [{
-        txid: parent.getId(), vout: allocation.n, address: sysAddress, value: output.value.toString(),
-        assetInfo: { assetGuid: SYSX_ASSET_GUID, value: value.toString() },
-      }]
+      sysAddress, feeRate, fundingAccount, coins
     );
+    const burn = await project([...created, ...Array.from(remaining.values())]).catch(async (error: unknown) => {
+      const gap = shortfall(error);
+      if (remaining.size && gap) {
+        // A sub-dust remainder goes to fees. Allow room for spendable change,
+        // but also try pricing just the created outputs if a spare is uneconomic.
+        const change = { scriptPubKey: script };
+        const dust = coinSelect.utils.dustThreshold(change);
+        const changeCost = BigInt(String(dust.add(coinSelect.utils.outputBytes(change).mul(feeRate))));
+        const step = output.value === BigInt(String(dust)) && gap < changeCost ? changeCost : gap;
+        const alone = await project(created).then(() => undefined, shortfall);
+        retryGap = alone && alone < step ? alone : step;
+      }
+      throw error;
+    });
     if (!burn?.psbt) throw new Error("Unable to check the SYSX burn fee");
     return quote;
   };
 
   const res = await build(requested).catch(async (original: unknown): Promise<never> => {
-    if (!destination || !nativeInputCount()) throw original;
+    if (!destination || !nativeInputs()) throw original;
     let candidate = requested;
     let error = original;
     // Changing the amount can change its encoded size. Show only an amount
     // the unsigned builder actually accepts, never a subtraction alone.
     for (let attempt = 0; attempt < 3; attempt++) {
-      const failure = error as { code?: string; shortfall?: unknown } | null;
-      if (failure?.code !== "INSUFFICIENT_FUNDS" || !syscoinUtils.BN.isBN(failure.shortfall)) break;
-      const shortfall = BigInt(String(failure.shortfall));
-      if (shortfall <= BigInt(0)) break;
-      candidate -= shortfall;
+      const gap = retryGap ?? shortfall(error);
+      if (!gap) break;
+      candidate -= gap;
       if (candidate < BigInt(toSyscoinBaseUnits(MIN_AMOUNT.toString()))) break;
       try {
         await build(candidate);
