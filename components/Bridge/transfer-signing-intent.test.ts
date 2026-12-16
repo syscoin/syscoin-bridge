@@ -31,7 +31,8 @@ jest.mock("react-query", () => ({
 
 import { useBurnSys as burnSysHook } from "./hooks/useBurnSys";
 import {
-  clearPendingNativeConversion, NativeConversionBroadcast, readPendingNativeConversion, recordNativeConversion, returnConversionId,
+  clearPendingNativeConversion, confirmNoConversionSent, nativeConversionState, NativeConversionBroadcast,
+  readPendingNativeConversion, recordNativeConversion, recoverNativeConversion, returnConversionId,
 } from "./pending-native-conversion";
 import { useBurnSysx as burnSysxHook } from "./hooks/useBurnSysx";
 import {
@@ -217,6 +218,73 @@ describe("transfer signing intent", () => {
     await expect(run()).rejects.toThrow("Transfer details changed");
     expect(mockBuildBurn).toHaveBeenCalledTimes(1);
     expect(mockSendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["sys-to-nevm", "nevm-to-sys"] as const)(
+    "blocks blind %s retries after a lost broadcast response and only saves a checked ID", async type => {
+      const outbound = type === "sys-to-nevm";
+      const transfer: ITransfer = { ...publicTransfer, id: `lost-${type}`, type, utxoAssetType: "sys",
+        status: outbound ? SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS : ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX };
+      const id = outbound ? transfer.id : returnConversionId(transfer.id, "burn-sysx");
+      const run = () => ((outbound ? burnSysHook : burnSysxHook)(transfer) as unknown as {
+        mutationFn(): Promise<unknown>;
+      }).mutationFn();
+      const save = jest.fn();
+      const hash = "cd".repeat(32);
+      fetchMock.mockResolvedValue(response({ ...transfer, utxoXpub: "account" }));
+      mockSendTransaction.mockImplementationOnce(async () => {
+        expect(nativeConversionState(id)).toBe("busy");
+        recoverNativeConversion(id, hash, save);
+        confirmNoConversionSent(id);
+        throw new Error("The Pali mobile connection changed.");
+      });
+      await expect(run()).rejects.toThrow("connection changed");
+      expect(nativeConversionState(id)).toBe("review");
+      expect(nativeConversionState(returnConversionId(transfer.id, "mint-sysx"))).toBe("ready");
+      expect(nativeConversionState(id + "-other")).toBe("ready");
+      await expect(run()).rejects.toThrow("Check Pali");
+      for (const invalid of ["", "0x" + hash, hash.slice(1), hash.slice(1) + "x"]) {
+        recoverNativeConversion(id, invalid, save);
+      }
+      expect(save).not.toHaveBeenCalled();
+      recoverNativeConversion(id, "  " + hash.toUpperCase() + " ", save);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(save).toHaveBeenCalledWith(hash);
+      expect(readPendingNativeConversion(id)).toBeNull();
+      expect(nativeConversionState(id)).toBe("review");
+      expect(mockSendTransaction).toHaveBeenCalledTimes(1);
+      expect(mockBuildBurn).toHaveBeenCalledTimes(1);
+      clearPendingNativeConversion(id, hash);
+      expect(nativeConversionState(id)).toBe("ready");
+    }
+  );
+
+  it("leaves preflight failures retryable and requires a separate click after checking Pali", async () => {
+    const transfer: ITransfer = { ...publicTransfer, id: "checked-unsent", utxoAssetType: "sys",
+      status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS };
+    const run = () => (burnSysHook(transfer) as unknown as {
+      mutationFn(): Promise<NativeConversionBroadcast>;
+    }).mutationFn();
+    fetchMock.mockResolvedValue(response({ ...transfer, utxoXpub: "account" }));
+    mockBuildBurn.mockRejectedValueOnce(new Error("Insufficient SYS"));
+    await expect(run()).rejects.toThrow("Insufficient SYS");
+    expect(nativeConversionState(transfer.id)).toBe("ready");
+    mockSendTransaction.mockResolvedValueOnce({ tx: "missing" });
+    await expect(run()).rejects.toThrow("Invalid SYS");
+    expect(nativeConversionState(transfer.id)).toBe("review");
+    confirmNoConversionSent(transfer.id);
+    expect(nativeConversionState(transfer.id)).toBe("ready");
+    expect(mockSendTransaction).toHaveBeenCalledTimes(1);
+    const tx = "ee".repeat(32);
+    mockSendTransaction.mockResolvedValueOnce({ tx });
+    expect((await run()).tx).toBe(tx);
+    confirmNoConversionSent(transfer.id);
+    const save = jest.fn();
+    recoverNativeConversion(transfer.id, "ff".repeat(32), save);
+    expect(save).not.toHaveBeenCalled();
+    expect((await run()).tx).toBe(tx);
+    expect(mockSendTransaction).toHaveBeenCalledTimes(2);
+    clearPendingNativeConversion(transfer.id, tx);
   });
 
   it("opens the prepared outbound burn with the authorized private account", async () => {

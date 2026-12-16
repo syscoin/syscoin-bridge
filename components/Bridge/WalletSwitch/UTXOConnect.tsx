@@ -1,3 +1,4 @@
+import { isP2mrPaymentAddress } from "utils/utxo-account";
 import { useUtxoBalance } from "utils/balance-hooks";
 import { usePaliWallet, usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
@@ -57,11 +58,10 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
     usePaliWalletV2();
   const fundingAddress = mobileState?.account?.paymentFundingAddress;
   const addressOnly =
-    mobileSelected &&
     transfer.type === "sys-to-nevm" &&
-    Boolean(fundingAddress) &&
-    transfer.utxoAddress === fundingAddress &&
-    transfer.utxoXpub === fundingAddress;
+    transfer.utxoAddress === transfer.utxoXpub &&
+    (isP2mrPaymentAddress(transfer.utxoAddress) ||
+      (mobileSelected && Boolean(fundingAddress) && transfer.utxoAddress === fundingAddress));
   const { isEnabled } = useFeatureFlags();
   if (isNaN(gasBalance)) {
     gasBalance = 0;
@@ -77,8 +77,8 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
       <Alert severity="warning">
         <Typography variant="body2">
           Add at least {minAmount} SYS to{" "}
-          {addressOnly ? "this address" : "Pali Wallet"} to cover UTXO transaction
-          fees.
+          {addressOnly ? "this address" : "Pali Wallet"} for UTXO fees.
+          Combining many small inputs can cost more.
         </Typography>
       </Alert>
     ) : undefined;
@@ -150,8 +150,8 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
             <Typography variant="body2">Selected address balance</Typography>
             {assetBalance}
             <Typography variant="body2" color="text.secondary">
-              Only funds at this address can be bridged. Your Pali balance may
-              include change at other addresses.
+              Only this address funds the transfer and wallet-paid fees.
+              Pali may also show change at other addresses.
             </Typography>
           </Box>
         ) : (

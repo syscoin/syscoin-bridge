@@ -48,6 +48,7 @@ declare module "syscoinjs-lib" {
       sysChangeAddress,
       feeRate,
       sysFromXpubOrAddress,
+      utxos?,
       redeemOrWitnessScript?
     ): Promise<{ psbt; assets }>;
     assetAllocationBurn(
@@ -96,6 +97,7 @@ declare module "syscoinjs-lib" {
       fees: string;
       hex: string;
     }
+    export function fetchBackendUTXOS(backendURL: string, addressOrXpub: string): Promise<unknown>;
     export function fetchBackendSPVProof(
       blockbookAPIURL: string,
       txId: string

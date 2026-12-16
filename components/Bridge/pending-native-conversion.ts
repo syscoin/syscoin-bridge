@@ -5,6 +5,64 @@ export type NativeConversionBroadcast = { tx: string; date: number };
 const broadcasts = new Map<string, NativeConversionBroadcast>();
 const storageKey = (id: string) => `bridge-native-conversion-${id}`;
 
+const submitting = new Set<string>();
+const unconfirmed = new Set<string>();
+const reviewKey = (id: string) => `bridge-review-conversion-${id}`;
+const listeners = new Set<() => void>();
+const changed = () => listeners.forEach(listener => listener());
+
+export function subscribeNativeConversion(listener: () => void) {
+  listeners.add(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener("storage", listener);
+  };
+}
+
+function needsReview(id: string) {
+  if (unconfirmed.has(id)) return true;
+  try {
+    return window.localStorage.getItem(reviewKey(id)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+// A disconnected wallet can have sent the transaction even if its reply is
+// discarded. Persist only the need to check Pali, never a retired reply.
+function setReview(id: string, value: boolean) {
+  if (value) unconfirmed.add(id);
+  else unconfirmed.delete(id);
+  try {
+    if (value) window.localStorage.setItem(reviewKey(id), "1");
+    else window.localStorage.removeItem(reviewKey(id));
+  } catch {
+    // Keep the guard across remounts even if storage is blocked.
+  }
+  changed();
+}
+
+export function nativeConversionState(id: string) {
+  if (submitting.has(id)) return "busy";
+  if (readPendingNativeConversion(id)) return "submitted";
+  return needsReview(id) ? "review" : "ready";
+}
+
+export function recoverNativeConversion(id: string, input: string, save: (tx: string) => void) {
+  const tx = input.trim().toLowerCase();
+  const state = nativeConversionState(id);
+  if (!/^[0-9a-f]{64}$/.test(tx) || (state !== "ready" && state !== "review")) return;
+  // Keep signing blocked during verification. Only a server-acknowledged
+  // conversion can clear this marker without the user checking Pali.
+  setReview(id, true);
+  save(tx);
+}
+
+export function confirmNoConversionSent(id: string) {
+  if (nativeConversionState(id) === "review") setReview(id, false);
+}
+
 export const readPendingNativeConversion = (id: string): NativeConversionBroadcast | null => {
   const active = broadcasts.get(id);
   if (active) return active;
@@ -28,11 +86,15 @@ export const recordNativeConversion = (id: string, tx: string): NativeConversion
   } catch {
     // The active-page record survives a step remount.
   }
+  // Retain any review marker until acknowledgement. If the hash could not
+  // be persisted, a reload must still return to review.
+  changed();
   return broadcast;
 };
 
 export const clearPendingNativeConversion = (id: string, tx: string): void => {
   const key = storageKey(id);
+  const receipt = readPendingNativeConversion(id);
   if (broadcasts.get(id)?.tx.toLowerCase() === tx.toLowerCase()) broadcasts.delete(id);
   try {
     const stored = JSON.parse(window.localStorage.getItem(key) ?? "null");
@@ -40,31 +102,64 @@ export const clearPendingNativeConversion = (id: string, tx: string): void => {
   } catch {
     // The server has already acknowledged this submission.
   }
+  if (!receipt || receipt.tx.toLowerCase() === tx.toLowerCase()) setReview(id, false);
 };
 
 type ReturnStage = "mint-sysx" | "burn-sysx";
-const submitting = new Set<string>();
 export const returnConversionId = (id: string, stage: ReturnStage) => `${id}:${stage}`;
 
-// The authenticated transfer ID fixes the accounts, asset and amount. Both
-// funding paths must share the same reservation until the wallet or sponsor replies.
-export async function submitReturnConversion(
-  intent: TransferSigningIntent, stage: ReturnStage,
-  submit: (pending: () => string | undefined) => Promise<string>,
-): Promise<string> {
-  if (intent.type === "sys-to-nevm" && stage === "burn-sysx") return submit(() => undefined);
-  if (intent.type !== "nevm-to-sys" || intent.status !== stage) throw new Error("Invalid SYSX transfer stage.");
-  const id = returnConversionId(intent.id, stage);
+type Submit = (pending: () => string | undefined, beforeSend: () => void) => Promise<string>;
+
+// Reserve by transfer and stage through preparation and dispatch. An interrupted
+// wallet-funded conversion also needs an explicit review before another attempt.
+export async function submitNativeConversion(
+  id: string, submit: Submit, stage: ReturnStage | "burn-sys",
+): Promise<NativeConversionBroadcast> {
+  const asset = stage === "burn-sys" ? "SYS" : "SYSX";
   const pending = () => readPendingNativeConversion(id)?.tx;
-  const saved = pending();
+  const saved = readPendingNativeConversion(id);
   if (saved) return saved;
-  if (submitting.has(id)) throw new Error("This SYSX submission is already in progress.");
+  if (submitting.has(id)) throw new Error(asset === "SYS"
+    ? "A SYS conversion is already awaiting confirmation in Pali."
+    : "This SYSX submission is already in progress.");
+  const check = () => {
+    if (needsReview(id)) throw new Error("Check Pali for an existing conversion before trying again.");
+  };
+  const run = async () => {
+    const known = readPendingNativeConversion(id);
+    if (known) return known;
+    check();
+    const tx = await submit(pending, () => {
+      check();
+      setReview(id, true);
+    });
+    if (typeof tx !== "string" || !/^[a-f0-9]{64}$/i.test(tx)) {
+      throw new Error(`Invalid ${asset} transaction ID.`);
+    }
+    return readPendingNativeConversion(id) ?? recordNativeConversion(id, tx.toLowerCase());
+  };
   submitting.add(id);
+  changed();
   try {
-    const tx = await submit(pending);
-    if (typeof tx !== "string" || !/^[a-f0-9]{64}$/i.test(tx)) throw new Error("Invalid SYSX transaction ID.");
-    return recordNativeConversion(id, tx.toLowerCase()).tx;
+    // Never queue a second wallet prompt behind an outstanding request in another tab.
+    const locks = typeof window !== "undefined" && window.navigator?.locks;
+    if (stage !== "mint-sysx" && locks && locks.request) {
+      return await locks.request(storageKey(id), { ifAvailable: true }, lock => {
+        if (!lock) throw new Error("This conversion is already in progress in another tab.");
+        return run();
+      });
+    }
+    return await run();
   } finally {
     submitting.delete(id);
+    changed();
   }
+}
+
+export async function submitReturnConversion(
+  intent: TransferSigningIntent, stage: ReturnStage, submit: Submit,
+): Promise<string> {
+  if (intent.type === "sys-to-nevm" && stage === "burn-sysx") return submit(() => undefined, () => {});
+  if (intent.type !== "nevm-to-sys" || intent.status !== stage) throw new Error("Invalid SYSX transfer stage.");
+  return (await submitNativeConversion(returnConversionId(intent.id, stage), submit, stage)).tx;
 }

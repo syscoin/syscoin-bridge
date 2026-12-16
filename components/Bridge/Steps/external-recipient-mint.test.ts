@@ -59,6 +59,7 @@ describe("external recipient SYSX mint", () => {
   it.each(["absent", "different", "recipient"])("exposes and executes a sponsored mint with %s Pali", async selected => {
     mockSelected = selected === "absent" ? undefined : selected === "different" ? mockOther : mockAccount;
     expect(renderMint()).toContain("Confirm sponsored mint");
+    expect(renderMint()).toContain("may need native SYS at the receiving address");
     expect(renderMint()).not.toContain("Mint with recipient wallet");
     const screen = Mint(props) as React.ReactElement<any>;
     const button = React.Children.toArray(screen.props.children).find(child =>

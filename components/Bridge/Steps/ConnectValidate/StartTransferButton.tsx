@@ -124,6 +124,12 @@ export const ConnectValidateStartTransferButton: React.FC<{
     (!needsNevmGas || hasNevmBalance) && isValid;
   return (
     <>
+      {!goesToNevm && utxoSponsorshipAvailable && (
+        <Typography variant="body2" sx={{ mb: 2 }}>
+          Even with a sponsored mint, the recipient must sign the final SYSX to SYS conversion
+          in Pali. Keep native SYS at the receiving address for that fee unless a separate sponsor covers it.
+        </Typography>
+      )}
       {isReady && (
         <Box sx={{ display: "flex", mb: 2 }}>
           <Typography variant="body1">

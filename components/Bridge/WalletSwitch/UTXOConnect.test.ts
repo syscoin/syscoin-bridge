@@ -1,4 +1,5 @@
 import { beforeEach, expect, jest, test } from "@jest/globals";
+import { utils } from "syscoinjs-lib";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
@@ -78,4 +79,14 @@ test("other wallets, recipients and stale selections retain the ordinary balance
   mockWallet.mobileSelected = true;
   mockWallet.mobileState.account.paymentFundingAddress = undefined;
   expect(render()).toContain("Balance: 4.0000 SYS");
+});
+
+test.each(["mainnet", "testnet"] as const)("P2MR extension and imported %s balances are address-only", network => {
+  mockWallet.mobileSelected = false;
+  mockWallet.mobileState.account.paymentFundingAddress = undefined;
+  const payment = utils.paymentAddressFromCommitment("24".repeat(32), utils.syscoinNetworks[network]);
+  const html = render({ utxoAddress: payment, utxoXpub: payment });
+  expect(html).toContain("Selected address balance");
+  expect(html).toContain("Only this address funds the transfer and wallet-paid fees");
+  expect(render({ utxoAddress: payment, utxoXpub: "xpub" })).not.toContain("Selected address balance");
 });

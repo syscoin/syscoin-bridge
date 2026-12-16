@@ -89,6 +89,7 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
     } else if (transfer.status === ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX) {
       return (
         <BridgeStepBurnSysx
+          key={transfer.id}
           successStatus={ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX}
         />
       );
@@ -119,6 +120,8 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
   } else if (transfer.status === SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS) {
     return (
       <BridgeStepBurnSys
+        key={transfer.id}
+        onDraftChange={onConnectValidateDraftChange}
         successStatus={SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYS}
       />
     );
@@ -135,6 +138,7 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
   } else if (transfer.status === SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX) {
     return (
       <BridgeStepBurnSysx
+        key={transfer.id}
         successStatus={SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYSX}
       />
     );

@@ -19,7 +19,7 @@ import {
   getTransferWriteToken,
 } from "utils/transfer-write-token";
 import { acknowledgeFreezeBurn } from "../pending-freeze-burn";
-import { clearPendingNativeConversion, returnConversionId } from "../pending-native-conversion";
+import { clearPendingNativeConversion, nativeConversionState, returnConversionId } from "../pending-native-conversion";
 import {
   requestTransferCreationAuthorization,
   TransferCreationAuthorization,
@@ -100,6 +100,7 @@ export const TransferContextProvider: React.FC<
 
   const {
     mutate: saveTransfer,
+    reset: resetSave,
     isLoading: isSaving,
     isError: isSaveError,
     error: saveError,
@@ -206,6 +207,10 @@ export const TransferContextProvider: React.FC<
     );
   }
 
+  const recoveryId = transfer?.type === "sys-to-nevm" && transfer.status === "burn-sys" &&
+    unsavedTransfer?.status === "confirm-burn-sys" ? transfer.id :
+    transfer?.type === "nevm-to-sys" && transfer.status === "burn-sysx" &&
+    unsavedTransfer?.status === "confirm-burn-sysx" ? returnConversionId(transfer.id, "burn-sysx") : undefined;
   const watchingPayout = isWatchingPayout(transfer, payoutWatch.current.ids);
   return (
     <TransferContext.Provider
@@ -239,6 +244,9 @@ export const TransferContextProvider: React.FC<
             : `Unable to save transfer: ${
                 saveError instanceof Error ? saveError.message : "Please retry."
               }`}
+          {isSaveError && !isSaving && recoveryId && nativeConversionState(recoveryId) === "review" && (
+            <Button onClick={() => resetSave()}>Edit transaction ID</Button>
+          )}
         </Alert>
       ) : (
         <>

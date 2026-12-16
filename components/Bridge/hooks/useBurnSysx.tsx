@@ -20,7 +20,7 @@ export const useBurnSysx = (transfer: ITransfer) => {
   } = wallet;
   const { isEnabled } = useFeatureFlags();
   const burn = (intent: TransferSigningIntent) =>
-    async (pending: () => string | undefined) => {
+    async (pending: () => string | undefined, beforeSend: () => void) => {
       if (!intent.utxoXpub) {
         throw new Error("UTXO account information is missing");
       }
@@ -82,6 +82,7 @@ export const useBurnSysx = (transfer: ITransfer) => {
       const saved = pending();
       if (saved) return saved;
       if (intent.type === "sys-to-nevm") assertWalletBurnIntent(psbt, intent, syscoinInstance.network);
+      else beforeSend();
       const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
 
       if (error) {

@@ -4,6 +4,7 @@ import { join } from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { confirmNoConversionSent, recoverNativeConversion, returnConversionId } from "../pending-native-conversion";
 
 const mockClearPending = jest.fn();
 const mockSave = jest.fn<(transfer: { logs: unknown[] }, options: { onSettled: () => void }) => void>();
@@ -410,6 +411,27 @@ describe("transfer save recovery", () => {
     const html = renderToStaticMarkup(renderProvider());
     expect(html).toContain("Transaction step");
     expect(html).not.toContain("Retry");
+  });
+
+  it.each(["sys-to-nevm", "nevm-to-sys"])("permits correcting an unverified %s conversion ID", type => {
+    const outbound = type === "sys-to-nevm";
+    const status = outbound ? "burn-sys" : "burn-sysx";
+    const id = outbound ? persisted.id : returnConversionId(persisted.id, "burn-sysx");
+    const detail = { ...persisted, type, status };
+    cachedTransfer = detail;
+    const reset = jest.fn();
+    mutation = { isError: true, reset, variables: { ...detail, status: "confirm-" + status } };
+    expect(renderToStaticMarkup(renderProvider(detail))).not.toContain("Edit transaction ID");
+    recoverNativeConversion(id, "01".repeat(32), jest.fn());
+    try {
+      const alert = renderProvider(detail).props.children;
+      expect(renderToStaticMarkup(alert)).toContain("Edit transaction ID");
+      alert.props.children[1].props.onClick();
+      expect(reset).toHaveBeenCalledTimes(1);
+      expect(mockSave).not.toHaveBeenCalled();
+    } finally {
+      confirmNoConversionSent(id);
+    }
   });
 
   it.each(["completed", ...intermediateStatuses])("retries only the exact failed %s save, without adding logs or signing a new transaction", (status) => {

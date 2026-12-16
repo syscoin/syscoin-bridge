@@ -76,6 +76,12 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
     <Box>
       <Typography variant="body2" sx={{ mb: 1 }}>Mint SYSX</Typography>
       <Typography variant="h6" sx={{ mb: 2 }}>{transfer.amount} SYSX</Typography>
+      {sponsorEnabled && !resume && (
+        <Typography variant="body2" sx={{ mb: 2 }}>
+          A sponsored mint leaves one more step. The recipient still needs Pali to convert SYSX to SYS
+          and may need native SYS at the receiving address for that fee.
+        </Typography>
+      )}
       {isSignError && (
         <Alert severity="error" sx={{ mb: 1 }}>
           Unable to mint SYSX: {isError(signError) ? signError.message : String(signError)}

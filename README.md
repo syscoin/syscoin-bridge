@@ -108,22 +108,33 @@ frontend configuration.
 
 ### Sponsored Transactions
 
-When `FOUNDATION_FUNDED=true`, the bridge sponsors destination-side transaction fees directly. Users still sign and pay the source-chain transaction.
+When `FOUNDATION_FUNDED=true`, the bridge can sponsor eligible destination-side transactions. Users still sign and pay the source-chain transaction.
 
 - `sys-to-nevm`: the configured NEVM sponsor wallet signs the final NEVM `submit-proofs` transaction, so the destination NEVM address does not need pre-existing gas to receive SYS.
-- `nevm-to-sys`: the UTXO sponsor signs and broadcasts the SYSX mint. For the following SYSX-to-SYS burn, Pali signs the user-owned SYSX input and the backend signs a reserved sponsor-owned SYS fee input before broadcasting.
+- `nevm-to-sys`: the UTXO sponsor signs and broadcasts the SYSX mint. The recipient must still sign the final SYSX-to-SYS conversion in Pali. That fee is sponsored separately only when the wallet supports partial signing and sponsor funds are available. Otherwise the recipient needs native SYS for the fee.
 - `sys-to-nevm` with existing SYSX: the same split-signature UTXO flow is attempted for the SYSX burn. If the SYSX input already carries native SYS, the bridge uses the normal user-funded Pali path so native change never crosses ownership boundaries.
 
 UTXO sponsorship reserves individual sponsor outputs by `txid:vout` in MongoDB before signing. Pre-split the UTXO sponsor wallet into multiple outputs to support concurrent users. The backend never gives a sponsor signature to the browser: it verifies the Pali-signed PSBT against the stored unsigned transaction, adds its signature last, and broadcasts atomically.
 
-For native P2MR outbound burns, a payment address alone does not grant partial
+For native P2MR burns in either direction, a payment address alone does not grant partial
 signing. The bridge requests a sponsor only when the selected software wallet
 provides a matching SHA-256 payment commitment and explicitly reports
 `supportsPartialPsbt: true`. Current Pali SHRINCS accounts fund the SYSX burn
 and its fee from the same payment address.
 
-For an incoming
-sponsored mint, the sender can submit and monitor the mint to an external recipient
+If a wallet request was interrupted during a SYS-to-SYSX or SYSX-to-SYS
+conversion, check the selected account’s activity in Pali before signing again.
+Open the same transfer in the original browser profile and recover the existing
+Syscoin transaction ID. The bridge checks the ID against the transfer before
+saving it. If the request is still pending in Pali, wait for the result.
+Only confirm that nothing was sent after checking Pali.
+
+The maximum native SYS amount leaves 0.001 SYS for fees. Spending many small
+inputs can cost more, especially with SHRINCS signatures. Address-only accounts
+need the amount and wallet-paid fees at the selected payment address. Change
+held at other addresses is unavailable to the bridge.
+
+For an incoming sponsored mint, the sender can submit and monitor the mint to an external recipient
 without connecting that recipient’s wallet. Self-funded mints and later spends of
 the recipient’s SYSX require the corresponding wallet.
 
