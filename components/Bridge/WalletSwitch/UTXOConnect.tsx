@@ -12,11 +12,12 @@ import {
   SelectChangeEvent,
   Typography,
 } from "@mui/material";
-import React, { useEffect } from "react";
+import React from "react";
 import PaliMobile from "components/WalletList/PaliMobile";
 import WalletSwitchCard from "./Card";
 import WalletSwitchConfirmCard from "./ConfirmCard";
 import { MIN_GAS_AMOUNT } from "@constants";
+import { canOfferSysxSponsorship } from "../connect-validate-draft";
 import { useFeatureFlags } from "../hooks/useFeatureFlags";
 import {
   clearUtxoSelectionBeforeAccountChange,
@@ -29,6 +30,7 @@ export type AssetType = "sys" | "sysx" | "none";
 
 type UTXOConnectProps = {
   transfer: ITransfer;
+  isTestnet: boolean;
   setUtxo: (utxo: { xpub: string; address: string; paymentCommitment?: string }) => void;
   selectedAsset?: AssetType;
   setSelectedAsset?: (asset: AssetType) => void;
@@ -42,6 +44,7 @@ type ConnectedUtxoWalletProps = UTXOConnectProps & {
 
 const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
   transfer,
+  isTestnet,
   setSelectedAsset,
   selectedAsset,
   change,
@@ -53,9 +56,9 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
     retry: false,
   });
   const allowChange = transfer.status === "initialize";
-  let gasBalance = balance.data ?? 0;
-  const { mobileSelected, mobileState, supportsPartialUtxoSigning } =
-    usePaliWalletV2();
+  const gasBalance = balance.isError ? undefined : balance.data;
+  const wallet = usePaliWalletV2();
+  const { mobileSelected, mobileState } = wallet;
   const fundingAddress = mobileState?.account?.paymentFundingAddress;
   const addressOnly =
     transfer.type === "sys-to-nevm" &&
@@ -63,22 +66,26 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
     (isP2mrPaymentAddress(transfer.utxoAddress) ||
       (mobileSelected && Boolean(fundingAddress) && transfer.utxoAddress === fundingAddress));
   const { isEnabled } = useFeatureFlags();
-  if (isNaN(gasBalance)) {
-    gasBalance = 0;
-  }
 
-  const utxoSponsorshipAvailable =
-    isEnabled("foundationFundingAvailable") &&
-    (transfer.type === "nevm-to-sys" || (supportsPartialUtxoSigning && transfer.utxoAssetType === "sysx"));
+  // The menu must be reachable before the first selection. Only the live
+  // choice can exempt this draft from the native fee warning.
+  const foundationFunding = isEnabled("foundationFundingAvailable");
+  const hasSysx = sysxBalance.isFetched && !sysxBalance.isError && (sysxBalance.data ?? 0) > 0;
+  const canSponsorSysx = foundationFunding && hasSysx &&
+    canOfferSysxSponsorship(wallet, isTestnet, transfer.utxoAddress, transfer.utxoXpub);
+  const utxoSponsorshipAvailable = transfer.type === "nevm-to-sys"
+    ? foundationFunding
+    : canSponsorSysx && selectedAsset === "sysx";
   const faucetLink =
-    balance.isFetched &&
-    gasBalance < minAmount &&
+    balance.isFetched && gasBalance !== undefined &&
+    (!Number.isFinite(gasBalance) || gasBalance < minAmount) &&
     !utxoSponsorshipAvailable ? (
       <Alert severity="warning">
         <Typography variant="body2">
           Add at least {minAmount} SYS to{" "}
           {addressOnly ? "this address" : "Pali Wallet"} for UTXO fees.
           Combining many small inputs can cost more.
+          {canSponsorSysx && " Or select SYSX to request fee sponsorship."}
         </Typography>
       </Alert>
     ) : undefined;
@@ -92,49 +99,27 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
 
   const sysBalanceText = balance.isLoading
     ? "Loading..."
-    : `${balance.data?.toFixed(4)} SYS`;
+    : gasBalance === undefined ? "SYS unavailable" : `${gasBalance.toFixed(4)} SYS`;
   const sysxBalanceText = sysxBalance.isLoading
-    ? "Loading..."
-    : `${(sysxBalance.data ?? 0).toFixed(4)} SYSX`;
+    ? "Loading SYSX..."
+    : sysxBalance.isError || sysxBalance.data === undefined
+      ? "SYSX unavailable"
+      : `${sysxBalance.data.toFixed(4)} SYSX`;
 
-  useEffect(() => {
-    if (
-      !sysxBalance.isFetched ||
-      !transfer.utxoAddress ||
-      transfer.type !== "sys-to-nevm"
-    ) {
-      return;
-    }
-    const emptySysxBalance =
-      sysxBalance.data === undefined || sysxBalance.data === 0;
-
-    const sysxIsInvalid = sysxBalance.isError || emptySysxBalance;
-
-    if (sysxIsInvalid && setSelectedAsset) {
-      setSelectedAsset("sys");
-    }
-  }, [
-    sysxBalance.isError,
-    setSelectedAsset,
-    sysxBalance.data,
-    sysxBalance.isFetched,
-    transfer.utxoAddress,
-    transfer.type,
-  ]);
-
-  const assetBalance = transfer.type === "nevm-to-sys" || !sysxBalance.data ? (
+  const showSelector = transfer.type === "sys-to-nevm" && (hasSysx || selectedAsset === "sysx");
+  const assetBalance = !showSelector ? (
     sysBalanceText
   ) : (
     <Select
       value={selectedAsset ?? "none"}
       onChange={handleChange}
-      disabled={Boolean(faucetLink)}
+      disabled={Boolean(faucetLink) && !canSponsorSysx}
     >
       <MenuItem value="none" disabled>
         Select an asset
       </MenuItem>
       <MenuItem value="sys">{sysBalanceText}</MenuItem>
-      <MenuItem value="sysx" disabled={!sysxBalance.data}>
+      <MenuItem value="sysx" disabled={!hasSysx}>
         {sysxBalanceText}
       </MenuItem>
     </Select>

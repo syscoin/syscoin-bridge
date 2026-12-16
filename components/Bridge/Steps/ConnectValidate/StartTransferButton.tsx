@@ -11,7 +11,7 @@ import {
   useUtxoBalanceBaseUnits,
 } from "utils/balance-hooks";
 import { useFeatureFlags } from "../../hooks/useFeatureFlags";
-import { getSelectedSourceAsset } from "../../connect-validate-draft";
+import { canOfferSysxSponsorship, getSelectedSourceAsset } from "../../connect-validate-draft";
 import { useConstants } from "@contexts/useConstants";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
@@ -36,7 +36,8 @@ export const ConnectValidateStartTransferButton: React.FC<{
 }> = ({ isSaving, transfer }) => {
   const { constants } = useConstants();
   const { isExpectedChain } = useNEVM();
-  const { supportsPartialUtxoSigning, version, isEVMInjected, isBitcoinBased } = usePaliWalletV2();
+  const wallet = usePaliWalletV2();
+  const { version, isEVMInjected, isBitcoinBased } = wallet;
   const {
     watch,
     formState: { errors, isValid },
@@ -70,9 +71,13 @@ export const ConnectValidateStartTransferButton: React.FC<{
 
   const goesToNevm = transfer.type === "sys-to-nevm";
   const proofSponsored = goesToNevm && canSponsorProof(amount);
+  const isTestnet = resolveSyscoinIsTestnet(constants);
+  const sysxReady = sysxBalance.isFetched && !sysxBalance.isError &&
+    BigInt(sysxBalance.data ?? "0") > BigInt(0);
   const utxoSponsorshipAvailable =
     isEnabled("foundationFundingAvailable") &&
-    (transfer.type === "nevm-to-sys" || (supportsPartialUtxoSigning && useSysx));
+    (transfer.type === "nevm-to-sys" ||
+      (useSysx && sysxReady && canOfferSysxSponsorship(wallet, isTestnet, utxoAddress, utxoXpub)));
 
   const needsNevmGas = !proofSponsored && Boolean(nevmAddress);
   const hasNevmBalance = nevmBalance.data !== undefined;
@@ -87,6 +92,8 @@ export const ConnectValidateStartTransferButton: React.FC<{
       })
     ) < minimumGasBaseUnits;
 
+  const missingFeeBalance = goesToNevm && !utxoSponsorshipAvailable && utxoBalance.isFetched &&
+    (utxoBalance.isError || utxoBalance.data === undefined);
   const isUtxoNotEnoughGas =
     !utxoSponsorshipAvailable &&
     Boolean(utxoXpub) &&
@@ -104,12 +111,11 @@ export const ConnectValidateStartTransferButton: React.FC<{
   const canSwitchToNevm = isPaliV2UtxoMode(version, isEVMInjected, isBitcoinBased);
   const isNevmWrongNetwork = Boolean(nevmAddress) && !isExpectedChain && !canSwitchToNevm;
 
-  const isTestnet = resolveSyscoinIsTestnet(constants);
   const isUtxoValid =
     (goesToNevm || !isP2mrPaymentAddress(utxoAddress) || matchesPaymentCommitment(utxoAddress, watch("paymentCommitment"))) &&
     isValidSyscoinAddress(utxoAddress, isTestnet) &&
     isValidUtxoAccount(utxoXpub, isTestnet, utxoAddress) &&
-    !isUtxoNotEnoughGas &&
+    !missingFeeBalance && !isUtxoNotEnoughGas &&
     !isSysxNotEnoughBalance &&
     sourceAsset !== undefined;
 
@@ -118,7 +124,7 @@ export const ConnectValidateStartTransferButton: React.FC<{
     !isNevmWrongNetwork &&
     !isNevmNotEnoughGas;
   const isAmountValid = errors.amount === undefined;
-  const balanceFetched = utxoBalance.isFetched && nevmBalance.isFetched;
+  const balanceFetched = utxoBalance.isFetched && nevmBalance.isFetched && (!useSysx || sysxReady);
   const isReady =
     isUtxoValid && isNevmValid && isAmountValid && balanceFetched &&
     (!needsNevmGas || hasNevmBalance) && isValid;
@@ -138,7 +144,9 @@ export const ConnectValidateStartTransferButton: React.FC<{
           <CheckCircleOutline color="success" />
         </Box>
       )}
-      {isUtxoNotEnoughGas && (
+      {missingFeeBalance ? (
+        <ErrorMessage message="Unable to check the SYS fee balance." />
+      ) : isUtxoNotEnoughGas && (
         <ErrorMessage message="UTXO: Insufficient SYS for transaction fees" />
       )}
       {isSysxNotEnoughBalance && (

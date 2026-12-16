@@ -6,9 +6,15 @@ import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { COMMON_STATUS, type ITransfer } from "@contexts/Transfer/types";
 import UTXOConnect from "./UTXOConnect";
 
+let isTestnet = false;
+let mockFunded = false;
+let mockSysxError = false;
 const address = "selected-address";
 const mockWallet = {
   version: "v2",
+  isTestnet: false,
+  supportsPartialUtxoSigning: false,
+  xpubAddress: address,
   mobileSelected: true,
   connectedAccount: address,
   mobileState: { account: { paymentFundingAddress: address as string | undefined } },
@@ -18,29 +24,35 @@ jest.mock("@contexts/PaliWallet/usePaliWallet", () => ({
   usePaliWalletV2: () => mockWallet,
 }));
 jest.mock("../hooks/useFeatureFlags", () => ({
-  useFeatureFlags: () => ({ isEnabled: () => false }),
+  useFeatureFlags: () => ({ isEnabled: () => mockFunded }),
 }));
 
 let sys: number, sysx: number;
 const mockBalance = jest.fn((_account: string, options?: { assetGuid?: string }) => ({
-  isFetched: true, data: options?.assetGuid ? sysx : sys,
+  isFetched: true, isError: Boolean(options?.assetGuid && mockSysxError), data: options?.assetGuid ? sysx : sys,
 }));
 jest.mock("utils/balance-hooks", () => ({
   useUtxoBalance: (...args: Parameters<typeof mockBalance>) => mockBalance(...args),
 }));
 
-function render(overrides: Partial<ITransfer> = {}) {
+function render(overrides: Partial<ITransfer> = {}, selectedAsset?: "sys" | "sysx") {
   const transfer: ITransfer = {
     id: "transfer", type: "sys-to-nevm", status: COMMON_STATUS.INITIALIZE,
     amount: "", logs: [], createdAt: 0, agreedToTerms: false, version: "v2",
     utxoAddress: address, utxoXpub: address, ...overrides,
   };
   return renderToStaticMarkup(createElement(UTXOConnect, {
-    transfer, setUtxo: jest.fn(), selectedAsset: "sysx",
+    isTestnet, transfer, setUtxo: jest.fn(), selectedAsset,
   }));
 }
 
 beforeEach(() => {
+  isTestnet = false;
+  mockFunded = false;
+  mockSysxError = false;
+  Object.assign(mockWallet, {
+    connectedAccount: address, xpubAddress: address, isTestnet: false, supportsPartialUtxoSigning: false,
+  });
   mockWallet.mobileSelected = true;
   mockWallet.mobileState.account.paymentFundingAddress = address;
   mockBalance.mockClear();
@@ -65,7 +77,7 @@ test("only the granted address funds the bridge after change confirms elsewhere"
 
 test("the same funding limit is visible with the SYSX selector", () => {
   sysx = 2;
-  const html = render();
+  const html = render({}, "sysx");
   expect(html).toContain("Selected address balance");
   expect(html).toContain("2.0000 SYSX");
 });
@@ -89,4 +101,41 @@ test.each(["mainnet", "testnet"] as const)("P2MR extension and imported %s balan
   expect(html).toContain("Selected address balance");
   expect(html).toContain("Only this address funds the transfer and wallet-paid fees");
   expect(render({ utxoAddress: payment, utxoXpub: "xpub" })).not.toContain("Selected address balance");
+});
+
+test.each(["mainnet", "testnet"] as const)("%s fee sponsorship follows the live SYSX selection", network => {
+  const payment = utils.paymentAddressFromCommitment("24".repeat(32), utils.syscoinNetworks[network]);
+  isTestnet = network === "testnet";
+  const account = { utxoAddress: payment, utxoXpub: payment };
+  Object.assign(mockWallet, {
+    connectedAccount: payment, xpubAddress: payment, isTestnet, supportsPartialUtxoSigning: true,
+  });
+  sys = 0;
+  sysx = 2;
+  mockFunded = true;
+
+  const fresh = render(account);
+  expect(fresh).toContain("Select an asset");
+  expect(fresh).not.toContain('aria-disabled="true"');
+  expect(fresh).toContain("Or select SYSX");
+  expect(render({ ...account, utxoAssetType: "sys" }, "sysx")).not.toContain("Add at least");
+  const switched = render({ ...account, utxoAssetType: "sysx" }, "sys");
+  expect(switched).toContain("Add at least");
+  expect(switched).not.toContain('aria-disabled="true"');
+
+  mockSysxError = true;
+  expect(render(account, "sysx")).toContain("SYSX unavailable");
+  expect(render(account, "sysx")).toContain("Add at least");
+  mockSysxError = false;
+  mockWallet.isTestnet = !isTestnet;
+  expect(render(account, "sysx")).toContain('aria-disabled="true"');
+  mockWallet.isTestnet = isTestnet;
+  mockWallet.xpubAddress = address;
+  expect(render(account, "sysx")).toContain('aria-disabled="true"');
+  mockWallet.xpubAddress = payment;
+  mockWallet.supportsPartialUtxoSigning = false;
+  expect(render(account, "sysx")).toContain('aria-disabled="true"');
+  mockWallet.supportsPartialUtxoSigning = true;
+  mockFunded = false;
+  expect(render(account, "sysx")).toContain('aria-disabled="true"');
 });

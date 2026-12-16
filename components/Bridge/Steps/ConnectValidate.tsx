@@ -62,7 +62,8 @@ const UTXOWrapped: React.FC<{ transfer: ITransfer }> = ({ transfer }) => {
   const [external, setExternal] = useState(false);
   const [recipient, setRecipient] = useState("");
   const [commitment, setCommitment] = useState("");
-  const validRecipient = isP2mrPaymentAddress(recipient, resolveSyscoinIsTestnet(constants));
+  const isTestnet = resolveSyscoinIsTestnet(constants);
+  const validRecipient = isP2mrPaymentAddress(recipient, isTestnet);
   const validCommitment = validRecipient && matchesPaymentCommitment(recipient, commitment);
 
   if (external) {
@@ -85,7 +86,7 @@ const UTXOWrapped: React.FC<{ transfer: ITransfer }> = ({ transfer }) => {
   }
   return (
     <>
-      <UTXOConnect transfer={transfer} setUtxo={setUtxo} selectedAsset={utxoAssetType}
+      <UTXOConnect isTestnet={isTestnet} transfer={transfer} setUtxo={setUtxo} selectedAsset={utxoAssetType}
         setSelectedAsset={setSelectedAsset} />
       {transfer.type === "nevm-to-sys" && (
         <Button onClick={() => {
@@ -169,7 +170,7 @@ const BridgeConnectValidateStep: React.FC<
     },
   });
 
-  const { handleSubmit, watch, reset } = form;
+  const { handleSubmit, watch, reset, setValue, trigger } = form;
 
   const amount = watch("amount");
   const utxoAddress = watch("utxoAddress");
@@ -252,6 +253,19 @@ const BridgeConnectValidateStep: React.FC<
     balanceDecimals: fromUtxo ? 8 : 18,
     reserveBaseUnits: useSysx ? "0" : toSyscoinBaseUnits(MIN_GAS_AMOUNT.toString()),
   });
+
+  // Default only a new choice after the form has initialized. A refresh
+  // must never silently turn a SYSX transfer into a native SYS transfer.
+  const onlySys = sysxBalance.isFetched &&
+    (sysxBalance.isError || sysxBalance.data === undefined || sysxBalance.data === "0");
+  useEffect(() => {
+    if (fromUtxo && utxoAddress && !sourceAsset && onlySys) setValue("utxoAssetType", "sys");
+  }, [fromUtxo, utxoAddress, sourceAsset, onlySys, setValue]);
+
+  // Changing assets replaces the amount limit without editing the input.
+  useEffect(() => {
+    if (fromUtxo && sourceAsset && maxBalance !== undefined) void trigger("amount");
+  }, [fromUtxo, sourceAsset, maxBalance, trigger]);
 
   const modifiedTransfer = { ...transfer, amount, utxoAddress, utxoXpub, paymentCommitment, nevmAddress };
 

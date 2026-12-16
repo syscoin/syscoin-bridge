@@ -1,3 +1,4 @@
+import type { IPaliWalletContext } from "@contexts/PaliWallet/Provider";
 import type { TransferType } from "@contexts/Transfer/types";
 
 export type ConnectValidateDraft = {
@@ -8,6 +9,16 @@ export type ConnectValidateDraft = {
   paymentCommitment?: string;
   utxoAssetType?: "sys" | "sysx";
 };
+
+// A restored draft can still point to a different account from the wallet
+// that advertised partial signing.
+export const canOfferSysxSponsorship = (
+  wallet: Pick<IPaliWalletContext, "supportsPartialUtxoSigning" | "connectedAccount" | "xpubAddress" | "isTestnet">,
+  isTestnet: boolean,
+  address?: string,
+  account?: string
+) => wallet.supportsPartialUtxoSigning && wallet.isTestnet === isTestnet &&
+  Boolean(address && account && wallet.connectedAccount === address && wallet.xpubAddress === account);
 
 export const getSelectedSourceAsset = (
   direction: TransferType,
