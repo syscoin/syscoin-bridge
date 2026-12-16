@@ -3,6 +3,7 @@ import Router from "next/router";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { SmallerNativeConversion } from "@contexts/Transfer/functions/burnSysToSysx";
 import type { ConnectValidateDraft } from "../connect-validate-draft";
+import { nativeFeeTarget } from "./native-fee-target";
 import UTXOStepWrapper from "../UTXOStepWrapper";
 import { useTransfer } from "../context/TransferContext";
 import { useBurnSys } from "../hooks/useBurnSys";
@@ -69,7 +70,7 @@ const BridgeStepBurnSys: React.FC<BurnSysProps> = ({ successStatus, onDraftChang
     <NativeConversionRecovery preparing={isSigning} key={transfer.id} id={transfer.id} save={save}>
       <UTXOStepWrapper>
         {isSignError ? (
-          <Alert severity="error" action={<Button onClick={sign}>Retry</Button>}>
+          <Alert severity="error" sx={{ overflowWrap: "anywhere" }} action={<Button onClick={sign}>Retry</Button>}>
             {alternative ? (
               <>
                 To pay both UTXO fees yourself at the current rate, review a new draft for {alternative.suggested} SYS
@@ -85,7 +86,7 @@ const BridgeStepBurnSys: React.FC<BurnSysProps> = ({ successStatus, onDraftChang
                 }}>Review smaller amount</Button>
               </>
             ) : message === "INSUFFICIENT_FUNDS"
-              ? "The selected funds cannot cover the amount and fees. Add SYS to the selected payment address before retrying."
+              ? `Add SYS to ${nativeFeeTarget(transfer)} to cover the amount and both UTXO fees before retrying.`
               : `Unable to burn SYS: ${message}`}
           </Alert>
         ) : (

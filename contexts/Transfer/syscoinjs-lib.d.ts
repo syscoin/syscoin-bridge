@@ -97,6 +97,10 @@ declare module "syscoinjs-lib" {
       fees: string;
       hex: string;
     }
+    export function sanitizeBlockbookUTXOs(
+      account: string, coins: object[], network: Network, options: object,
+      assets: Map<string, object>, excludeZeroConf: boolean
+    ): object;
     export function fetchBackendUTXOS(backendURL: string, addressOrXpub: string): Promise<unknown>;
     export function fetchBackendSPVProof(
       blockbookAPIURL: string,

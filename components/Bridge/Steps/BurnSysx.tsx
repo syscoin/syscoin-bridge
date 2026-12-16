@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Alert, Box, Button, TextField, Typography } from "@mui/material";
+import { nativeFeeTarget } from "./native-fee-target";
 import UTXOStepWrapper from "../UTXOStepWrapper";
 import { returnConversionId } from "../pending-native-conversion";
 import NativeConversionRecovery from "./NativeConversionRecovery";
@@ -49,12 +50,21 @@ const BurnSysx: React.FC<{
     if (isError(signError)) {
       errorMessage = signError.message;
     }
+    if (errorMessage === "INSUFFICIENT_FUNDS") {
+      const converted = transfer.logs.some(log => log.status === SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS &&
+        /^[a-f0-9]{64}$/i.test(log.payload?.data?.tx ?? ""));
+      errorMessage = transfer.type === "nevm-to-sys"
+        ? "Check that the receiving address has the required SYSX and native SYS for the conversion fee."
+        : (converted ? "Your SYS conversion is recorded. Do not convert SYS again. " : "") +
+          "If Pali already sent the SYSX burn, use Recover existing burn below. Otherwise, check your SYSX balance, " +
+          `add native SYS to ${nativeFeeTarget(transfer)} for the fee and retry only this SYSX burn.`;
+    } else {
+      errorMessage = `Unable to burn SYSX: ${errorMessage}`;
+    }
     return (
       <>
-        <Alert severity="error" action={<Button onClick={sign}>Retry</Button>}>
-          {transfer.type === "nevm-to-sys" && errorMessage === "INSUFFICIENT_FUNDS"
-            ? "Check that the receiving address has the required SYSX and native SYS for the conversion fee."
-            : `Unable to burn SYSX: ${errorMessage}`}
+        <Alert severity="error" sx={{ overflowWrap: "anywhere" }} action={<Button onClick={sign}>Retry</Button>}>
+          {errorMessage}
         </Alert>
         {transfer.type === "sys-to-nevm" && (
           <Box sx={{ mt: 2 }}>

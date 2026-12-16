@@ -129,10 +129,16 @@ Syscoin transaction ID. The bridge checks the ID against the transfer before
 saving it. If the request is still pending in Pali, wait for the result.
 Only confirm that nothing was sent after checking Pali.
 
-The maximum native SYS amount leaves 0.001 SYS for fees. Spending many small
-inputs can cost more, especially with SHRINCS signatures. Address-only accounts
-need the amount and wallet-paid fees at the selected payment address. Change
-held at other addresses is unavailable to the bridge.
+Max initially sets aside 0.001 SYS. Spending many small inputs can cost more,
+especially with SHRINCS signatures. Before you sign a SYS to SYSX conversion,
+the bridge checks whether your wallet can also pay for the subsequent SYSX
+burn. A sponsor can reserve an output only at that later step.
+
+If the estimate comes up short, add SYS or review a smaller amount in a new
+draft. Address-only accounts need the funds at the selected payment address.
+Fees and available outputs can change between steps. If the conversion already
+went through, check for an existing burn transaction before retrying the SYSX
+burn. You do not need to convert the SYS again.
 
 For an incoming sponsored mint, the sender can submit and monitor the mint to an external recipient
 without connecting that recipient’s wallet. Self-funded mints and later spends of

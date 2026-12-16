@@ -13,13 +13,12 @@ type FeaturePolicy = FeatureFlags & {
   proofSponsorshipMinimumBaseUnits?: string | null;
 };
 
-export const useFeatureFlags = ({ cacheOnly = false } = {}) => {
+export const useFeatureFlags = () => {
   const flags = useQuery<unknown, unknown, FeaturePolicy>(
     "featureFlags",
     () => {
       return fetch(buildApiUrl("/api/flags")).then((res) => res.json());
-    },
-    { enabled: !cacheOnly }
+    }
   );
 
   return {
