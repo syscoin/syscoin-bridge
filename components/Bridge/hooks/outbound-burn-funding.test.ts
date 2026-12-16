@@ -104,8 +104,8 @@ describe("user-paid outbound P2MR burn", () => {
     expect(mockSend).toHaveBeenCalledTimes(7);
   });
 
-  it.each(["mainnet", "testnet"] as const)(
-    "offers a checked smaller SYS draft without an extra funding read or wallet request on %s", async name => {
+  describe.each(["mainnet", "testnet"] as const)("fragmented SYS conversion on %s", name => {
+    const prepare = (amount: string, extra = 0, partial = false) => {
       const net = syscoinUtils.syscoinNetworks[name];
       const test = name === "testnet";
       mockBuilder = new syscoin(null, "https://blockbook.example", net);
@@ -113,30 +113,42 @@ describe("user-paid outbound P2MR burn", () => {
       const address = syscoinUtils.paymentAddressFromCommitment(commitment, net);
       const payout = syscoinUtils.bitcoinjs.address.toOutputScript(address, net);
       const coins = Array.from({ length: 7 }, (_, i) => parent(10 + i, 10000000, payout));
+      if (extra) coins.push(parent(21, extra, payout));
       const status = { chain: test ? "test" : "main", blocks: 100, p2mr: { nextBlockHeight: 101, preparationActive: true,
         genesisHash: test ? "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222"
           : "0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab",
         shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" } };
       mockWallet = { connectedAccount: address, xpubAddress: address, isBitcoinBased: true, isTestnet: test,
         paymentSignatureSuite: "shrincs-sha256-v1", paymentCommitment: commitment };
-      mockSupportsPartialSigning = false;
-      const conversion: ITransfer = { ...transfer, id: name + "-fragmented", amount: "0.699", utxoAssetType: "sys",
+      mockSupportsPartialSigning = partial;
+      const id = [name, amount.replace(".", "-"), extra, partial, mockFundingEnabled].join("-");
+      const conversion: ITransfer = { ...transfer, id, amount, utxoAssetType: "sys",
         status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS, utxoAddress: address, utxoXpub: address };
       const request = jest.spyOn(global, "fetch").mockImplementation(async input => {
         const url = String(input);
         if (url.endsWith("/signing-intent")) return Response.json({ ...conversion, paymentStatus: status });
         if (url.endsWith("/utxo/" + address)) return Response.json(coins.map(coin => ({
-          txid: coin.getId(), vout: 0, value: "10000000", confirmations: 6,
+          txid: coin.getId(), vout: 0, value: coin.outs[0].value.toString(), confirmations: 6,
         })));
         const previous = coins.find(coin => url === "/api/utxo/tx/" + coin.getId());
         if (previous) return Response.json({ hex: previous.toHex() });
         throw new Error("Unexpected request");
       });
       const hook = burnSysHook(conversion) as unknown as { mutationFn(): Promise<unknown> };
+      return { address, conversion, hook, net, request, status };
+    };
+
+    it.each([
+      { entered: "0.699", suggested: "0.6987588", left: 16580, units: "69875880", fee: 16250 },
+      { entered: "0.69892130", suggested: "0.6987588", left: 16580, units: "69875880", fee: 16250 },
+      { entered: "0.69875879", suggested: "0.6987586", left: 16600, units: "69875860", fee: 16270 },
+    ])("offers a checked smaller draft for $entered without another read or prompt", async test => {
+      const { entered, suggested, left, units, fee } = test;
+      const { address, conversion, hook, net, request, status } = prepare(entered);
       const result = await hook.mutationFn().catch(error => error);
       expect(result).toBeInstanceOf(SmallerNativeConversion);
-      expect(result).toMatchObject({ address, suggested: "0.6987588" });
-      expect(conversion.amount).toBe("0.699");
+      expect(result).toMatchObject({ address, suggested });
+      expect(conversion.amount).toBe(entered);
       expect(request).toHaveBeenCalledTimes(2); // signing intent plus one UTXO list
       expect(mockSend).not.toHaveBeenCalled();
       expect(mockPartialSignature).not.toHaveBeenCalled();
@@ -151,8 +163,8 @@ describe("user-paid outbound P2MR burn", () => {
       const change = raw.outs[allocation.n];
       expect(raw.version).toBe(139);
       expect(raw.ins).toHaveLength(7);
-      expect(change.value).toBe(BigInt(16580));
-      expect(allocation.value.toString()).toBe("69875880");
+      expect(change.value).toBe(BigInt(left));
+      expect(allocation.value.toString()).toBe(units);
       request.mockImplementation(async input => {
         if (!String(input).endsWith("/utxo/" + address)) throw new Error("Unexpected request");
         return Response.json([{ txid: raw.getId(), vout: allocation.n, value: change.value.toString(), confirmations: 6,
@@ -164,10 +176,41 @@ describe("user-paid outbound P2MR burn", () => {
       const burn = syscoinUtils.importPsbtFromJson(second, net).psbt;
       expect(burn.version).toBe(141);
       expect(change.value - burn.txOutputs.reduce((sum: bigint, out: { value: bigint }) => sum + out.value, BigInt(0)))
-        .toBe(BigInt(16250));
+        .toBe(BigInt(fee));
       expect(mockSend).not.toHaveBeenCalled();
-    }
-  );
+    });
+
+    it("still checks the wallet burn when a capable wallet has no sponsor", async () => {
+      mockFundingEnabled = false;
+      const { hook } = prepare("0.69892130", 0, true);
+      await expect(hook.mutationFn()).rejects.toMatchObject({ suggested: "0.6987588" });
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { amount: "0.698", extra: 0, sponsored: false, left: 92480 },
+      { amount: "0.6987588", extra: 0, sponsored: false, left: 16580 },
+      { amount: "0.6987586", extra: 0, sponsored: false, left: 16600 },
+      { amount: "0.69892130", extra: 50000, sponsored: false, left: 330 },
+      { amount: "0.69892130", extra: 0, sponsored: true, left: 330 },
+    ])("keeps $amount with $extra extra sats and sponsorship $sponsored", async test => {
+      const { amount, extra, sponsored, left } = test;
+      const { address, hook, net, request } = prepare(amount, extra, sponsored);
+      mockSend.mockResolvedValue({ tx: "28".repeat(32) });
+      await hook.mutationFn();
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const [envelope, selected] = mockSend.mock.calls[0];
+      expect(selected).toBe(address);
+      const { psbt } = syscoinUtils.importPsbtFromJson(envelope, net);
+      expect(psbt.version).toBe(139);
+      expect(psbt.txInputs).toHaveLength(7);
+      const raw = syscoinUtils.bitcoinjs.Transaction.fromBuffer(psbt.data.globalMap.unsignedTx.toBuffer());
+      const allocation = require("syscointx-js").getAllocationsFromTx(raw)[0].values[0];
+      expect(raw.outs[allocation.n].value).toBe(BigInt(left));
+      expect(request.mock.calls.filter(([url]) => String(url).endsWith("/utxo/" + address))).toHaveLength(1);
+      expect(request).toHaveBeenCalledTimes(10); // two intent checks, one UTXO list and seven parents
+    });
+  });
 
   it.each(["verified", "missing suite", "conflicting commitment"])(
     "prices the recipient conversion independently of partial signing (%s)", async scenario => {

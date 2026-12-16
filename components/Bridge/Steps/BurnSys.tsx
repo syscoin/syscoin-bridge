@@ -72,8 +72,8 @@ const BridgeStepBurnSys: React.FC<BurnSysProps> = ({ successStatus, onDraftChang
           <Alert severity="error" action={<Button onClick={sign}>Retry</Button>}>
             {alternative ? (
               <>
-                Both UTXO steps fit {alternative.suggested} SYS at the current fee rate. Review a new
-                draft or add SYS here and retry. The existing transfer stays unchanged.
+                To pay both UTXO fees yourself at the current rate, review a new draft for {alternative.suggested} SYS
+                or add SYS here and retry. The existing transfer stays unchanged.
                 <Button onClick={() => {
                   if (!transfer.nevmAddress || nativeConversionState(transfer.id) !== "ready") return;
                   onDraftChange?.({

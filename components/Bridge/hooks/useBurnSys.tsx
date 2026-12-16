@@ -1,6 +1,7 @@
 import burnSysToSysx from "@contexts/Transfer/functions/burnSysToSysx";
 import { ITransfer } from "@contexts/Transfer/types";
 import { useMutation } from "react-query";
+import { useFeatureFlags } from "./useFeatureFlags";
 import { useSyscoin } from "../context/Syscoin";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { submitNativeConversion } from "../pending-native-conversion";
@@ -9,6 +10,8 @@ import { returnPaymentStatus, verifyTransferSigningIntent } from "../transfer-si
 export const useBurnSys = (transfer: ITransfer) => {
   const syscoinInstance = useSyscoin();
   const wallet = usePaliWalletV2();
+  // Use the funding policy already loaded during selection, without requesting a sponsor.
+  const { isEnabled } = useFeatureFlags({ cacheOnly: true });
   return useMutation(["burnSys", transfer.id], {
     mutationFn: () => submitNativeConversion(transfer.id, async (pending, beforeSend) => {
       const intent = await verifyTransferSigningIntent(transfer);
@@ -21,7 +24,8 @@ export const useBurnSys = (transfer: ITransfer) => {
         intent.utxoXpub,
         intent.utxoAddress,
         returnPaymentStatus(intent, wallet, syscoinInstance.network),
-        intent.nevmAddress
+        intent.nevmAddress,
+        wallet.supportsPartialUtxoSigning && isEnabled("foundationFundingAvailable")
       );
 
       await verifyTransferSigningIntent(intent);
