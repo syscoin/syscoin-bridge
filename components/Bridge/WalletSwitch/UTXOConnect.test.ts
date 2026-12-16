@@ -139,3 +139,30 @@ test.each(["mainnet", "testnet"] as const)("%s fee sponsorship follows the live 
   mockFunded = false;
   expect(render(account, "sysx")).toContain('aria-disabled="true"');
 });
+
+test.each(["mainnet", "testnet"] as const)("%s return fees follow the recipient or its independent fee account", network => {
+  isTestnet = network === "testnet";
+  const paymentCommitment = "24".repeat(32);
+  const recipient = utils.paymentAddressFromCommitment(paymentCommitment, utils.syscoinNetworks[network]);
+  const incoming = { type: "nevm-to-sys" as const, utxoAddress: recipient, utxoXpub: recipient, paymentCommitment };
+  sys = 0;
+  const incomplete = render({ ...incoming, paymentCommitment: undefined });
+  expect(incomplete).toContain("Enter the receiving address and its matching public payment commitment");
+  expect(incomplete).not.toContain("SELECTED");
+  expect(mockBalance).not.toHaveBeenCalled();
+  const html = render(incoming);
+  expect(html).toContain(recipient);
+  expect(html).toContain("Receiving address balance");
+  expect(html).toContain("0.001 SYS to this receiving address");
+  expect(html).not.toContain("to Pali Wallet");
+  expect(mockBalance.mock.calls[0]).toEqual([recipient]);
+
+  const otherPayer = render({ ...incoming, utxoXpub: "xpub" });
+  expect(otherPayer).toContain("0.001 SYS to Pali Wallet");
+  expect(otherPayer).not.toContain("Receiving address balance");
+
+  mockWallet.connectedAccount = "";
+  expect(render(incoming)).toContain("0.001 SYS to this receiving address");
+  mockFunded = true;
+  expect(render(incoming)).not.toContain("Add at least");
+});

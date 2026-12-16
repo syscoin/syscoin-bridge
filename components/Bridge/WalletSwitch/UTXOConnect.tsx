@@ -1,4 +1,4 @@
-import { isP2mrPaymentAddress } from "utils/utxo-account";
+import { isP2mrPaymentAddress, matchesPaymentCommitment } from "utils/utxo-account";
 import { useUtxoBalance } from "utils/balance-hooks";
 import { usePaliWallet, usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
@@ -38,6 +38,10 @@ type UTXOConnectProps = {
 
 const minAmount = MIN_GAS_AMOUNT;
 
+const fundsFromRecipient = (transfer: ITransfer) =>
+  transfer.type === "nevm-to-sys" && transfer.utxoAddress === transfer.utxoXpub &&
+  isP2mrPaymentAddress(transfer.utxoAddress);
+
 type ConnectedUtxoWalletProps = UTXOConnectProps & {
   change: () => void;
 };
@@ -60,6 +64,7 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
   const wallet = usePaliWalletV2();
   const { mobileSelected, mobileState } = wallet;
   const fundingAddress = mobileState?.account?.paymentFundingAddress;
+  const recipientPays = fundsFromRecipient(transfer);
   const addressOnly =
     transfer.type === "sys-to-nevm" &&
     transfer.utxoAddress === transfer.utxoXpub &&
@@ -83,7 +88,7 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
       <Alert severity="warning">
         <Typography variant="body2">
           Add at least {minAmount} SYS to{" "}
-          {addressOnly ? "this address" : "Pali Wallet"} for UTXO fees.
+          {recipientPays ? "this receiving address" : addressOnly ? "this address" : "Pali Wallet"} for UTXO fees.
           Combining many small inputs can cost more.
           {canSponsorSysx && " Or select SYSX to request fee sponsorship."}
         </Typography>
@@ -130,13 +135,14 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
       address={transfer.utxoAddress ?? ""}
       allowChange={allowChange}
       balance={
-        addressOnly ? (
+        addressOnly || recipientPays ? (
           <Box>
-            <Typography variant="body2">Selected address balance</Typography>
+            <Typography variant="body2">{recipientPays ? "Receiving address balance" : "Selected address balance"}</Typography>
             {assetBalance}
             <Typography variant="body2" color="text.secondary">
-              Only this address funds the transfer and wallet-paid fees.
-              Pali may also show change at other addresses.
+              {recipientPays
+                ? "The recipient needs SYS at this address for any mint or conversion fees they pay."
+                : "Only this address funds the transfer and wallet-paid fees. Pali may also show change at other addresses."}
             </Typography>
           </Box>
         ) : (
@@ -225,6 +231,20 @@ const UTXOConnect: React.FC<UTXOConnectProps> = (props) => {
   };
 
   const hasUtxoAddress = Boolean(transfer.utxoAddress);
+
+  if (fundsFromRecipient(transfer)) {
+    const clearRecipient = () => setUtxo({ address: "", xpub: "" });
+    if (!matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment)) {
+      return (
+        <Alert severity="warning">
+          Enter the receiving address and its matching public payment commitment below.
+          <Button onClick={clearRecipient}>Choose another account</Button>
+        </Alert>
+      );
+    }
+    // An external recipient can be selected without connecting its wallet.
+    if (!connectedAccount) return <ConnectedUtxoWallet {...props} change={clearRecipient} />;
+  }
 
   if (!isV2) {
     return <><UTXOConnectV1 {...props} /><PaliMobile /></>;

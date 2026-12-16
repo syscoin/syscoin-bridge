@@ -1,5 +1,6 @@
 import type { IPaliWalletContext } from "@contexts/PaliWallet/Provider";
 import type { TransferType } from "@contexts/Transfer/types";
+import { isP2mrPaymentAddress, matchesPaymentCommitment } from "utils/utxo-account";
 
 export type ConnectValidateDraft = {
   amount?: string;
@@ -8,6 +9,22 @@ export type ConnectValidateDraft = {
   utxoXpub: string;
   paymentCommitment?: string;
   utxoAssetType?: "sys" | "sysx";
+};
+
+export const getDraftUtxoSelection = (
+  direction: TransferType,
+  { utxoAddress, utxoXpub, paymentCommitment }: Partial<ConnectValidateDraft>
+) => {
+  // Outbound drafts omit the public commitment. Confirm the receiving
+  // account again instead of showing an unusable destination after Switch.
+  if (direction === "nevm-to-sys" && isP2mrPaymentAddress(utxoAddress) &&
+      !matchesPaymentCommitment(utxoAddress, paymentCommitment)) return {};
+
+  return {
+    utxoAddress: utxoAddress || undefined,
+    utxoXpub: utxoXpub || undefined,
+    paymentCommitment: direction === "nevm-to-sys" ? paymentCommitment : undefined,
+  };
 };
 
 // A restored draft can still point to a different account from the wallet

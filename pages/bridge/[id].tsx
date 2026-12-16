@@ -22,6 +22,7 @@ import BridgeStepper from "components/Bridge/Stepper";
 import {
   clearConnectValidateDraft,
   type ConnectValidateDraft,
+  getDraftUtxoSelection,
   readConnectValidateDraft,
   writeConnectValidateDraft,
 } from "components/Bridge/connect-validate-draft";
@@ -107,9 +108,7 @@ const createTransfer = (
     version: "v2",
     agreedToTerms: false,
     nevmAddress: draft.nevmAddress || undefined,
-    utxoAddress: draft.utxoAddress || undefined,
-    paymentCommitment: type === "nevm-to-sys" ? draft.paymentCommitment : undefined,
-    utxoXpub: draft.utxoXpub || undefined,
+    ...getDraftUtxoSelection(type, draft),
     utxoAssetType: draft.utxoAssetType,
   };
 };
