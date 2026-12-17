@@ -4,10 +4,57 @@ import { Network, UTXOTransaction, utils as syscoinUtils } from "syscoinjs-lib";
 import { toSyscoinBaseUnits } from "./syscoin-amount";
 import { equalBytes } from "./psbt-prevouts";
 import { isP2mrPaymentAddress } from "./utxo-account";
+import { nevmRecipientBytes } from "./nevm-recipient";
 
 const { bufferUtils, coinSelect } = require("syscointx-js");
 type TxOutput = { script: Uint8Array; value: bigint };
 type Allocation = { assetGuid: string; values: { n: number; value: { toString(): string } }[] };
+
+// The burn builder can silently choose the SYSX-to-SYS format when handed an
+// empty destination. Check the serialized transaction before a signing prompt.
+export function assertOutboundBurnPayload(
+  psbt: ReturnType<typeof syscoinUtils.importPsbtFromJson>["psbt"],
+  transfer: Pick<ITransfer, "nevmAddress" | "amount">
+): number {
+  const raw = syscoinUtils.bitcoinjs.Transaction.fromBuffer(psbt.data.globalMap.unsignedTx.toBuffer());
+  return assertSerializedOutboundBurn(raw, transfer);
+}
+
+export function assertSerializedOutboundBurn(
+  raw: ReturnType<typeof syscoinUtils.bitcoinjs.Transaction.fromBuffer>,
+  transfer: Pick<ITransfer, "nevmAddress" | "amount">
+): number {
+  const recipient = nevmRecipientBytes(transfer.nevmAddress);
+  const { bitcoinjs } = syscoinUtils;
+  const dataIndexes = raw.outs.flatMap((output: TxOutput, index: number) =>
+    output.script[0] === bitcoinjs.opcodes.OP_RETURN ? [index] : []);
+  if (raw.version !== 141 || dataIndexes.length !== 1) {
+    throw new Error("Outbound burn must be a v141 NEVM burn");
+  }
+  if (raw.outs[dataIndexes[0]].value !== BigInt(0)) {
+    throw new Error("Outbound burn outputs do not match this transfer");
+  }
+  const dataIndex = dataIndexes[0];
+  const chunks = bitcoinjs.script.decompile(raw.outs[dataIndex].script);
+  if (chunks?.length !== 2 || chunks[0] !== bitcoinjs.opcodes.OP_RETURN ||
+      !(chunks[1] instanceof Uint8Array)) {
+    throw new Error("Outbound burn payload is invalid");
+  }
+  let burn;
+  try {
+    burn = bufferUtils.deserializeAllocationBurn(Buffer.from(chunks[1]), true);
+  } catch {
+    throw new Error("Outbound burn payload is invalid");
+  }
+  const burned = (burn.allocation as Allocation[]).flatMap(asset =>
+    asset.values.filter(output => output.n === dataIndex)
+      .map(output => ({ asset: String(asset.assetGuid), value: output.value.toString() })));
+  if (Buffer.from(burn.ethaddress).toString("hex") !== recipient.toString("hex") || burned.length !== 1 ||
+      burned[0].asset !== SYSX_ASSET_GUID || burned[0].value !== toSyscoinBaseUnits(transfer.amount)) {
+    throw new Error("Outbound burn amount or recipient does not match this transfer");
+  }
+  return dataIndex;
+}
 
 // The API arbitrates the selected outpoints across browsers. Independently bind
 // the transaction Pali will receive to the amount, recipient, change and fee policy.
@@ -17,18 +64,9 @@ export function assertWalletBurnIntent(envelope: UTXOTransaction, transfer: Pick
   const raw = bitcoinjs.Transaction.fromBuffer(psbt.data.globalMap.unsignedTx.toBuffer());
   const change: Uint8Array = bitcoinjs.address.toOutputScript(transfer.utxoAddress, network);
   const outputs: TxOutput[] = raw.outs;
-  const dataIndex = outputs.findIndex(output => output.script[0] === 0x6a);
-  const chunks = dataIndex < 0 ? null : bitcoinjs.script.decompile(outputs[dataIndex].script);
-  if (raw.version !== 141 || chunks?.length !== 2 || !(chunks[1] instanceof Uint8Array) ||
-      outputs.some((output, index) => index === dataIndex ? output.value !== BigInt(0) : !equalBytes(change, output.script))) {
+  const dataIndex = assertSerializedOutboundBurn(raw, transfer);
+  if (outputs.some((output, index) => index !== dataIndex && !equalBytes(change, output.script))) {
     throw new Error("Wallet burn outputs do not match this transfer");
-  }
-  const burn = bufferUtils.deserializeAllocationBurn(Buffer.from(chunks[1]), true);
-  const burned = (burn.allocation as Allocation[]).flatMap(asset =>
-    asset.values.filter(output => output.n === dataIndex).map(output => ({ asset: String(asset.assetGuid), value: output.value.toString() })));
-  if (burned.length !== 1 || burned[0].asset !== SYSX_ASSET_GUID || burned[0].value !== toSyscoinBaseUnits(transfer.amount) ||
-      "0x" + burn.ethaddress.toString("hex") !== transfer.nevmAddress?.toLowerCase()) {
-    throw new Error("Wallet burn amount or recipient does not match this transfer");
   }
   let inputTotal = BigInt(0);
   const singleAddress = isP2mrPaymentAddress(transfer.utxoXpub);

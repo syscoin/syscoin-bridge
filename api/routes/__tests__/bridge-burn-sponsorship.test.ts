@@ -249,7 +249,9 @@ describe("outbound bridge fee sponsorship at activation", () => {
     });
     const sign = jest.spyOn(methods, "signPreparedUtxo").mockImplementation(async () => {
       fullFork = true;
-      return { txid: knownHash, rawTransaction: "signed fixture" };
+      // The relay gate checks the serialized burn even in this phase-order fixture.
+      return { txid: knownHash, rawTransaction: Buffer.from(
+        paymentPsbt.data.globalMap.unsignedTx.toBuffer()).toString("hex") };
     });
     jest.spyOn(methods, "markSponsorUtxoBroadcasting").mockResolvedValue(undefined);
     const releaseSigned = jest.spyOn(SponsorUtxoReservation, "deleteOne").mockResolvedValue({ acknowledged: true, deletedCount: 1 });

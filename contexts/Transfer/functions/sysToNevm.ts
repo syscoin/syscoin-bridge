@@ -13,6 +13,7 @@ import { getProof } from "bitcoin-proof";
 import { TransactionReceipt } from "web3-core";
 import { captureException } from "@sentry/nextjs";
 import { assertMatchingPaymentAddress } from "utils/utxo-account";
+import { nevmRecipientBytes } from "utils/nevm-recipient";
 
 type SysToNevmStateMachineParams = {
   transfer: ITransfer;
@@ -96,7 +97,7 @@ const runWithSysToNevmStateMachine = async (
         SYSX_ASSET_GUID,
         transfer.utxoAddress!,
         transfer.utxoXpub!,
-        transfer.nevmAddress!.replace(/^0x/g, "")
+        nevmRecipientBytes(transfer.nevmAddress).toString("hex")
       );
       await sendUtxoTransaction(burnSysxTransaction, transfer.utxoXpub)
         .then((burnSysxTransactionReceipt) => {

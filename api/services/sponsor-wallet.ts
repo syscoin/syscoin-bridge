@@ -23,6 +23,8 @@ import { BridgeActivationError, checkBridgeDepositAccount, checkBridgeMintPayout
 import { getConfirmedUtxoBroadcastConflict } from "./sponsor-utxo-conflict";
 import { createShrincsPaymentInputVerifier, type P2mrPaymentInputVerifier } from "./p2mr-payment-signature";
 import { assertMatchingPaymentAddress, isP2mrPaymentAddress } from "utils/utxo-account";
+import { nevmRecipientBytes } from "utils/nevm-recipient";
+import { assertOutboundBurnPayload, assertSerializedOutboundBurn } from "utils/wallet-burn-intent";
 export { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 
 type PaymentStatus = Awaited<ReturnType<typeof getBridgeActivation>>["paymentStatus"];
@@ -479,6 +481,7 @@ export class SponsorWalletService {
       }
       const saved = JSON.parse(existing.transaction.rawData) as UTXOTransaction;
       const savedPsbt = syscoinUtils.importPsbtFromJson(saved, getUtxoNetwork()).psbt;
+      if (transfer.type === "sys-to-nevm") assertOutboundBurnPayload(savedPsbt, transfer);
       this.assertAuthenticatedSponsorFunding(savedPsbt, existing.utxoReservationKey, sponsorAddress);
       return {
         sponsored: true,
@@ -514,6 +517,7 @@ export class SponsorWalletService {
         userUtxos,
         paymentProfile?.paymentStatus
       );
+      if (transfer.type === "sys-to-nevm") assertOutboundBurnPayload(prepared.psbt, transfer);
       const exported = await exportPsbtWithPrevouts(
         prepared.psbt,
         prepared.assets,
@@ -586,6 +590,7 @@ export class SponsorWalletService {
       signedTransaction,
       getUtxoNetwork()
     ).psbt;
+    if (transfer.type === "sys-to-nevm") assertOutboundBurnPayload(canonical, transfer);
     this.assertAuthenticatedSponsorFunding(canonical, placeholder.utxoReservationKey, sponsorAddress);
     this.mergeUserSignatures(
       canonical,
@@ -730,7 +735,9 @@ export class SponsorWalletService {
     const network = getUtxoNetwork();
     if (stored) {
       const psbt = JSON.parse(stored) as UTXOTransaction;
-      const spend = await findWalletBurnSpend(blockbook, syscoinUtils.importPsbtFromJson(psbt, network).psbt)
+      const canonical = syscoinUtils.importPsbtFromJson(psbt, network).psbt;
+      assertOutboundBurnPayload(canonical, transfer);
+      const spend = await findWalletBurnSpend(blockbook, canonical)
         .catch(() => { throw new SponsorNonceRecoveryError("Unable to verify the existing wallet burn. Please retry."); });
       if (spend?.txid) return { ...authorized, txid: spend.txid };
       if (!spend?.conflict) return { ...authorized, psbt };
@@ -740,7 +747,7 @@ export class SponsorWalletService {
       if (released.matchedCount !== 1) throw new SponsorshipInProgressError();
     }
     const walletPsbt = await burnSysx(new syscoin(null, blockbook, network), transfer.amount, SYSX_ASSET_GUID,
-      transfer.utxoAddress!, transfer.utxoXpub!, transfer.nevmAddress!.replace(/^0x/i, ""),
+      transfer.utxoAddress!, transfer.utxoXpub!, nevmRecipientBytes(transfer.nevmAddress).toString("hex"),
       txid => syscoinUtils.fetchBackendRawTx(blockbook, txid), status);
     const encoded = JSON.stringify(walletPsbt);
     const persisted = await SponsorWalletTransactions.updateOne({ ...filter, walletBurnPsbt: { $exists: false } },
@@ -996,12 +1003,9 @@ export class SponsorWalletService {
     try {
       result = await syscoinInstance.assetAllocationBurn(
         {
-          ethaddress: Buffer.from(
-            transfer.type === "sys-to-nevm"
-              ? transfer.nevmAddress!.replace(/^0x/, "")
-              : "",
-            "hex"
-          ),
+          ethaddress: transfer.type === "sys-to-nevm"
+            ? nevmRecipientBytes(transfer.nevmAddress)
+            : Buffer.alloc(0),
         },
         {
           rbf: true,
@@ -1431,6 +1435,20 @@ export class SponsorWalletService {
     transfer: ITransfer
   ) {
     const { rawData: rawTransaction, hash: expectedTxid } = transaction.transaction;
+    if (transaction.action === UTXO_BURN_ACTION && transfer.type === "sys-to-nevm") {
+      try {
+        assertSerializedOutboundBurn(syscoinUtils.bitcoinjs.Transaction.fromHex(rawTransaction), transfer);
+      } catch {
+        if (await this.cancelUnsentOutboundBurn(transaction)) {
+          throw new SponsorUnavailableError("The saved outbound burn has the wrong destination or format. Prepare it again.");
+        }
+        const known = await this.liveSponsorTransaction(expectedTxid);
+        if (known) return known.confirmations > 0;
+        throw new SponsorNonceRecoveryError(
+          `The saved outbound burn ${expectedTxid} has the wrong destination or format. Keep it for reconciliation.`
+        );
+      }
+    }
     // Proof construction and fee signing may have crossed the mint cutoff.
     if (transaction.action === UTXO_MINT_ACTION) await checkBridgeMintPayout(transfer);
     let paymentProfile: SponsorPaymentProfile | undefined;

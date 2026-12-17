@@ -8,7 +8,7 @@ import {
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { isErrorLog } from "utils/transfer-progress";
 import { isP2mrPaymentAddress, matchesPaymentCommitment, isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
-import { isAddress } from "web3-utils";
+import { nevmRecipientBytes } from "utils/nevm-recipient";
 
 export class TransferValidationError extends Error {
   constructor(message: string, readonly status: 400 | 503 = 400) {
@@ -87,10 +87,11 @@ export const assertValidTransferPayload = (transfer: ITransfer): void => {
     "switch",
   ];
   assertValid(statuses.includes(transfer.status), "Invalid transfer status");
-  assertValid(
-    typeof transfer.nevmAddress === "string" && isAddress(transfer.nevmAddress),
-    "Invalid NEVM address"
-  );
+  try {
+    nevmRecipientBytes(transfer.nevmAddress);
+  } catch {
+    throw new TransferValidationError("Invalid NEVM address");
+  }
   assertValid(isValidSyscoinAddress(transfer.utxoAddress), "Invalid UTXO address for this network");
   assertValid(
     transfer.utxoXpub === undefined || transfer.utxoXpub === "" ||

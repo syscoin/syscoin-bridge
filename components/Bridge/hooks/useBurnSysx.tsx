@@ -6,7 +6,8 @@ import burnSysx from "@contexts/Transfer/functions/burnSysx";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { useFeatureFlags } from "./useFeatureFlags";
 import { getBurnSigningIntentOrConfirmedTxid, requestSponsoredUtxo } from "./sponsored-utxo";
-import { assertWalletBurnIntent } from "utils/wallet-burn-intent";
+import { assertOutboundBurnPayload, assertWalletBurnIntent } from "utils/wallet-burn-intent";
+import { utils as syscoinUtils } from "syscoinjs-lib";
 import { submitReturnConversion } from "../pending-native-conversion";
 import { type TransferSigningIntent, returnPaymentStatus, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
@@ -42,6 +43,11 @@ export const useBurnSysx = (transfer: ITransfer) => {
           }
           if (!prepared.psbt) {
             throw new Error("A sponsored SYSX burn is already in progress");
+          }
+
+          if (intent.type === "sys-to-nevm") {
+            const { psbt } = syscoinUtils.importPsbtFromJson(prepared.psbt, syscoinInstance.network);
+            assertOutboundBurnPayload(psbt, intent);
           }
 
           // Recheck the asset account at the current fork height before asking Pali to sign.

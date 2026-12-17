@@ -2,12 +2,13 @@ import * as secp256k1 from "@bitcoinerlab/secp256k1";
 import { afterEach, beforeAll, describe, expect, it, jest } from "@jest/globals";
 import { ECPairFactory } from "ecpair";
 import { syscoin, utils as syscoinUtils } from "syscoinjs-lib";
-import SponsorWalletService, { SponsorNonceRecoveryError } from "../sponsor-wallet";
+import SponsorWalletService, { SponsorNonceRecoveryError, SponsorUnavailableError } from "../sponsor-wallet";
 import { createShrincsPaymentInputVerifier } from "../p2mr-payment-signature";
 import SponsorUtxoReservation from "models/sponsor-utxo-reservation";
 import SponsorWalletTransactions from "models/sponsor-wallet-transactions";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import paymentFixture from "./fixtures/pali-p2mr-sponsored-burn.json";
+import walletBurn from "./fixtures/pali-p2mr-wallet-burn.json";
 
 const ECPair = ECPairFactory(secp256k1);
 const network = syscoinUtils.syscoinNetworks.testnet;
@@ -61,9 +62,14 @@ const makeNativeSponsorFundingPsbt = (listedValue: number, sponsorChange: number
   const userParent = parent(userScript, 15_000, 1);
   const sponsorParent = parent(sponsorScript, 50_000, 2);
   const psbt = new bitcoinjs.Psbt({ network });
+  psbt.setVersion(141);
   psbt.addInput({ hash: userParent.getHash(), index: 0, nonWitnessUtxo: userParent.toBuffer() });
   psbt.addInput({ hash: sponsorParent.getHash(), index: 0, nonWitnessUtxo: sponsorParent.toBuffer() });
+  const burnScript = syscoinUtils.importPsbtFromJson(walletBurn, network).psbt.txOutputs
+    .find((output: { script: Uint8Array }) => output.script[0] === bitcoinjs.opcodes.OP_RETURN)?.script;
+  if (!burnScript) throw new Error("Missing burn fixture payload");
   psbt.addOutput({ script: sponsorScript, value: BigInt(sponsorChange) });
+  psbt.addOutput({ script: burnScript, value: BigInt(0) });
   psbt.addOutput({ script: userScript, value: BigInt(5_000) });
   return {
     psbt,
@@ -119,7 +125,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
       const { psbt, sponsorAddress, sponsorWif, sponsorUtxo } =
         makeNativeSponsorFundingPsbt(listedValue, sponsorChange);
       const service = new SponsorWalletService() as any;
-      const transfer = { id: "parent-value", type: "sys-to-nevm", utxoAddress: "user",
+      const transfer = { id: "parent-value", type: "nevm-to-sys", utxoAddress: "user",
         utxoXpub: "legacy-xpub", nevmAddress: "0x" + "11".repeat(20) };
       jest.spyOn(service, "getExistingUtxoSponsorship").mockResolvedValue(null);
       jest.spyOn(service, "checkSponsoredBurnProfile").mockResolvedValue(undefined);
@@ -188,7 +194,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const clear = jest.spyOn(service, "reconcileConflictedUtxoBroadcast");
     const release = jest.spyOn(SponsorUtxoReservation, "deleteOne");
 
-    await expect(service.finishUtxoSponsorBroadcast(row, { type: "sys-to-nevm" }))
+    await expect(service.finishUtxoSponsorBroadcast(row, { type: "sys-to-nevm", nevmAddress: "0x" + "11".repeat(20), amount: "0.1" }))
       .rejects.toBeInstanceOf(SponsorNonceRecoveryError);
     expect(attempted).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
@@ -210,11 +216,37 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const send = jest.spyOn(syscoinUtils, "sendRawTransaction")
       .mockResolvedValue({ result: row.transaction.hash } as any);
 
-    await expect(service.broadcastPreparedUtxo(row, { type: "sys-to-nevm" }))
+    await expect(service.broadcastPreparedUtxo(row, { type: "sys-to-nevm", nevmAddress: "0x" + "11".repeat(20), amount: "0.1" }))
       .resolves.toBe(false);
     expect(parent).toHaveBeenCalledWith(expect.any(String), sponsorParent.getId(), expect.any(Object));
     expect(attempted).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { problem: "v138", attempted: false },
+    { problem: "v138", attempted: true },
+    { problem: "wrong recipient", attempted: false },
+    { problem: "wrong recipient", attempted: true },
+  ])("does not relay a saved $problem outbound burn (attempted=$attempted)", async ({ problem, attempted }) => {
+    const { row } = signedNativeSponsorFunding(50_000, 49_000);
+    if (problem === "v138") {
+      const legacy = syscoinUtils.bitcoinjs.Transaction.fromHex(row.transaction.rawData);
+      legacy.version = 138;
+      row.transaction.rawData = legacy.toHex();
+      row.transaction.hash = legacy.getId();
+    }
+    row.transaction.broadcastAttempted = attempted;
+    const service = new SponsorWalletService() as any;
+    const cancel = jest.spyOn(service, "cancelUnsentOutboundBurn").mockResolvedValue(!attempted);
+    const live = jest.spyOn(service, "liveSponsorTransaction").mockResolvedValue(undefined);
+    const send = jest.spyOn(syscoinUtils, "sendRawTransaction");
+    const recipient = problem === "wrong recipient" ? "0X" + "22".repeat(20) : "0X" + "11".repeat(20);
+    const result = service.broadcastPreparedUtxo(row, { type: "sys-to-nevm", nevmAddress: recipient, amount: "0.1" });
+    await expect(result).rejects.toBeInstanceOf(attempted ? SponsorNonceRecoveryError : SponsorUnavailableError);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(live).toHaveBeenCalledTimes(attempted ? 1 : 0);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("reconciles an already confirmed exact saved burn despite a missing parent response", async () => {
@@ -226,7 +258,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
       .mockResolvedValue({ txid: row.transaction.hash, confirmations: 1 });
     const send = jest.spyOn(syscoinUtils, "sendRawTransaction");
 
-    await expect(service.broadcastPreparedUtxo(row, { type: "sys-to-nevm" }))
+    await expect(service.broadcastPreparedUtxo(row, { type: "sys-to-nevm", nevmAddress: "0x" + "11".repeat(20), amount: "0.1" }))
       .resolves.toBe(true);
     expect(send).not.toHaveBeenCalled();
   });
@@ -318,7 +350,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
     expect(decode).toHaveBeenCalledTimes(decodes);
   });
 
-  it("prepares an address-funded burn and co-signs Pali's real payment witness", async () => {
+  it.each(["0x", "0X"])("prepares a %s address-funded burn and co-signs Pali's real payment witness", async prefix => {
     const wallet = paliBurn();
     const parents = wallet.data.inputs.map((input: { nonWitnessUtxo: Uint8Array }) =>
       syscoinUtils.bitcoinjs.Transaction.fromBuffer(input.nonWitnessUtxo));
@@ -330,7 +362,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const assetInfo = { assetGuid: "123456", value: "10000000" };
     const user = { ...utxos[userIndex], assetInfo };
     const transfer = { type: "sys-to-nevm", amount: "0.1", utxoXpub: paymentFixture.address,
-      utxoAddress: paymentFixture.address, nevmAddress: "0x" + "11".repeat(20) };
+      utxoAddress: paymentFixture.address, nevmAddress: prefix + "11".repeat(20) };
     const service = new SponsorWalletService() as any;
     const fetchMock = jest.spyOn(global, "fetch").mockImplementation(async (url) => {
       if (String(url).endsWith(`/api/v2/utxo/${paymentFixture.address}?confirmed=true`)) {

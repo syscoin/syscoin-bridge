@@ -10,6 +10,7 @@ import { utils as syscoinUtils } from "syscoinjs-lib";
 import { createShrincsPaymentInputVerifier } from "../p2mr-payment-signature";
 import { SHRINCS_PAYMENT_BASE64 } from "../p2mr-shrincs-worker-bytes";
 import coreVectors from "./fixtures/core-shrincs-0xc4-payments.json";
+import walletBurn from "./fixtures/pali-p2mr-wallet-burn.json";
 
 const { Psbt, Transaction, script, opcodes } = syscoinUtils.bitcoinjs as typeof import("bitcoinjs-lib");
 const network = syscoinUtils.syscoinNetworks.testnet;
@@ -36,7 +37,7 @@ const makeWorker = () => new WebAssembly.Instance(new WebAssembly.Module(
   Uint8Array.from(Buffer.from(SHRINCS_PAYMENT_BASE64, "base64"))
 )).exports as unknown as Worker;
 
-const makePaymentPsbt = () => {
+const makePaymentPsbt = (outbound = false) => {
     // Test-only public seed and synthetic parents; no funds, wallet, signing
     // service, or network. Only the pinned artifact creates this fixture.
     const worker = makeWorker();
@@ -62,7 +63,7 @@ const makePaymentPsbt = () => {
       parent.addOutput(scripts[i], amounts[i]);
     });
     const psbt = new Psbt({ network: syscoinUtils.syscoinNetworks.testnet });
-    psbt.setVersion(2);
+    psbt.setVersion(outbound ? 141 : 2);
     parents.forEach((parent, i) => psbt.addInput({
       hash: parent.getId(),
       index: 0,
@@ -70,6 +71,12 @@ const makePaymentPsbt = () => {
       witnessUtxo: { script: scripts[i], value: amounts[i] },
     }));
     psbt.addOutput({ script: Uint8Array.of(opcodes.OP_TRUE), value: BigInt(105_000) });
+    if (outbound) {
+      const burnScript = syscoinUtils.importPsbtFromJson(walletBurn, network).psbt.txOutputs
+        .find((output: { script: Uint8Array }) => output.script[0] === opcodes.OP_RETURN)?.script;
+      if (!burnScript) throw new Error("Missing burn fixture payload");
+      psbt.addOutput({ script: burnScript, value: BigInt(0) });
+    }
     const unsigned = Transaction.fromBuffer(psbt.data.globalMap.unsignedTx.toBuffer());
     const digest = unsigned.hashForWitnessV1(0, scripts, amounts, Transaction.SIGHASH_DEFAULT, leafHash);
     memory().fill(7, worker.seed_address(), worker.seed_address() + 48);
@@ -168,7 +175,7 @@ describe("sponsored burn payment profiles", () => {
     async (type, scenario) => {
       process.env.IS_TESTNET = "true";
       syscoinUtils.bitcoinjs.initEccLib(secp256k1);
-      const { psbt, witness, sponsor, sponsorAddress, genesis, paymentAddress } = makePaymentPsbt();
+      const { psbt, witness, sponsor, sponsorAddress, genesis, paymentAddress } = makePaymentPsbt(type === "sys-to-nevm");
       const user = psbt.clone();
       user.updateInput(0, { finalScriptWitness: serializeWitness(witness) });
       const toJson = (value: typeof psbt) => ({ psbt: value.toBase64(), assets: "[]" });
@@ -224,7 +231,8 @@ describe("sponsored burn payment profiles", () => {
         return { result: signed.getId() };
       });
       const result = service.submitSponsoredUtxoBurn({ id: "fixture", type,
-        utxoAddress: paymentAddress, utxoXpub: paymentAddress }, toJson(user));
+        utxoAddress: paymentAddress, utxoXpub: paymentAddress,
+        ...(type === "sys-to-nevm" ? { nevmAddress: "0X" + "11".repeat(20), amount: "0.1" } : {}) }, toJson(user));
       if (scenario === "accepted") {
         await expect(result).resolves.toMatchObject({ sponsored: true, status: "pending" });
         expect(savedHash).toMatch(/^[0-9a-f]{64}$/);
@@ -264,7 +272,7 @@ describe("sponsored burn payment profiles", () => {
     async (type, scenario) => {
       process.env.IS_TESTNET = "true";
       syscoinUtils.bitcoinjs.initEccLib(secp256k1);
-      const { psbt, witness, sponsor, genesis, paymentAddress } = makePaymentPsbt();
+      const { psbt, witness, sponsor, genesis, paymentAddress } = makePaymentPsbt(type === "sys-to-nevm");
       psbt.updateInput(0, { finalScriptWitness: serializeWitness(witness) });
       const fee = psbt.txInputs[1];
       const sponsorKey = `${Buffer.from(fee.hash).reverse().toString("hex")}:${fee.index}`;
@@ -294,7 +302,8 @@ describe("sponsored burn payment profiles", () => {
       jest.spyOn(service, "markSponsorUtxoBroadcasting").mockResolvedValue(undefined);
       const send = jest.spyOn(syscoinUtils, "sendRawTransaction").mockRejectedValue(new Error("unexpected relay"));
       const result = service.reconcileSubmittedUtxo({ id: "saved", type,
-        utxoAddress: paymentAddress, utxoXpub: paymentAddress }, signed.txid);
+        utxoAddress: paymentAddress, utxoXpub: paymentAddress,
+        ...(type === "sys-to-nevm" ? { nevmAddress: "0X" + "11".repeat(20), amount: "0.1" } : {}) }, signed.txid);
       if (confirmed) {
         await expect(result).resolves.toEqual({ sponsored: true, status: "success", txid: signed.txid });
         expect(promote).toHaveBeenCalledWith(record, signed.txid);

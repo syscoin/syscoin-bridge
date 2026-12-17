@@ -137,7 +137,7 @@ describe("user-paid outbound P2MR burn", () => {
       mockSupportsPartialSigning = partial;
       const id = [name, amount.replace(".", "-"), values.join("-"), partial, mockFundingEnabled,
         ...(asset ? [asset.guid, asset.sats] : [])].join("-");
-      const conversion: ITransfer = { ...transfer, id, amount, utxoAssetType: "sys",
+      const conversion: ITransfer = { ...transfer, id, amount, nevmAddress: "0X" + "11".repeat(20), utxoAssetType: "sys",
         status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS, utxoAddress: address, utxoXpub: address };
       const request = jest.spyOn(global, "fetch").mockImplementation(async input => {
         const url = String(input);
@@ -429,7 +429,7 @@ describe("user-paid outbound P2MR burn", () => {
           return Response.json({ sponsored: false, userFundingAuthorized: true, psbt });
         }
         if (crossesFork && actions.length === 1) {
-          return Response.json({ sponsored: true, status: "signature-required", psbt: { psbt: "pre-fork", assets: "[]" } });
+          return Response.json({ sponsored: true, status: "signature-required", psbt: walletBurn });
         }
         return Response.json({ sponsored: false, reason: "Foundation fee funds unavailable" });
       }
@@ -471,7 +471,7 @@ describe("user-paid outbound P2MR burn", () => {
       const body = JSON.parse(String(init?.body));
       actions.push(body.action);
       if (body.action === "prepare-burn") return Response.json({
-        sponsored: true, status: "signature-required", psbt: { psbt: "prepared", assets: "[]" },
+        sponsored: true, status: "signature-required", psbt: walletBurn,
       });
       expect(body.transaction).toEqual({ psbt: "signed-payment-input", assets: "[]" });
       return Response.json({ sponsored: true, status: "pending", txid });
@@ -479,7 +479,7 @@ describe("user-paid outbound P2MR burn", () => {
     mockPartialSignature.mockResolvedValue({ psbt: "signed-payment-input", assets: "[]" } as never);
     await expect(run()).resolves.toBe(txid);
     expect(actions).toEqual(["prepare-burn", "submit-burn"]);
-    expect(mockPartialSignature).toHaveBeenCalledWith({ psbt: "prepared", assets: "[]" }, account);
+    expect(mockPartialSignature).toHaveBeenCalledWith(walletBurn, account);
     expect(mockSend).not.toHaveBeenCalled();
   });
 
@@ -495,7 +495,7 @@ describe("user-paid outbound P2MR burn", () => {
       const originalTxid = "42".repeat(32);
       const actions: string[] = [];
       let broadcast = false;
-      const prepared = { psbt: "sponsored", assets: "[]" };
+      const prepared = walletBurn;
       mockPartialSignature.mockResolvedValue({ psbt: "signed", assets: "[]" } as never);
       jest.spyOn(global, "fetch").mockImplementation(async (url, init) => {
         if (String(url).endsWith("/signing-intent")) return Response.json({ ...transfer, bridgeRequiresP2MR: true });
