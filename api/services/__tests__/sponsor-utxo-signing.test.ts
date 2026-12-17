@@ -228,6 +228,8 @@ describe("mixed-owner sponsored PSBT signing", () => {
     { problem: "v138", attempted: true },
     { problem: "wrong recipient", attempted: false },
     { problem: "wrong recipient", attempted: true },
+    { problem: "zero recipient", attempted: false },
+    { problem: "zero recipient", attempted: true },
   ])("does not relay a saved $problem outbound burn (attempted=$attempted)", async ({ problem, attempted }) => {
     const { row } = signedNativeSponsorFunding(50_000, 49_000);
     if (problem === "v138") {
@@ -241,7 +243,8 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const cancel = jest.spyOn(service, "cancelUnsentOutboundBurn").mockResolvedValue(!attempted);
     const live = jest.spyOn(service, "liveSponsorTransaction").mockResolvedValue(undefined);
     const send = jest.spyOn(syscoinUtils, "sendRawTransaction");
-    const recipient = problem === "wrong recipient" ? "0X" + "22".repeat(20) : "0X" + "11".repeat(20);
+    const recipient = problem === "wrong recipient" ? "0X" + "22".repeat(20) :
+      problem === "zero recipient" ? "0X" + "00".repeat(20) : "0X" + "11".repeat(20);
     const result = service.broadcastPreparedUtxo(row, { type: "sys-to-nevm", nevmAddress: recipient, amount: "0.1" });
     await expect(result).rejects.toBeInstanceOf(attempted ? SponsorNonceRecoveryError : SponsorUnavailableError);
     expect(cancel).toHaveBeenCalledTimes(1);

@@ -22,6 +22,8 @@ it.each(["mainnet", "testnet"] as const)("checks v141 and the exact recipient be
     .toThrow("amount or recipient");
   expect(() => assertOutboundBurnPayload(psbt, { ...intent, nevmAddress: "0X" + "11".repeat(19) }))
     .toThrow("Invalid NEVM address");
+  expect(() => assertOutboundBurnPayload(psbt, { ...intent, nevmAddress: "0X" + "00".repeat(20) }))
+    .toThrow("Invalid NEVM address");
   const altered = new utils.bitcoinjs.Psbt({ network: utils.syscoinNetworks[name] });
   altered.setVersion(138);
   psbt.txInputs.forEach((input: any, index: number) => altered.addInput({ ...input, ...psbt.data.inputs[index] }));

@@ -45,7 +45,8 @@ describe("client transfer validation", () => {
   it("accepts a valid uppercase NEVM prefix and rejects malformed recipient bytes", () => {
     expect(() => assertValidTransferPayload({ ...transfer, nevmAddress: "0X" + "11".repeat(20) }))
       .not.toThrow();
-    for (const nevmAddress of ["0X" + "11".repeat(19), "0X" + "11".repeat(20) + "a",
+    for (const nevmAddress of ["0x" + "00".repeat(20), "0X" + "00".repeat(20),
+      "0X" + "11".repeat(19), "0X" + "11".repeat(20) + "a",
       "0X" + "11".repeat(19) + "zz", "11".repeat(20)]) {
       expect(() => assertValidTransferPayload({ ...transfer, nevmAddress }))
         .toThrow("Invalid NEVM address");
