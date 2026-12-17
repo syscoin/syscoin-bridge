@@ -1182,12 +1182,15 @@ describe("SponsorWalletService", () => {
         status: "pending",
         reservationOwner: "owner",
         reservationExpiresAt: expires,
+        utxoReservationKey: "sponsor-txid:0",
         transaction: {
           rawData: JSON.stringify({ psbt: "canonical", assets: "[]" }),
         },
       });
 
-      const service = new SponsorWalletService();
+      const service = new SponsorWalletService() as any;
+      jest.spyOn(service, "assertAuthenticatedSponsorFunding").mockImplementation(() => {});
+      (syscoinUtils.importPsbtFromJson as jest.Mock<any>).mockReturnValue({ psbt: {} });
       await expect(
         service.prepareSponsoredUtxoBurn(transfer)
       ).resolves.toEqual({
@@ -1225,6 +1228,7 @@ describe("SponsorWalletService", () => {
       jest
         .spyOn(service, "buildSponsoredBurn")
         .mockResolvedValue({ psbt: {}, assets: [] });
+      jest.spyOn(service, "assertAuthenticatedSponsorFunding").mockImplementation(() => {});
       const fingerprint = jest.spyOn(service, "getUserInputFingerprint");
       mockExportPsbtWithPrevouts.mockResolvedValue(exported);
       const store = jest
@@ -1294,6 +1298,7 @@ describe("SponsorWalletService", () => {
       jest
         .spyOn(service, "validatePreparedUserSignatures")
         .mockImplementation(() => order.push("validate"));
+      jest.spyOn(service, "assertAuthenticatedSponsorFunding").mockImplementation(() => {});
       jest.spyOn(service, "getUserInputFingerprint").mockReturnValue("fingerprint");
       jest.spyOn(service, "claimSponsoredBurnSubmission").mockResolvedValue(placeholder);
       const reserve = jest

@@ -474,10 +474,16 @@ export class SponsorWalletService {
     const { sponsorAddress, sponsorWif } = this.getUtxoSponsorConfig();
     if (existing?.transaction?.rawData && this.hasLiveReservation(existing)) {
       assertPreparedSponsorProfile(paymentProfile, existing.transaction.p2mrPaymentSuite);
+      if (!existing.utxoReservationKey) {
+        throw new SponsorNonceRecoveryError("Saved sponsored burn is missing its fee input reservation");
+      }
+      const saved = JSON.parse(existing.transaction.rawData) as UTXOTransaction;
+      const savedPsbt = syscoinUtils.importPsbtFromJson(saved, getUtxoNetwork()).psbt;
+      this.assertAuthenticatedSponsorFunding(savedPsbt, existing.utxoReservationKey, sponsorAddress);
       return {
         sponsored: true,
         status: "signature-required",
-        psbt: JSON.parse(existing.transaction.rawData) as UTXOTransaction,
+        psbt: saved,
       };
     }
 
@@ -514,6 +520,7 @@ export class SponsorWalletService {
         (txid) =>
           syscoinUtils.fetchBackendRawTx(getUtxoBlockbookUrl(), txid)
       );
+      this.assertAuthenticatedSponsorFunding(prepared.psbt, sponsorKey, sponsorAddress);
       assertPreparedSponsorProfile(await this.checkSponsoredBurnProfile(transfer), paymentProfile?.suite);
       await this.storePreparedUtxoBurn(
         placeholder,
@@ -579,6 +586,7 @@ export class SponsorWalletService {
       signedTransaction,
       getUtxoNetwork()
     ).psbt;
+    this.assertAuthenticatedSponsorFunding(canonical, placeholder.utxoReservationKey, sponsorAddress);
     this.mergeUserSignatures(
       canonical,
       signed,
@@ -1068,6 +1076,40 @@ export class SponsorWalletService {
       throw new SponsorUnavailableError(
         "SYSX inputs contain native SYS and must use the user-funded path"
       );
+    }
+  }
+
+  private assertAuthenticatedSponsorFunding(psbt: any, sponsorKey: string, sponsorAddress: string) {
+    const { Transaction, address } = syscoinUtils.bitcoinjs;
+    const sponsorScript = address.toOutputScript(sponsorAddress, getUtxoNetwork());
+    const sponsorIndexes = psbt.txInputs.flatMap((input: any, index: number) =>
+      this.psbtInputKey(input) === sponsorKey ? [index] : []);
+    if (sponsorIndexes.length !== 1) {
+      throw new SponsorUnavailableError("Sponsored burn must use exactly one reserved fee input");
+    }
+
+    const index = sponsorIndexes[0];
+    const input = psbt.txInputs[index];
+    const metadata = psbt.data.inputs[index];
+    if (!metadata?.nonWitnessUtxo) {
+      throw new SponsorUnavailableError("Sponsored burn fee parent is missing");
+    }
+    const parent = Transaction.fromBuffer(metadata.nonWitnessUtxo);
+    const output = parent.outs[input.index];
+    if (!output || !Buffer.from(parent.getHash()).equals(input.hash) ||
+        !Buffer.from(output.script).equals(sponsorScript) ||
+        (metadata.witnessUtxo && (output.value !== metadata.witnessUtxo.value ||
+          !Buffer.from(output.script).equals(metadata.witnessUtxo.script)))) {
+      throw new SponsorUnavailableError("Sponsored burn fee input does not match its parent");
+    }
+
+    const sponsorOutputSats = psbt.txOutputs.reduce((total: bigint, txOutput: any) =>
+      Buffer.from(txOutput.script).equals(sponsorScript)
+        ? total + BigInt(txOutput.value)
+        : total, BigInt(0));
+    // The listing is only a selector; the txid-bound parent fixes what the fee input contributes.
+    if (sponsorOutputSats > BigInt(output.value)) {
+      throw new SponsorUnavailableError("SYSX inputs contain native SYS and must use the user-funded path");
     }
   }
 

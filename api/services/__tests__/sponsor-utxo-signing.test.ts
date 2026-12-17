@@ -5,6 +5,7 @@ import { syscoin, utils as syscoinUtils } from "syscoinjs-lib";
 import SponsorWalletService from "../sponsor-wallet";
 import { createShrincsPaymentInputVerifier } from "../p2mr-payment-signature";
 import SponsorUtxoReservation from "models/sponsor-utxo-reservation";
+import SponsorWalletTransactions from "models/sponsor-wallet-transactions";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import paymentFixture from "./fixtures/pali-p2mr-sponsored-burn.json";
 
@@ -44,11 +45,113 @@ const makePartiallySignedPsbt = () => {
   return { psbt, sponsor };
 };
 
+const makeNativeSponsorFundingPsbt = (listedValue: number, sponsorChange: number) => {
+  const { bitcoinjs } = syscoinUtils;
+  const sponsor = ECPair.fromPrivateKey(Uint8Array.from(Buffer.alloc(32, 2)), { network });
+  const user = ECPair.fromPrivateKey(Uint8Array.from(Buffer.alloc(32, 1)), { network });
+  const sponsorAddress = bitcoinjs.payments.p2pkh({ pubkey: sponsor.publicKey, network }).address!;
+  const sponsorScript = bitcoinjs.address.toOutputScript(sponsorAddress, network);
+  const userScript = bitcoinjs.payments.p2pkh({ pubkey: user.publicKey, network }).output!;
+  const parent = (script: Uint8Array, amount: number, tag: number) => {
+    const tx = new bitcoinjs.Transaction();
+    tx.addInput(Buffer.alloc(32, tag), 0);
+    tx.addOutput(script, BigInt(amount));
+    return tx;
+  };
+  const userParent = parent(userScript, 15_000, 1);
+  const sponsorParent = parent(sponsorScript, 50_000, 2);
+  const psbt = new bitcoinjs.Psbt({ network });
+  psbt.addInput({ hash: userParent.getHash(), index: 0, nonWitnessUtxo: userParent.toBuffer() });
+  psbt.addInput({ hash: sponsorParent.getHash(), index: 0, nonWitnessUtxo: sponsorParent.toBuffer() });
+  psbt.addOutput({ script: sponsorScript, value: BigInt(sponsorChange) });
+  psbt.addOutput({ script: userScript, value: BigInt(5_000) });
+  return {
+    psbt,
+    sponsorAddress,
+    sponsorWif: sponsor.toWIF(),
+    sponsorUtxo: { txid: sponsorParent.getId(), vout: 0, value: String(listedValue) },
+    sponsorKey: `${sponsorParent.getId()}:0`,
+  };
+};
+
 describe("mixed-owner sponsored PSBT signing", () => {
   afterEach(() => { jest.restoreAllMocks(); });
   beforeAll(() => {
     process.env.IS_TESTNET = "true";
     syscoinUtils.bitcoinjs.initEccLib(secp256k1);
+  });
+
+  it.each([
+    { listedValue: 60_000, sponsorChange: 59_000, allowed: false },
+    { listedValue: 50_000, sponsorChange: 49_000, allowed: true },
+  ])("caps sponsor change by the txid-bound parent, not the listing ($allowed)",
+    ({ listedValue, sponsorChange, allowed }) => {
+      const { psbt, sponsorAddress, sponsorKey } = makeNativeSponsorFundingPsbt(listedValue, sponsorChange);
+      const service = new SponsorWalletService() as any;
+      const check = () => service.assertAuthenticatedSponsorFunding(psbt, sponsorKey, sponsorAddress);
+      if (allowed) expect(check).not.toThrow();
+      else expect(check).toThrow("must use the user-funded path");
+    });
+
+  it.each([
+    { listedValue: 60_000, sponsorChange: 59_000, allowed: false },
+    { listedValue: 50_000, sponsorChange: 49_000, allowed: true },
+  ])("checks the authenticated fee amount before offering a fresh burn ($allowed)",
+    async ({ listedValue, sponsorChange, allowed }) => {
+      const { psbt, sponsorAddress, sponsorWif, sponsorUtxo } =
+        makeNativeSponsorFundingPsbt(listedValue, sponsorChange);
+      const service = new SponsorWalletService() as any;
+      const transfer = { id: "parent-value", type: "sys-to-nevm", utxoAddress: "user",
+        utxoXpub: "legacy-xpub", nevmAddress: "0x" + "11".repeat(20) };
+      jest.spyOn(service, "getExistingUtxoSponsorship").mockResolvedValue(null);
+      jest.spyOn(service, "checkSponsoredBurnProfile").mockResolvedValue(undefined);
+      jest.spyOn(service, "getUtxoSponsorConfig").mockReturnValue({ sponsorAddress, sponsorWif });
+      jest.spyOn(service, "getEligibleBurnInputs").mockResolvedValue([]);
+      jest.spyOn(service, "claimUtxoSponsorPlaceholder").mockResolvedValue({ transaction: {} });
+      jest.spyOn(service, "selectPreparedSponsorUtxo").mockResolvedValue(sponsorUtxo);
+      jest.spyOn(service, "buildSponsoredBurn").mockResolvedValue({ psbt, assets: [] });
+      const store = jest.spyOn(service, "storePreparedUtxoBurn").mockResolvedValue(undefined);
+      jest.spyOn(service, "failSponsorReservation").mockResolvedValue(undefined);
+
+      const prepared = service.prepareSponsoredUtxoBurn(transfer);
+      if (allowed) {
+        await expect(prepared).resolves.toMatchObject({ status: "signature-required" });
+        expect(store).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(prepared).rejects.toThrow("must use the user-funded path");
+        expect(store).not.toHaveBeenCalled();
+      }
+    });
+
+  it("checks an older saved preparation before returning it to the wallet", async () => {
+    const { psbt, sponsorAddress, sponsorWif, sponsorKey } = makeNativeSponsorFundingPsbt(60_000, 59_000);
+    const service = new SponsorWalletService() as any;
+    const saved = syscoinUtils.exportPsbtToJson(psbt, []);
+    jest.spyOn(service, "getExistingUtxoSponsorship").mockResolvedValue({
+      status: "pending", utxoReservationKey: sponsorKey, transaction: { rawData: JSON.stringify(saved) },
+      reservationOwner: "owner", reservationExpiresAt: new Date(Date.now() + 60_000),
+    });
+    jest.spyOn(service, "checkSponsoredBurnProfile").mockResolvedValue(undefined);
+    jest.spyOn(service, "getUtxoSponsorConfig").mockReturnValue({ sponsorAddress, sponsorWif });
+    await expect(service.prepareSponsoredUtxoBurn({ id: "saved", utxoAddress: "user",
+      utxoXpub: "legacy-xpub", nevmAddress: "0x" + "11".repeat(20) }))
+      .rejects.toThrow("must use the user-funded path");
+  });
+
+  it("checks a legacy canonical preparation again before sponsor signing", async () => {
+    const { psbt, sponsorAddress, sponsorWif, sponsorKey } = makeNativeSponsorFundingPsbt(60_000, 59_000);
+    const service = new SponsorWalletService() as any;
+    const saved = syscoinUtils.exportPsbtToJson(psbt, []);
+    jest.spyOn(SponsorWalletTransactions, "findOne").mockResolvedValue({
+      status: "pending", utxoReservationKey: sponsorKey, transaction: { rawData: JSON.stringify(saved) },
+      reservationOwner: "owner", reservationExpiresAt: new Date(Date.now() + 60_000),
+    } as any);
+    jest.spyOn(service, "checkSponsoredBurnProfile").mockResolvedValue(undefined);
+    jest.spyOn(service, "getUtxoSponsorConfig").mockReturnValue({ sponsorAddress, sponsorWif });
+    const sign = jest.spyOn(service, "signPreparedUtxo");
+    await expect(service.submitSponsoredUtxoBurn({ id: "saved" }, saved))
+      .rejects.toThrow("must use the user-funded path");
+    expect(sign).not.toHaveBeenCalled();
   });
 
   it.each([true, false, "mismatch", "invalid"] as const)("sizes both sponsor paths from the configured P2PKH key (%s)", async mode => {
@@ -179,6 +282,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const prepared = await exportPsbtWithPrevouts(built.psbt, built.assets, async (id) =>
       parents.find((tx: any) => tx.getId() === id)?.toHex());
     const canonical = syscoinUtils.importPsbtFromJson(prepared, network).psbt;
+    service.assertAuthenticatedSponsorFunding(canonical, sponsorKey, sponsorAddress);
     service.checkSponsoredPaymentParents(canonical, sponsorKey, sponsorAddress, paymentFixture.address);
     service.mergeUserSignatures(canonical, wallet, sponsorKey);
     service.validatePreparedUserSignatures(canonical, sponsorKey, shaPayment);
