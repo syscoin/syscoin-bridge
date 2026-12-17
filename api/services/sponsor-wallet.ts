@@ -1458,6 +1458,18 @@ export class SponsorWalletService {
       );
     }
     this.verifySubmittedUtxo(transaction, transaction.utxoReservationKey ?? "");
+    if (transaction.action === UTXO_BURN_ACTION) {
+      try {
+        await this.assertSignedSponsorFunding(transaction);
+      } catch {
+        // A signed attempt may already be in the mempool despite a lost send reply.
+        const known = await this.liveSponsorTransaction(expectedTxid);
+        if (known) return known.confirmations > 0;
+        throw new SponsorNonceRecoveryError(
+          `Cannot verify the fee parent of saved sponsored burn ${expectedTxid}. Keep its signed attempt for reconciliation.`
+        );
+      }
+    }
     if (transfer.type === "sys-to-nevm") {
       // Fence the first possible send against cancellation on another worker.
       const attempt = await SponsorWalletTransactions.updateOne(
@@ -1491,6 +1503,35 @@ export class SponsorWalletService {
       return known.confirmations > 0;
     }
     return false;
+  }
+
+  private async assertSignedSponsorFunding(transaction: ISponsorWalletTransaction) {
+    const { Transaction } = syscoinUtils.bitcoinjs;
+    const sponsorKey = transaction.utxoReservationKey;
+    const sponsorAddress = transaction.walletId || process.env.UTXO_SPONSOR_ADDRESS;
+    if (!sponsorKey || !sponsorAddress) throw new Error("Missing saved sponsor fee identity");
+    const signed = Transaction.fromHex(transaction.transaction.rawData);
+    const sponsorIndexes = signed.ins.flatMap((input: { hash: Uint8Array; index: number }, index: number) =>
+      this.psbtInputKey(input) === sponsorKey ? [index] : []);
+    if (sponsorIndexes.length !== 1) throw new Error("Invalid saved sponsor fee input");
+    const sponsorIndex = sponsorIndexes[0];
+    const txid = this.psbtInputKey(signed.ins[sponsorIndex]).split(":")[0];
+    // The installed SDK supports a bounded transport even though its declaration lists two arguments.
+    const fetchRaw = syscoinUtils.fetchBackendRawTx as unknown as (
+      blockbook: string, txid: string, transport: { fetch: typeof globalThis.fetch; signal: AbortSignal }
+    ) => Promise<{ hex?: string } | null>;
+    const response = await fetchRaw(getUtxoBlockbookUrl(), txid, {
+      fetch: globalThis.fetch,
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (typeof response?.hex !== "string") throw new Error("Saved sponsor fee parent is unavailable");
+    const parent = Transaction.fromHex(response.hex);
+    this.assertAuthenticatedSponsorFunding({
+      txInputs: signed.ins,
+      txOutputs: signed.outs,
+      data: { inputs: signed.ins.map((_: unknown, index: number) =>
+        index === sponsorIndex ? { nonWitnessUtxo: parent.toBuffer() } : {}) },
+    }, sponsorKey, sponsorAddress);
   }
 
   private verifySubmittedUtxo(transaction: ISponsorWalletTransaction, feeKey: string) {
@@ -1621,7 +1662,8 @@ export class SponsorWalletService {
     try {
       confirmed = await this.broadcastPreparedUtxo(transaction, transfer);
     } catch (error) {
-      if (error instanceof BridgeActivationError || error instanceof SponsorUnavailableError) throw error;
+      if (error instanceof BridgeActivationError || error instanceof SponsorUnavailableError ||
+          error instanceof SponsorNonceRecoveryError) throw error;
       if (await this.reconcileConflictedUtxoBroadcast(transaction)) {
         throw new SponsorUnavailableError("A confirmed transaction conflicts with the sponsored transaction");
       }

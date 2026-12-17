@@ -16,7 +16,7 @@ suite("durable sponsored UTXO submission", () => {
   const network = utils.syscoinNetworks.testnet;
   const transfer = { id: "fee-lifecycle", type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYSX,
     utxoAddress: payment.address, utxoXpub: payment.address, nevmAddress: "0x" + "11".repeat(20), amount: "0.1" } as ITransfer;
-  let hash: string, raw: string, feeKey: string;
+  let hash: string, raw: string, feeKey: string, feeAddress: string, feeParentHex: string;
   const originalNetwork = process.env.IS_TESTNET;
   beforeAll(async () => {
     process.env.IS_TESTNET = "true";
@@ -24,9 +24,13 @@ suite("durable sponsored UTXO submission", () => {
     await Promise.all([SponsorWalletTransactions.init(), SponsorUtxoReservation.init()]);
     const psbt = utils.importPsbtFromJson({ psbt: payment.psbt, assets: "[]" }, network).psbt;
     const fee = utils.bitcoinjs.ECPair.fromPrivateKey(Buffer.alloc(32, 2), { network });
+    feeAddress = utils.bitcoinjs.payments.p2wpkh({ pubkey: fee.publicKey, network }).address!;
     const tx = (await utils.signWithWIF(psbt, fee.toWIF(), network)).extractTransaction();
     const input = tx.ins.find((item: { witness: Uint8Array[] }) => item.witness.length === 2)!;
     feeKey = Buffer.from(input.hash).reverse().toString("hex") + ":" + input.index;
+    const feeIndex = psbt.txInputs.findIndex((item: { hash: Uint8Array; index: number }) =>
+      Buffer.from(item.hash).reverse().toString("hex") + ":" + item.index === feeKey);
+    feeParentHex = utils.bitcoinjs.Transaction.fromBuffer(psbt.data.inputs[feeIndex].nonWitnessUtxo!).toHex();
     hash = tx.getId();
     raw = tx.toHex();
   });
@@ -43,7 +47,7 @@ suite("durable sponsored UTXO submission", () => {
   const setup = async (committed = false) => {
     const [txid, vout] = feeKey.split(":");
     const row = await SponsorWalletTransactions.create({
-      transferId: transfer.id, action: "burn-sysx", status: "pending", walletId: "fee-wallet",
+      transferId: transfer.id, action: "burn-sysx", status: "pending", walletId: feeAddress,
       ...(!committed && { reservationOwner: "owner", utxoReservationKey: feeKey, reservationPhase: "broadcasting" }),
       transaction: { hash, rawData: raw, p2mrPaymentSuite: "shrincs-sha256-v1", broadcastAttempted: !committed ? false : true, confirmedHash: "" },
     });
@@ -56,6 +60,9 @@ suite("durable sponsored UTXO submission", () => {
     let chain: "missing" | "mempool" | "mined" | "orphan" | "unavailable" = "missing";
     jest.spyOn(global, "fetch").mockImplementation(async request => {
       const url = String(request);
+      if (new URL(url).pathname.endsWith("/api/v2/tx/" + feeKey.split(":")[0])) {
+        return Response.json({ hex: feeParentHex });
+      }
       if (new URL(url).pathname.endsWith("/api/v2/tx-specific/" + hash)) {
         if (chain === "unavailable") throw new Error("Core RPC unavailable");
         if (chain === "missing") return Response.json({ error: "Transaction '" + hash + "' not found" }, { status: 404 });
