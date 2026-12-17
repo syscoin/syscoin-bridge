@@ -173,9 +173,14 @@ describe("sponsored burn payment profiles", () => {
       user.updateInput(0, { finalScriptWitness: serializeWitness(witness) });
       const toJson = (value: typeof psbt) => ({ psbt: value.toBase64(), assets: "[]" });
       const fee = psbt.txInputs[1];
-      const sponsorKey = `${Buffer.from(fee.hash).reverse().toString("hex")}:${fee.index}`;
+      const feeTxid = Buffer.from(fee.hash).reverse().toString("hex");
+      const sponsorKey = `${feeTxid}:${fee.index}`;
+      const feeParent = Transaction.fromBuffer(psbt.data.inputs[1].nonWitnessUtxo!);
       let reads = 0;
-      jest.spyOn(global, "fetch").mockImplementation(async () => {
+      jest.spyOn(global, "fetch").mockImplementation(async request => {
+        if (String(request).includes(`/api/v2/tx/${feeTxid}`)) {
+          return Response.json({ hex: feeParent.toHex() });
+        }
         reads++;
         const gone = scenario === "before-fee-signing" && reads === 2 || scenario === "before-relay" && reads === 4;
         return Response.json({
@@ -187,6 +192,7 @@ describe("sponsored burn payment profiles", () => {
         });
       });
       const placeholder = { _id: "fixture", action: "burn-sysx", reservationOwner: "synthetic",
+        walletId: sponsorAddress,
         reservationExpiresAt: new Date(Date.now() + 60_000), utxoReservationKey: sponsorKey,
         transaction: { rawData: JSON.stringify(toJson(psbt)), p2mrPaymentSuite: "shrincs-sha256-v1" } };
       jest.spyOn(SponsorWalletTransactions, "findOne").mockResolvedValue(placeholder as any);
