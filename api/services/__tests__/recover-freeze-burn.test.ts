@@ -1,3 +1,4 @@
+import { historicalFreeze, historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import Web3 from "web3";
 import { utils as syscoinUtils } from "syscoinjs-lib";
@@ -42,13 +43,13 @@ const transfer: ITransfer = {
 };
 const freeze = () => ({ hash, from: owner, to: manager, value: "1000000000000000000",
   blockHash, blockNumber: 100, transactionIndex: 2,
-  input: mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find((v) => v.name === "freezeBurn")!,
+  input: mockWeb3.eth.abi.encodeFunctionCall(historicalFreeze,
     ["1000000000000000000", "0x0000000000000000000000000000000000000000", "0", transfer.utxoAddress!]),
 });
 const receipt = (amount = "100000000", recipient = transfer.utxoAddress!, asset = SYSX_ASSET_GUID) => ({
   transactionHash: hash, status: true, to: manager, from: owner, blockHash, blockNumber: 100, transactionIndex: 2,
   logs: [{ address: manager, topics: [
-    mockWeb3.eth.abi.encodeEventSignature(managerAbi.find((v) => v.name === "TokenFreeze")!),
+    mockWeb3.eth.abi.encodeEventSignature(historicalFreezeEvent),
     mockWeb3.eth.abi.encodeParameter("uint64", asset), mockWeb3.eth.abi.encodeParameter("address", owner),
   ], data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], [amount, recipient]) }],
 });

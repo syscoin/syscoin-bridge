@@ -33,7 +33,6 @@ import { buildApiUrl } from "utils/api-base-url";
 import { TransferStep, nevmToSysSteps, sysToNevmSteps } from "./Steps";
 import { captureException } from "@sentry/nextjs";
 import { useRelayContract } from "components/Bridge/hooks/useRelayContract";
-import { useErc20ManagerContract } from "components/Bridge/hooks/useErc20ManagerContract";
 import { verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
 
 interface ITransferContext {
@@ -200,8 +199,6 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
     }
   }, [steps, transfer.status, dispatch]);
 
-  const erc20ManagerContract = useErc20ManagerContract();
-
   const { constants } = useConstants();
   const runSideEffects = useCallback(() => {
     if (!constants || constants.frameDepositsOnly) {
@@ -224,12 +221,10 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
           })
         : runWithNevmToSysStateMachine(
             transfer,
-            web3,
             syscoinInstance,
             sendUtxoTransaction,
             dispatch,
-            confirmTransaction,
-            erc20ManagerContract
+            confirmTransaction
           );
     sideEffectPromise
       .then(() => {
@@ -251,7 +246,6 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
     relayContract,
     confirmTransaction,
     proceedNextStep,
-    erc20ManagerContract,
   ]);
 
   const revertToPreviousStatus = () => {

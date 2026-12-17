@@ -2,7 +2,7 @@ import { assertPaliFrameAccount } from "./frame-account";
 import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
 import { assertMintTransactionHash, MintTransactionProof } from "./mint-transaction-proof";
 import { ERC20_MANAGER_CONTRACT_ADDRESS, RELAY_CONTRACT_ADDRESS } from "@constants";
-import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
+import { historicalFreeze, historicalFreezeERC20 } from "@contexts/Transfer/abi/historical-freeze";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import relayAbi from "@contexts/Transfer/relay-abi";
 import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer, ITransferLog } from "@contexts/Transfer/types";
@@ -16,7 +16,7 @@ import { assertFrameDeposit, assertFrameNetwork, assertFramePlacement, framePayo
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import { matchesPaymentCommitment, isP2mrPaymentAddress, isValidUtxoAccount } from "utils/utxo-account";
-import { AbiItem, toWei } from "web3-utils";
+import { toWei } from "web3-utils";
 import {
   assertAccountInputs, assertAccountSysxInputs, blockbookUrl,
   encodedTransactionIndex, getDerivedUtxoAddresses, getHistoryUtxoAddresses,
@@ -54,13 +54,6 @@ const sameAddress = (left?: string | null, right?: string | null) =>
 const isHash = (hash: unknown, nevm = false): hash is string =>
   typeof hash === "string" && (nevm ? /^0x[a-f0-9]{64}$/i : /^[a-f0-9]{64}$/i).test(hash);
 const hashUtxoAccount = (xpub: string) => createHash("sha256").update(xpub).digest("hex");
-const legacyFreezeAbi: AbiItem = {
-  type: "function", name: "freezeBurnERC20", inputs: [
-    { name: "value", type: "uint256" },
-    { name: "assetGuid", type: "uint64" },
-    { name: "syscoinAddr", type: "string" },
-  ],
-};
 
 // Chain payloads are refreshed from trusted providers. Compare their stable
 // identity, not changing confirmation counts, object key order or Mongo log IDs.
@@ -304,14 +297,13 @@ export const canonicalizeTransferProgress = async (
       requireEvidence(sameAddress(tx.hash, hash) && sameAddress(tx.to, ERC20_MANAGER_CONTRACT_ADDRESS) &&
         sameAddress(tx.from, transfer.nevmAddress) && tx.value === toWei(transfer.amount, "ether"),
       "Freeze transaction is unavailable or does not match this transfer");
-      const freeze = managerAbi.find((method) => method.type === "function" && method.name === "freezeBurn")!;
-      if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(freeze).toLowerCase()) {
-        const call = web3.eth.abi.decodeParameters(freeze.inputs!, tx.input.slice(10));
+      if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(historicalFreeze).toLowerCase()) {
+        const call = web3.eth.abi.decodeParameters(historicalFreeze.inputs!, tx.input.slice(10));
         requireEvidence(call.value === tx.value && sameAddress(call.assetAddr, "0x0000000000000000000000000000000000000000") &&
           call.tokenId === "0" && call.syscoinAddr === transfer.utxoAddress,
         "Freeze call does not match this transfer");
-      } else if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(legacyFreezeAbi).toLowerCase()) {
-        const call = web3.eth.abi.decodeParameters(legacyFreezeAbi.inputs!, tx.input.slice(10));
+      } else if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(historicalFreezeERC20).toLowerCase()) {
+        const call = web3.eth.abi.decodeParameters(historicalFreezeERC20.inputs!, tx.input.slice(10));
         requireEvidence(call.value === tx.value && call.assetGuid === SYSX_ASSET_GUID &&
           call.syscoinAddr === transfer.utxoAddress, "Freeze call does not match this transfer");
       } else {

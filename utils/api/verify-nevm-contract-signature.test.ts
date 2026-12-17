@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { ecsign, hashPersonalMessage, privateToAddress, toRpcSig } from "ethereumjs-util";
+import { hashPersonalMessage } from "ethereumjs-util";
 import Web3 from "web3";
 import { withContractVerificationSlot } from "api/services/contract-verification-limit";
 import { TransferCreateLimitError } from "api/services/transfer-create-quota";
-import { ETH_TO_SYS_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";
+import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";
 import { issueTransferCreationAuthorization, verifyTransferCreationAuthorization } from "./transfer-creation-authorization";
 import verifyNevmContractSignature from "./verify-nevm-contract-signature";
 
@@ -80,8 +80,8 @@ describe("NEVM contract wallet verification", () => {
     const token = "019aa721-0d63-4320-823f-b28324544a40";
     const transfer: ITransfer = {
       id: "e8d6267c-f818-41b3-9ee0-09b71179c438",
-      type: "nevm-to-sys",
-      status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS,
+      type: "sys-to-nevm",
+      status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS,
       amount: "1",
       logs: [],
       createdAt: 1,
@@ -105,22 +105,12 @@ describe("NEVM contract wallet verification", () => {
       else process.env.CHAIN_ID = originalChainId;
     });
 
-    it("requires the P2MR deposit source to sign its own transfer challenge", async () => {
-      const key = Buffer.alloc(32, 1);
-      const payout = "sys1zxermul2p9yqra378jlsw4pmqvtnvag7laya7pd4cplzu8tljy47qdvp2w7";
-      const deposit = { ...transfer, nevmAddress: "0x" + privateToAddress(key).toString("hex"),
-        utxoAddress: payout, utxoXpub: payout, paymentCommitment: "11".repeat(32) };
-      const { challenge, message } = issueTransferCreationAuthorization(deposit, origin, token);
-      const check = (signedMessage: string) =>
-        verifyTransferCreationAuthorization(deposit, origin, token, { challenge, signedMessage }, charge);
-      const sign = (signingKey: Buffer) => {
-        const { v, r, s } = ecsign(hashPersonalMessage(Buffer.from(message)), signingKey);
-        return toRpcSig(v, r, s);
-      };
-      mockCall.mockResolvedValue("0x1626ba7e");
-      await expect(check(sign(key))).resolves.toBe(true);
-      await expect(check(sign(Buffer.alloc(32, 2)))).resolves.toBe(false);
-      await expect(check("0x")).resolves.toBe(false);
+    it("never issues or verifies an ordinary challenge for a return deposit", async () => {
+      const deposit: ITransfer = { ...transfer, type: "nevm-to-sys", status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS };
+      const { challenge } = issueTransferCreationAuthorization(transfer, origin, token);
+      expect(() => issueTransferCreationAuthorization(deposit, origin, token)).toThrow(/Frame/);
+      await expect(verifyTransferCreationAuthorization(deposit, origin, token,
+        { challenge, signedMessage: "0x" }, charge)).resolves.toBe(false);
       expect(charge).not.toHaveBeenCalled();
       expect(gate).not.toHaveBeenCalled();
       expect(fetch).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import type { NextApiRequest, NextApiResponse } from "next";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { id, toBeHex } from "ethers";
 import { utils } from "syscoinjs-lib";
@@ -8,7 +9,7 @@ import { issueTransferCreationAuthorization } from "utils/api/transfer-creation-
 import { configuredFramePins } from "utils/frame-mode";
 import { createHash } from "node:crypto";
 
-const vault = "0x" + "22".repeat(20);
+const vault = "0x28bD37C0926575f2568ea8f297c0745EF16174Ab".toLowerCase();
 const relay = "0x" + "33".repeat(20);
 const genesis = "0x2112327cad6deec6ada8bd7e5d33d263b57742a8495f3b641faa326b55b1c666";
 const mockModel = { create: jest.fn<any>(), findOne: jest.fn<any>() };
@@ -20,11 +21,16 @@ jest.mock("utils/get-web3", () => ({ __esModule: true, default: { eth: mockEth }
 jest.mock("../frame-authorization", () => ({ assertFrameAuthorization: mockAuthorize }));
 jest.mock("../sponsor-wallet", () => ({ SponsorWalletService: jest.fn() }));
 jest.mock("@constants", () => ({
-  ERC20_MANAGER_CONTRACT_ADDRESS: "0x" + "22".repeat(20),
+  ERC20_MANAGER_CONTRACT_ADDRESS: "0x28bD37C0926575f2568ea8f297c0745EF16174Ab".toLowerCase(),
   RELAY_CONTRACT_ADDRESS: "0x" + "33".repeat(20),
 }));
 import { TransferService, TransferWriteUnauthorizedError } from "../transfer";
-import { checkFrameReadiness } from "../frame-readiness";
+import { checkFrameDeployment, checkFrameReadiness } from "../frame-readiness";
+import { getBridgeActivation } from "../bridge-activation";
+import creationIntent from "pages/api/transfer/[id]/creation-intent";
+import signingIntent from "pages/api/transfer/[id]/signing-intent";
+jest.mock("lib/mongodb", () => ({ __esModule: true, default: jest.fn() }));
+import returnDeposits from "pages/api/return-deposits";
 
 const mockWord = (s: string | number) => toBeHex(s, 32);
 const commitment = "77".repeat(32);
@@ -82,6 +88,28 @@ it("cannot activate early by installing the deployment pins", async () => {
   expect(mockEth.call).not.toHaveBeenCalled();
 });
 
+it("advertises return deposits only with a ready SDK, an active vault and matching pins", async () => {
+  const read = async (code: number) => {
+    const response = { setHeader: jest.fn(), status: jest.fn(), json: jest.fn() };
+    response.status.mockReturnValue(response);
+    await returnDeposits({ method: "GET" } as NextApiRequest, response as unknown as NextApiResponse);
+    expect(response.status).toHaveBeenCalledWith(code);
+    expect(response.setHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+    return response.json.mock.calls[0][0];
+  };
+  const capable = sdkVersion === "2.1.2";
+  const profile = await read(capable ? 200 : 503);
+  if (capable) expect(profile).toEqual({ frame: configuredFramePins() });
+  else expect(profile).not.toHaveProperty("frame");
+  state["paused()"] = 1;
+  expect(await read(503)).not.toHaveProperty("frame");
+  state["paused()"] = 0;
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json(status));
+  expect(await read(503)).not.toHaveProperty("frame");
+  delete process.env.NEVM_FRAME_GENESIS_HASH;
+  expect(await read(200)).toEqual({ frame: undefined });
+});
+
 describe("Frame SDK", () => {
   if (sdkVersion === "2.1.1") {
     it("keeps the Frame cutoff closed before accepting a transfer on the public SDK", async () => {
@@ -101,6 +129,37 @@ describe("Frame SDK", () => {
     });
     return;
   }
+
+  it.each([57, 5700])("requires the consensus proxy even with a matching relay on %i", async chainId => {
+    const testnet = chainId === 5700;
+    const genesisHash = testnet ? "0x5fb22cd4425cea75d2ddaf5fbafb247bb682f407575c599d954b811214c3617c" : genesis;
+    const config = { ...configuredFramePins()!, chainId, genesisHash };
+    const current = { ...await getBridgeActivation(), isTestnet: testnet };
+    mockEth.getChainId.mockResolvedValue(chainId);
+    mockEth.getBlock.mockResolvedValue({ number: 0, hash: genesisHash });
+    await expect(checkFrameDeployment(config, current)).resolves.toEqual(config);
+    const different = "0x" + "22".repeat(20);
+    state["syscoinVaultManager()"] = different;
+    mockEth.call.mockClear();
+    await expect(checkFrameDeployment({ ...config, vault: different }, current, { address: different, chainId }))
+      .rejects.toMatchObject({ statusCode: 503, message: expect.stringContaining("Syscoin bridge vault") });
+    expect(mockEth.call).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("checks the browser proof capability before authorization and deposit signing (reported=%s)", async ready => {
+    const headers = { host: "bridge.example", origin, authorization: "Bearer " + token,
+      ...(ready && { "x-syscoin-frame-proof": "native-p2mr-v1" }) };
+    jest.spyOn(TransferService.prototype, "getAuthorizedTransfer").mockResolvedValue(transfer);
+    for (const [method, handler] of [["POST", creationIntent], ["GET", signingIntent]] as const) {
+      const response = { setHeader: jest.fn(), status: jest.fn(), json: jest.fn() };
+      response.status.mockReturnValue(response);
+      const request = { method, query: { id: transfer.id }, headers, body: transfer, socket: { encrypted: true } };
+      await handler(request as unknown as NextApiRequest, response as unknown as NextApiResponse);
+      expect(response.status).toHaveBeenCalledWith(ready ? 200 : 422);
+      if (!ready) expect(response.json).toHaveBeenCalledWith({ message: expect.stringContaining("Reload") });
+      else expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ frame: configuredFramePins() }));
+    }
+  });
 
   it("requires matching Syscoin rules, genesis, vault, trusted relay and an unpaused Frame cutoff", async () => {
     await expect(checkFrameReadiness(transfer)).resolves.toEqual(configuredFramePins());
@@ -156,7 +215,7 @@ describe("Frame SDK", () => {
     await expect(service.getAuthorizedTransfer(transfer.id, token)).resolves.toMatchObject({ id: transfer.id });
     process.env.RELAY_CONTRACT_ADDRESS = transfer.nevmAddress;
     await expect(service.getAuthorizedTransfer(transfer.id, token)).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
-    await expect(service.getTransfer(transfer.id, [token])).resolves.toMatchObject({ id: transfer.id, viewOnly: true });
+    await expect(service.getTransfer(transfer.id, [token])).resolves.toMatchObject({ id: transfer.id, viewOnly: true, previousDeployment: true });
     delete process.env.NEVM_FRAME_GENESIS_HASH;
     await expect(service.getAuthorizedTransfer(transfer.id, token)).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
   });
@@ -166,7 +225,7 @@ it("preserves legacy read access without allowing new writes or freeze attempts"
   const service = new TransferService();
   const row = { ...transfer, writeTokenHash: createHash("sha256").update(token).digest("hex") };
   mockModel.findOne.mockReturnValue({ select: jest.fn<any>().mockResolvedValue(row) });
-  await expect(service.getTransfer(transfer.id, [token])).resolves.toMatchObject({ id: transfer.id, viewOnly: true });
+  await expect(service.getTransfer(transfer.id, [token])).resolves.toMatchObject({ id: transfer.id, viewOnly: true, previousDeployment: true });
   await expect(service.upsertTransfer(transfer, token)).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
   await expect(service.updateFreezeAttempt(transfer.id, "reserve", "aa".repeat(16), token))
     .rejects.toBeInstanceOf(TransferWriteUnauthorizedError);

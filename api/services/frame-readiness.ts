@@ -1,5 +1,5 @@
-import { utils } from "syscoinjs-lib";
-import { configuredFramePins } from "utils/frame-mode";
+import { hasFrameProofSupport } from "utils/frame-sdk";
+import { configuredFramePins, type FramePins } from "utils/frame-mode";
 import { assertFrameTransfer } from "utils/frame-transfer";
 import { BridgeActivationError, getBridgeActivation } from "./bridge-activation";
 import { checkReturnDepositFormat } from "./vault-activation";
@@ -27,18 +27,28 @@ export async function checkFrameReadiness(
   } catch {
     throw new BridgeActivationError(422, "Frame transfers require a P2MR payment account on this network.");
   }
+  return checkFrameDeployment(frame, rules, verifiedVault);
+}
+
+export async function checkFrameDeployment(
+  frame: FramePins,
+  rules: Awaited<ReturnType<typeof getBridgeActivation>>,
+  verifiedVault?: Awaited<ReturnType<typeof checkReturnDepositFormat>>
+) {
+  // Core and the SDK accept proof of a native deposit only at this proxy on both networks.
+  if (frame.vault.toLowerCase() !== "0x28bd37c0926575f2568ea8f297c0745ef16174ab") {
+    throw new BridgeActivationError(503, "The configured Frame vault does not match the Syscoin bridge vault.");
+  }
   const expectedGenesis = frame.chainId === 57
     ? "0x2112327cad6deec6ada8bd7e5d33d263b57742a8495f3b641faa326b55b1c666"
     : "0x5fb22cd4425cea75d2ddaf5fbafb247bb682f407575c599d954b811214c3617c";
   if (frame.genesisHash !== expectedGenesis) {
     throw new BridgeActivationError(503, "The NEVM genesis does not match the selected Frame network.");
   }
-  if (!rules.bridgeRequiresP2MR || rules.paymentProfile !== "shrincs-sha256-v1" ||
-      typeof utils.validateFrameReceipts !== "function" ||
-      typeof utils.buildFrameEthProof !== "function" || typeof utils.decodeFrameTransaction !== "function") {
+  if (!rules.bridgeRequiresP2MR || rules.paymentProfile !== "shrincs-sha256-v1" || !hasFrameProofSupport()) {
     throw new BridgeActivationError(503, "The bridge is waiting for the Frame and P2MR software and activation.");
   }
-  const vault = verifiedVault ?? await checkReturnDepositFormat(rules, true);
+  const vault = verifiedVault ?? await checkReturnDepositFormat(rules);
   try {
     // checkReturnDepositFormat verified this exact tip against Core and p2mrActivationBlock().
     const tip = rules.nextBlockHeight - Number(rules.nevmStartHeight);

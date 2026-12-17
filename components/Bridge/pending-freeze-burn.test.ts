@@ -85,14 +85,14 @@ it("uses only a transaction hash from the provider", () => {
   expect(freezeSubmissionHash({ hash: firstTxHash, userOperationHash: firstTxHash })).toBeUndefined();
 });
 
-it("leaves V1 independent and releases an explicitly declined attempt", async () => {
+it("refuses V1 dispatch and releases an explicitly declined Frame attempt", async () => {
   const denied = Object.assign(new Error("User rejected the request."), { code: 4001 });
   await expect(submitFreezeBurn(transfer, walletStep(async () => { throw denied; }))).rejects.toThrow(denied.message);
   expect(dispatched.size).toBe(0);
   await expect(submitFreezeBurn(transfer, walletStep(async () => transaction))).resolves.toBe(transaction);
   const classic = jest.fn(async () => "legacy");
-  expect(await submitFreezeBurn({ id: transfer.id, version: "v1" }, walletStep(classic))).toBe("legacy");
-  expect(classic).toHaveBeenCalledTimes(1);
+  await expect(submitFreezeBurn({ id: transfer.id, version: "v1" }, walletStep(classic))).rejects.toThrow(/closed/);
+  expect(classic).not.toHaveBeenCalled();
 });
 
 it.each([

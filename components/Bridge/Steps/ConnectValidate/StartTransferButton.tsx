@@ -76,9 +76,8 @@ export const ConnectValidateStartTransferButton: React.FC<{
   const sysxReady = sysxBalance.isFetched && !sysxBalance.isError &&
     BigInt(sysxBalance.data ?? "0") > BigInt(0);
   const utxoSponsorshipAvailable =
-    !frame && isEnabled("foundationFundingAvailable") &&
-    (transfer.type === "nevm-to-sys" ||
-      (useSysx && sysxReady && canOfferSysxSponsorship(wallet, isTestnet, utxoAddress, utxoXpub)));
+    goesToNevm && !frame && isEnabled("foundationFundingAvailable") &&
+    useSysx && sysxReady && canOfferSysxSponsorship(wallet, isTestnet, utxoAddress, utxoXpub);
 
   const needsNevmGas = !proofSponsored && Boolean(nevmAddress);
   const hasNevmBalance = nevmBalance.data !== undefined;
@@ -114,7 +113,7 @@ export const ConnectValidateStartTransferButton: React.FC<{
 
   const framePaymentReady = isP2mrPaymentAddress(utxoAddress, isTestnet) && utxoXpub === utxoAddress;
   const isUtxoValid = (!frame || framePaymentReady) &&
-    (goesToNevm || !isP2mrPaymentAddress(utxoAddress) || (frame && matchesPaymentCommitment(utxoAddress, watch("paymentCommitment")))) &&
+    (goesToNevm || (frame && matchesPaymentCommitment(utxoAddress, watch("paymentCommitment")))) &&
     isValidSyscoinAddress(utxoAddress, isTestnet) &&
     isValidUtxoAccount(utxoXpub, isTestnet, utxoAddress) &&
     !missingFeeBalance && !isUtxoNotEnoughGas &&
@@ -140,12 +139,6 @@ export const ConnectValidateStartTransferButton: React.FC<{
       )}
       {frame && utxoAddress && !framePaymentReady && (
         <ErrorMessage message="Select your P2MR payment address as the Syscoin fee account." />
-      )}
-      {!goesToNevm && utxoSponsorshipAvailable && (
-        <Typography variant="body2" sx={{ mb: 2 }}>
-          Even with a sponsored mint, the recipient must sign the final SYSX to SYS conversion
-          in Pali. Keep native SYS at the receiving address for that fee unless a separate sponsor covers it.
-        </Typography>
       )}
       {isReady && (
         <Box sx={{ display: "flex", mb: 2 }}>

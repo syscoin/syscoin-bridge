@@ -1,3 +1,4 @@
+import * as frameSDK from "utils/frame-sdk";
 import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import { id, Interface, ZeroAddress } from "ethers";
 import { utils } from "syscoinjs-lib";
@@ -50,6 +51,7 @@ beforeEach(() => {
   });
   Object.defineProperty(global, "window", { value: { location: { origin } }, configurable: true });
   mockAssert.mockReset();
+  jest.spyOn(frameSDK, "hasFrameProofSupport").mockReturnValue(true);
 });
 afterEach(() => {
   process.env = { ...env };

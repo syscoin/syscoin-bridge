@@ -1,10 +1,10 @@
+import { historicalFreeze, historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import {
   ETH_TO_SYS_TRANSFER_STATUS,
   ITransfer,
 } from "@contexts/Transfer/types";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import Web3 from "web3";
-import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 
 const mockWeb3 = {
@@ -69,7 +69,7 @@ describe("sponsored UTXO eligibility", () => {
       to: managerAddress,
       from: transfer.nevmAddress,
       value: "100000000000000000",
-      input: mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find((item) => item.name === "freezeBurn")!,
+      input: mockWeb3.eth.abi.encodeFunctionCall(historicalFreeze,
         ["100000000000000000", "0x0000000000000000000000000000000000000000", "0", transfer.utxoAddress!]),
     });
     mockWeb3.eth.getTransactionReceipt.mockResolvedValue({
@@ -81,7 +81,7 @@ describe("sponsored UTXO eligibility", () => {
         {
           address: managerAddress,
           topics: [
-            mockWeb3.eth.abi.encodeEventSignature(managerAbi.find((item) => item.name === "TokenFreeze")!),
+            mockWeb3.eth.abi.encodeEventSignature(historicalFreezeEvent),
             `0x${BigInt(123456).toString(16).padStart(64, "0")}`,
             `0x${transfer.nevmAddress!.slice(2).padStart(64, "0")}`,
           ],
@@ -120,7 +120,7 @@ describe("sponsored UTXO eligibility", () => {
     const tx = await mockWeb3.eth.getTransaction();
     const receipt = await mockWeb3.eth.getTransactionReceipt();
     mockWeb3.eth.getTransaction.mockResolvedValue({ ...tx,
-      input: mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find(item => item.name === "freezeBurn")!,
+      input: mockWeb3.eth.abi.encodeFunctionCall(historicalFreeze,
         [tx.value, "0x" + "00".repeat(20), "0", destination]) });
     mockWeb3.eth.getTransactionReceipt.mockResolvedValue({ ...receipt, logs: [{ ...receipt.logs[0],
       data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], ["10000000", destination]) }] });

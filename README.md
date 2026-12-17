@@ -23,7 +23,7 @@ https://bridge.syscoin.org/
 
 ### NEVM to UTXO
 
-1. The user deposits native SYS in the selected vault. Frame deposits use `freezeBurnP2MR` with a public payment commitment.
+1. After activation and reopening, a Pali NEVM Frame account deposits native SYS through `freezeBurnP2MR` with the public commitment for the receiving P2MR address.
 2. Once the transaction is mined, the user can now use the transaction data to mint SYSX asset on UTXO chain by calling `assetAllocationMint` RPC call.
 3. Once SYSX is minted, this again can be burned using `assetAllocationBurn` to get native SYS on UTXO.
 
@@ -65,13 +65,21 @@ account or wait for a compatible release.
 
 #### Before P2MR activation
 
-To start a transfer,
-the selected NEVM wallet signs a five-minute challenge covering both addresses,
-the route, asset, amount, deployment and transfer credential. The signature is
-free and creates a record before any funds are moved. On UTXO to NEVM, the signer
-controls the NEVM destination. The UTXO transaction later proves spending authority.
-For a legacy return deposit, use the NEVM transaction hash to recover a confirmed deposit.
-A P2MR return requires a Frame account from the first eligible block.
+**New NEVM to UTXO deposits are closed.** The bridge has no ordinary-wallet
+fallback. It checks Core, the SDK and the unpaused Frame vault before showing
+the return form and again before authorizing a deposit. Both the browser and
+server need the Frame receipt and proof SDK. Reload any tabs opened before an
+upgrade. An old browser cannot start a return with a newly enabled API.
+
+For UTXO to NEVM, the selected NEVM wallet can still sign a free five-minute
+challenge covering both addresses, the route, asset, amount, deployment and
+transfer credential during the pre-upgrade period. This signer controls the
+NEVM destination. The UTXO transaction later proves spending authority.
+
+For a previously submitted NEVM deposit, open the original authorized transfer
+and use **Recover existing transaction** with its confirmed transaction hash.
+Complete the legacy mint before activation. Unsigned legacy drafts cannot start
+a deposit. After the deployment switches to Frames, old transfers are read-only.
 If the wallet returns a hash, the bridge records it privately for the same
 dispatched attempt before saving progress. Reopening the authorized transfer
 can present that hash for receipt verification. The recorded hash is not chain
@@ -79,7 +87,7 @@ evidence and never advances the transfer by itself. If the wallet did not
 return a hash or the recording request did not reach the bridge, use the
 transaction hash from the original wallet activity. Do not send another
 deposit or pick a candidate by amount when the result is uncertain.
-Other routes also accept ERC-1271 approvals from deployed contract wallets. API replicas sharing the bridge database admit up to four concurrent contract checks and 30 starts per rolling minute. An exhausted budget returns HTTP 429 with `Retry-After`. Each verification has a five-second deadline. An interrupted worker’s slot expires after 15 seconds.
+Before the upgrade, UTXO to NEVM also accepts ERC-1271 approvals from deployed contract wallets. API replicas sharing the bridge database admit up to four concurrent contract checks and 30 starts per rolling minute. An exhausted budget returns HTTP 429 with `Retry-After`. Each verification has a five-second deadline. An interrupted worker’s slot expires after 15 seconds.
 
 New records must start at the first transaction step. Their route, accounts,
 asset and amount cannot subsequently change. The original transfer credential
@@ -143,7 +151,7 @@ frontend configuration.
 When `FOUNDATION_FUNDED=true`, the bridge can sponsor eligible destination-side transactions. Users still sign and pay the source-chain transaction.
 
 - `sys-to-nevm`: the configured NEVM sponsor wallet signs the final NEVM `submit-proofs` transaction, so the destination NEVM address does not need pre-existing gas to receive SYS.
-- `nevm-to-sys`: the UTXO sponsor signs and broadcasts the SYSX mint. The recipient must still sign the final SYSX-to-SYS conversion in Pali. That fee is sponsored separately only when the wallet supports partial signing and sponsor funds are available. Otherwise the recipient needs native SYS for the fee.
+- For an outstanding `nevm-to-sys` deposit, the UTXO sponsor can sign and broadcast the SYSX mint before activation. The recipient must still sign the final SYSX-to-SYS conversion in Pali. That fee is sponsored separately only when the wallet supports partial signing and sponsor funds are available. Otherwise the recipient needs native SYS for the fee.
 - `sys-to-nevm` with existing SYSX: the same split-signature UTXO flow is attempted for the SYSX burn. If the SYSX input already carries native SYS, the bridge uses the normal user-funded Pali path so native change never crosses ownership boundaries.
 
 UTXO sponsorship reserves individual sponsor outputs by `txid:vout` in MongoDB before signing. Pre-split the UTXO sponsor wallet into multiple outputs to support concurrent users. The backend never gives a sponsor signature to the browser: it verifies the Pali-signed PSBT against the stored unsigned transaction, adds its signature last, and broadcasts atomically.
@@ -410,12 +418,16 @@ commitment for every mint, including claims for earlier deposits.
 
 1. Qualify the matching Core, Sysgeth, Blockbook, vault, relay, Pali deployment
    profile and Frame-capable Syscoin SDK. Pin the HTTPS site, execution genesis
-   and contract identities in Pali. Keep deposits closed if the registry is empty.
+   and contract identities in Pali. Core and the SDK require the vault proxy at
+   `0x28bD37C0926575f2568ea8f297c0745EF16174Ab` on chains 57 and 5700.
+   Keep deposits closed if the registry is empty.
 2. Stop new requests. Drain transfers, wallet requests and sponsor jobs. Settle
    SYS-to-NEVM relays before calling `setPaused(true)`, which also stops payouts.
    Complete every legacy mint by Syscoin height `A - 1`.
-3. While paused, call `scheduleP2MRActivation(p2mrActivationBlock)` with at least
-   two NEVM blocks of lead time. Keep the vault paused through activation.
+3. Upgrade the paused vault proxy to the Frame-only implementation. Verify
+   that the proxy is still paused. Call `scheduleP2MRActivation(p2mrActivationBlock)`
+   with at least two NEVM blocks of lead time. Keep the vault paused through
+   activation. The upgraded vault has no string-address deposit method.
 4. Configure `FOUNDATION_FUNDED=false` and `NEVM_FRAME_GENESIS_HASH` on every
    backend. Set `CHAIN_ID` to 57 or 5700 and match `IS_TESTNET`, `NEVM_RPC_URL`,
    `ERC20_MANAGER_CONTRACT_ADDRESS` and `RELAY_CONTRACT_ADDRESS`. Use an RPC
@@ -429,14 +441,11 @@ commitment for every mint, including claims for earlier deposits.
    prompt, wallet policy, payout and recovery on both routes before public use.
 
 Before signing a return deposit, the bridge compares Core's next-block rules
-with the vault at the corresponding NEVM tip. Both schedules use zero when
-unscheduled. At `A - 1` the bridge and updated vault refuse new legacy deposits
-because the first possible claim would land at `A`. A new Frame deposit must
-wait until the cutoff block has arrived and the vault has reopened.
-
-If Core has a configured fork and the vault remains unscheduled, direct legacy
-calls can still lock assets after activation. Core rejects those receipts.
-Drain early and keep the vault paused if checks disagree. Historical transfers
+with the vault at the corresponding NEVM tip. Unscheduled, pre-activation or
+paused vaults cannot accept new deposits. Keep the vault paused if checks
+disagree. The old `freezeBurn` calls and `TokenFreeze` logs are used only for
+historical verification. A Frame receipt containing either a legacy payment
+event alone or both payment event types fails verification. Historical transfers
 remain readable under existing access controls. Old authorizations cannot
 initiate Frame signatures. The pinned Frame deployment disables sponsor signing
 and legacy wallet-based admin changes.

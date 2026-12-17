@@ -33,6 +33,7 @@ import { ecsign, hashPersonalMessage, privateToAddress, toRpcSig } from "ethereu
 import {
   COMMON_STATUS,
   ETH_TO_SYS_TRANSFER_STATUS,
+  SYS_TO_ETH_TRANSFER_STATUS,
   ITransfer,
 } from "@contexts/Transfer/types";
 import {
@@ -263,7 +264,7 @@ describe("TransferService write capabilities", () => {
     TransferModelMock.create.mockImplementation(async (value: any) => value);
     process.env.SECRET_COOKIE_PASSWORD = "transfer-creation-test-secret-at-least-32-characters";
     const candidate: ITransfer = {
-      ...transfer,
+      ...transfer, type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS,
       nevmAddress: `0x${privateToAddress(testKey).toString("hex")}`,
       version: "v1",
     };
@@ -292,7 +293,9 @@ describe("TransferService write capabilities", () => {
   it("rejects new records with a token but no wallet authorization", async () => {
     findExisting(null);
     const charge = jest.fn(async () => undefined);
-    await expect(new TransferService().upsertTransfer(transfer, creationToken, {
+    await expect(new TransferService().upsertTransfer({
+      ...transfer, type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS,
+    }, creationToken, {
       origin, authorization: undefined, charge,
     })).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
     expect(charge).not.toHaveBeenCalled();

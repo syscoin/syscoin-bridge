@@ -1,3 +1,4 @@
+import { historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { encodeRlp, toBeHex, toQuantity, keccak256 } from "ethers";
 import Web3 from "web3";
@@ -85,7 +86,7 @@ afterEach(() => { process.env = { ...before }; jest.restoreAllMocks(); });
 // are simulated. Web3 formats the flat log but leaves the nested log intact.
 function fixture(options: {
   chain?: number; proofs?: boolean; to?: string; external?: boolean; failedTail?: boolean; atomic?: boolean;
-  duplicate?: boolean; burn?: string; wrongFrame?: boolean; duplicateEvent?: boolean; value?: string;
+  duplicate?: boolean; burn?: string; wrongFrame?: boolean; duplicateEvent?: boolean; mixedEvent?: boolean; value?: string;
 } = {}) {
   const { to = vault, chain = 57, proofs = true } = options;
   const from = options.external ? "0x" + "88".repeat(20) : sender;
@@ -121,7 +122,9 @@ function fixture(options: {
     topics: [abi.encodeEventSignature(event), toBeHex(123456, 32), toBeHex(sender, 32)],
     data: toBeHex(BigInt(sats), 32) + (to === vault ? commitment : "") };
   const earlier = { ...paid, address: from, logIndex: "0x9", data: "0x1234", topics: [] };
+  const historical = { ...paid, logIndex: "0xb", topics: [abi.encodeEventSignature(historicalFreezeEvent), ...paid.topics.slice(1)] };
   const events = to === frameAuthorizationTarget ? [] :
+    options.mixedEvent ? [paid, historical] :
     options.duplicateEvent ? [paid, { ...paid, logIndex: "0xb" }] : [paid];
   const frameReceipts = frames.map((f, i) => ({
     status: options.failedTail && i === frames.length - 1 ? "0x0" : "0x1",
@@ -195,6 +198,7 @@ describe("Frame SDK", () => {
     ["a duplicate vault target", { duplicate: true }],
     ["an event retained in the wrong frame", { wrongFrame: true }],
     ["two payments", { duplicateEvent: true }],
+    ["a Frame payment alongside a historical TokenFreeze", { mixedEvent: true }],
     ["a different native value", { value: "50" }],
   ] satisfies [string, Parameters<typeof fixture>[0]][])("rejects %s", async (_, options) => {
     const { hash } = fixture(options);

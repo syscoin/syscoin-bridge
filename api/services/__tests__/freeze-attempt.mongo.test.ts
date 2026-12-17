@@ -19,9 +19,9 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
   const service = new TransferService();
   const ordinaryAddress = "sys1qtrgef9gy95ree902dkltyt4vcku8sg8ank49zp";
   const useOrdinaryDeposit = async (nullable: boolean) => {
-    await TransferModel.updateOne({ id: transfer.id }, nullable
-      ? { $set: { utxoAddress: ordinaryAddress, paymentCommitment: null } }
-      : { $set: { utxoAddress: ordinaryAddress }, $unset: { paymentCommitment: 1 } });
+    delete process.env.NEVM_FRAME_GENESIS_HASH;
+    await TransferModel.replaceOne({ id: transfer.id }, { ...transfer,
+      utxoAddress: ordinaryAddress, paymentCommitment: nullable ? null : undefined });
   };
   const network = process.env.IS_TESTNET;
   beforeAll(async () => {
@@ -31,7 +31,11 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
   });
   beforeEach(async () => {
     await TransferModel.deleteMany({});
-    await TransferModel.create(transfer);
+    jest.replaceProperty(process, "env", { ...process.env, CHAIN_ID: "57", NEVM_RPC_URL: "https://offline.invalid",
+      NEVM_FRAME_GENESIS_HASH: "0x2112327cad6deec6ada8bd7e5d33d263b57742a8495f3b641faa326b55b1c666",
+      ERC20_MANAGER_CONTRACT_ADDRESS: "0x" + "22".repeat(20), RELAY_CONTRACT_ADDRESS: "0x" + "33".repeat(20) });
+    const domain = createHash("sha256").update(JSON.stringify(configuredFramePins())).digest("hex");
+    await TransferModel.create({ ...transfer, utxoXpub: address, frameAuthorization: domain + ":0x" + "aa".repeat(32) });
   });
   afterEach(() => { jest.restoreAllMocks(); });
   afterAll(async () => {
@@ -40,8 +44,15 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
     if (network === undefined) delete process.env.IS_TESTNET; else process.env.IS_TESTNET = network;
   });
 
-  it.each(["P2MR", "ordinary"])("fences concurrent %s dispatches and duplicate requests across reloads", async format => {
-    if (format === "ordinary") await useOrdinaryDeposit(false);
+  it("blocks new legacy submissions and still permits cancellation of an earlier reservation", async () => {
+    await useOrdinaryDeposit(false);
+    await expect(service.updateFreezeAttempt(transfer.id, "reserve", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await TransferModel.updateOne({ id: transfer.id }, { $set: { freezeReservationId: first } });
+    await expect(service.updateFreezeAttempt(transfer.id, "dispatch", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
+    await service.updateFreezeAttempt(transfer.id, "cancel", first, token);
+  });
+
+  it("fences concurrent Frame dispatches and duplicate requests across reloads", async () => {
     await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
     const reloaded = new TransferService();
     const reservation = await reloaded.getTransfer(transfer.id, token);
@@ -132,21 +143,16 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
   });
 
   it.each(["P2MR", "ordinary", "ordinary-null"])("advances a dispatched %s freeze through verified receipt recovery", async (format) => {
+    const hash = "0x" + "ea".repeat(32);
     if (format === "P2MR") {
-      // A commitment deposit belongs to an already authorized Frame deployment.
-      jest.replaceProperty(process, "env", { ...process.env, CHAIN_ID: "57", NEVM_RPC_URL: "https://offline.invalid",
-        NEVM_FRAME_GENESIS_HASH: "0x2112327cad6deec6ada8bd7e5d33d263b57742a8495f3b641faa326b55b1c666",
-        ERC20_MANAGER_CONTRACT_ADDRESS: "0x" + "22".repeat(20), RELAY_CONTRACT_ADDRESS: "0x" + "33".repeat(20) });
-      const domain = createHash("sha256").update(JSON.stringify(configuredFramePins())).digest("hex");
-      await TransferModel.replaceOne({ id: transfer.id }, {
-        ...transfer, utxoXpub: address, frameAuthorization: domain + ":0x" + "aa".repeat(32),
-      });
+      await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
+      await service.updateFreezeAttempt(transfer.id, "dispatch", first, token);
     } else {
       await useOrdinaryDeposit(format === "ordinary-null");
+      // Only attempts that were dispatched before the drain may still record a hash.
+      await TransferModel.updateOne({ id: transfer.id }, { $set: { freezeAttemptId: first } });
+      await service.updateFreezeAttempt(transfer.id, "record", first, token, hash);
     }
-    await service.updateFreezeAttempt(transfer.id, "reserve", first, token);
-    await service.updateFreezeAttempt(transfer.id, "dispatch", first, token);
-    const hash = "0x" + "ea".repeat(32);
     const receipt = { transactionHash: hash } as
       Awaited<ReturnType<typeof eligibility.getVerifiedFreezeBurnReceipt>>;
     jest.spyOn(eligibility, "getVerifiedFreezeBurnReceipt").mockResolvedValue(receipt);
@@ -160,10 +166,9 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
   });
 
   it("binds the reservation to the deposit format at authorization", async () => {
-    await useOrdinaryDeposit(false);
-    const ordinary = await service.getAuthorizedTransfer(transfer.id, token);
-    await TransferModel.updateOne({ id: transfer.id }, { $set: { paymentCommitment: commitment, utxoAddress: address } });
-    jest.spyOn(service, "getAuthorizedTransfer").mockResolvedValueOnce(ordinary);
+    const authorized = await service.getAuthorizedTransfer(transfer.id, token);
+    await TransferModel.updateOne({ id: transfer.id }, { $set: { paymentCommitment: null, utxoAddress: ordinaryAddress } });
+    jest.spyOn(service, "getAuthorizedTransfer").mockResolvedValueOnce(authorized);
     await expect(service.updateFreezeAttempt(transfer.id, "reserve", first, token)).rejects.toBeInstanceOf(TransferWriteConflictError);
   });
 

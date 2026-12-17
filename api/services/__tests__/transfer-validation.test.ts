@@ -1,3 +1,4 @@
+import { utils } from "syscoinjs-lib";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import {
   COMMON_STATUS,
@@ -123,14 +124,20 @@ describe("client transfer validation", () => {
     );
   });
 
-  it("allows NEVM transfers to start at freeze-burn-sys", () => {
+  it("preserves historical returns but requires a matching P2MR payment account to start a deposit", () => {
     const nevmTransfer: ITransfer = {
       ...transfer,
       type: "nevm-to-sys",
       status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS,
     };
     expect(() => assertValidTransferPayload(nevmTransfer)).not.toThrow();
-    expect(() => assertNewTransfer(nevmTransfer)).not.toThrow();
+    expect(() => assertNewTransfer(nevmTransfer)).toThrow(/native P2MR/);
+    const paymentCommitment = "42".repeat(32);
+    const payment = utils.paymentAddressFromCommitment(paymentCommitment, utils.syscoinNetworks.mainnet);
+    const incoming = { ...nevmTransfer, utxoAddress: payment, utxoXpub: payment, paymentCommitment };
+    expect(() => assertNewTransfer(incoming)).not.toThrow();
+    expect(() => assertNewTransfer({ ...incoming, utxoXpub: mainnetAddress })).toThrow(/native P2MR/);
+    expect(() => assertNewTransfer({ ...incoming, paymentCommitment: undefined })).toThrow(/commitment/);
   });
 
   const validLog = {

@@ -62,7 +62,7 @@ export function submitFreezeBurn(
   transfer: Pick<ITransfer, "id" | "version">,
   prepare: () => Promise<() => Promise<string>>
 ): Promise<string> {
-  if (transfer.version === "v1") return prepare().then(send => send());
+  if (transfer.version !== "v2") return Promise.reject(new Error("Legacy NEVM deposits are closed."));
   const { id } = transfer;
   const active = signing.get(id);
   if (active) return active;

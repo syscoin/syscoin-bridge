@@ -5,8 +5,8 @@ import { BridgeActivationError, getBridgeActivation } from "./bridge-activation"
 
 type CoreRules = Awaited<ReturnType<typeof getBridgeActivation>>;
 
-/** Both selectors must stop at the same inclusion height even if wallet approval spans the fork. */
-export async function checkReturnDepositFormat(rules: CoreRules, payment: boolean) {
+/** The Frame vault and Core must agree on the first eligible block. */
+export async function checkReturnDepositFormat(rules: CoreRules) {
   const activation = rules.bridgeActivationHeight;
   const start = rules.nevmStartHeight;
   if (activation === undefined || !Number.isSafeInteger(activation) || activation < 0 ||
@@ -40,14 +40,8 @@ export async function checkReturnDepositFormat(rules: CoreRules, payment: boolea
   if (cutoff !== expectedCutoff) {
     throw new BridgeActivationError(503, "The vault and Syscoin return-deposit activation schedules disagree.");
   }
-  const vaultRequiresPayment = cutoff !== BigInt(0) && nextExecution >= cutoff;
-  if (payment !== vaultRequiresPayment) {
-    throw new BridgeActivationError(422, payment ? "Commitment return deposits have not activated." :
-      "Legacy return deposits have retired. Select a native payment account.");
-  }
-  // A deposit's roots can first fund a claim in the following Core block.
-  if (!payment && nextExecution + BigInt(1) === cutoff) {
-    throw new BridgeActivationError(422, "Too late to claim a new legacy deposit. Wait for activation and use a P2MR payment account.");
+  if (cutoff === BigInt(0) || nextExecution < cutoff) {
+    throw new BridgeActivationError(422, "Commitment return deposits have not activated.");
   }
   return { address: ERC20_MANAGER_CONTRACT_ADDRESS, chainId: getSyscoinChainId(rules.isTestnet) };
 }

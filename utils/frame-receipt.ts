@@ -1,3 +1,4 @@
+import { historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import type { Log, Transaction, TransactionReceipt } from "web3-core";
 import type Web3 from "web3";
@@ -175,9 +176,8 @@ export function assertFrameDeposit(
   check(call.frame.value === wei && same(call.frame.data, abi.encodeFunctionCall(method, [wei.toString(), ZERO, "0", commitment])),
     "Frame freeze call does not match this transfer");
   if (!receipt) return call;
-  const topic = (name: string) => abi.encodeEventSignature(managerAbi.find((entry) => entry.name === name)!);
-  const signature = topic("TokenFreezeP2MR");
-  const log = paymentLog(call, receipt, manager, [signature, topic("TokenFreeze")]);
+  const signature = abi.encodeEventSignature(managerAbi.find(entry => entry.name === "TokenFreezeP2MR")!);
+  const log = paymentLog(call, receipt, manager, [signature, abi.encodeEventSignature(historicalFreezeEvent)]);
   check(log.topics.length === 3 && same(log.topics[0], signature) &&
     same(log.topics[1], abi.encodeParameter("uint64", SYSX_ASSET_GUID)) &&
     same(log.topics[2], abi.encodeParameter("address", sender.toLowerCase())) &&

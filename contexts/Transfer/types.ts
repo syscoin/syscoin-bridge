@@ -89,6 +89,7 @@ export interface ITransfer {
   freezeSubmittedHash?: string;
   /** Capability of the current detail request. */
   viewOnly?: boolean;
+  previousDeployment?: boolean;
   /** Computed from verified source-chain evidence. */
   historyPublic?: boolean;
   /** The backend can find an NEVM payout for this verified source burn. */

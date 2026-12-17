@@ -56,37 +56,6 @@ const SyscoinERC20ManagerABI: AbiItem[] = [
     inputs: [
       {
         indexed: true,
-        internalType: "uint64",
-        name: "assetGuid",
-        type: "uint64",
-      },
-      {
-        indexed: true,
-        internalType: "address",
-        name: "freezer",
-        type: "address",
-      },
-      {
-        indexed: false,
-        internalType: "uint256",
-        name: "satoshiValue",
-        type: "uint256",
-      },
-      {
-        indexed: false,
-        internalType: "string",
-        name: "syscoinAddr",
-        type: "string",
-      },
-    ],
-    name: "TokenFreeze",
-    type: "event",
-  },
-  {
-    anonymous: false,
-    inputs: [
-      {
-        indexed: true,
         internalType: "uint32",
         name: "assetId",
         type: "uint32",
@@ -196,40 +165,6 @@ const SyscoinERC20ManagerABI: AbiItem[] = [
       },
     ],
     stateMutability: "view",
-    type: "function",
-  },
-  {
-    inputs: [
-      {
-        internalType: "uint256",
-        name: "value",
-        type: "uint256",
-      },
-      {
-        internalType: "address",
-        name: "assetAddr",
-        type: "address",
-      },
-      {
-        internalType: "uint256",
-        name: "tokenId",
-        type: "uint256",
-      },
-      {
-        internalType: "string",
-        name: "syscoinAddr",
-        type: "string",
-      },
-    ],
-    name: "freezeBurn",
-    outputs: [
-      {
-        internalType: "bool",
-        name: "",
-        type: "bool",
-      },
-    ],
-    stateMutability: "payable",
     type: "function",
   },
   {

@@ -1,3 +1,4 @@
+import { FRAME_CLIENT_REQUIRED, FRAME_PROOF_HEADER, FRAME_PROOF_PROFILE } from "utils/frame-sdk";
 import { frameDeploymentConfigured } from "utils/frame-mode";
 import { checkFrameReadiness } from "api/services/frame-readiness";
 import {
@@ -51,12 +52,18 @@ const handler: NextApiHandler = async (req, res) => {
       throw new TransferValidationError("Transfer addresses are missing");
     }
     const rules = isBridgeDepositSigningStep(transfer) ? await checkBridgeDepositAccount(transfer) : undefined;
-    if (rules && type === "nevm-to-sys" && isP2mrPaymentAddress(utxoAddress) &&
+    if (rules && type === "nevm-to-sys" && !isP2mrPaymentAddress(utxoAddress, rules.isTestnet)) {
+      throw new BridgeActivationError(422, "Legacy NEVM deposits are closed. Recover an existing deposit with its transaction hash.");
+    }
+    if (rules && type === "nevm-to-sys" &&
         !matchesPaymentCommitment(utxoAddress, paymentCommitment)) {
       throw new TransferValidationError("Payment commitment does not match destination");
     }
     const returnVault = rules && type === "nevm-to-sys"
-      ? await checkReturnDepositFormat(rules, isP2mrPaymentAddress(utxoAddress)) : undefined;
+      ? await checkReturnDepositFormat(rules) : undefined;
+    if (returnVault && frameDeploymentConfigured() && req.headers[FRAME_PROOF_HEADER] !== FRAME_PROOF_PROFILE) {
+      throw new BridgeActivationError(422, FRAME_CLIENT_REQUIRED);
+    }
     const minting = type === "nevm-to-sys" && status === "mint-sysx";
     // Mint eligibility remains mandatory. An existing payout only needs a fee estimate.
     const feeRules = minting ? await checkBridgeMintPayout(transfer)

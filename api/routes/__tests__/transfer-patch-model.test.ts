@@ -31,8 +31,8 @@ const signature = (message: string, key = signer) => {
   return toRpcSig(v, r, s);
 };
 const base: ITransfer = {
-  id: "e8d6267c-f818-41b3-9ee0-09b71179c438", type: "nevm-to-sys",
-  status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS, amount: "1", logs: [],
+  id: "e8d6267c-f818-41b3-9ee0-09b71179c438", type: "sys-to-nevm",
+  status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS, amount: "1", logs: [],
   createdAt: 1, version: "v2", agreedToTerms: true,
   utxoAddress: "sys1qtrgef9gy95ree902dkltyt4vcku8sg8ank49zp",
   nevmAddress: address(signer),
@@ -161,7 +161,21 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
     ...bridgeStatus, backend: { chain: "main", blocks: 101, headers: 101,
       p2mr: { ...bridgeStatus.backend.p2mr, nextBlockHeight: 102, bridgeRequiresP2MR: true, shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1" } },
   };
-  const outbound: ITransfer = { ...base, type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS };
+  const incoming: ITransfer = { ...base, type: "nevm-to-sys", status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS };
+  it("rejects both a new legacy return challenge and a direct PATCH before activation", async () => {
+    const prepared = response();
+    await creationIntent(request(incoming, { method: "POST" }), prepared);
+    expect(prepared.status).toHaveBeenCalledWith(400);
+    expect(prepared.json).toHaveBeenCalledWith({ message: expect.stringContaining("P2MR") });
+    jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => null) as any);
+    const insert = jest.spyOn(TransferModel.collection, "insertOne");
+    const denied = response();
+    await patchRequest(request(incoming), denied);
+    expect(denied.status).toHaveBeenCalledWith(400);
+    expect(insert).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("withholds both the signing challenge and the insert when next-block rules are unavailable", async () => {
     jest.mocked(fetch).mockImplementation(async () => Response.json({ backend: { blocks: 100 } }));
     const prepared = response();
@@ -182,7 +196,7 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
-  it.each([base, outbound])("checks the fork again before inserting a signed $type transfer", async (candidate) => {
+  it.each([base, { ...base, status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX, useSysx: true }])("checks the fork again before inserting a signed $type transfer", async (candidate) => {
     jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => null) as any);
     const insert = jest.spyOn(TransferModel.collection, "insertOne");
     const charge = jest.spyOn(TransferCreateQuota, "updateOne");
@@ -207,7 +221,7 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
     expect(lateChallenge.json).not.toHaveBeenCalledWith(expect.objectContaining({ challenge: expect.anything() }));
   });
 
-  it.each([base, outbound])("rejects an ordinary NEVM authorization for $type from the first P2MR block", async (direction) => {
+  it.each([base, incoming])("rejects an ordinary NEVM authorization for $type from the first P2MR block", async (direction) => {
     jest.mocked(fetch).mockImplementation(async () => Response.json(forkStatus));
     jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => null) as any);
     const insert = jest.spyOn(TransferModel.collection, "insertOne")
@@ -223,8 +237,10 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
     await creationIntent(request(candidate, { method: "POST" }), prepared);
     expect(prepared.status).toHaveBeenCalledWith(503);
     expect(prepared.json).not.toHaveBeenCalledWith(expect.objectContaining({ challenge: expect.anything() }));
-    // A valid legacy signature obtained before the fork cannot cross the boundary.
-    const { challenge, message } = issueTransferCreationAuthorization(candidate, origin, token);
+    // The old browser cannot obtain a return challenge. An outbound challenge
+    // is still valid input for testing a signature across the cutoff.
+    const signed = direction.type === "nevm-to-sys" ? base : candidate;
+    const { challenge, message } = issueTransferCreationAuthorization(signed, origin, token);
 
     const unsigned = response();
     await patchRequest(request(candidate), unsigned);
@@ -234,7 +250,7 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
     await patchRequest(request({ ...candidate, creationAuthorization: {
       challenge, signedMessage: signature(message),
     } }), created);
-    expect(created.status).toHaveBeenCalledWith(503);
+    expect(created.status).toHaveBeenCalledWith(direction.type === "nevm-to-sys" ? 401 : 503);
     expect(insert).not.toHaveBeenCalled();
   });
 
@@ -242,7 +258,7 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
     { name: "no signature", auth: false },
     { name: "different signer", key: Buffer.alloc(32, 2) },
     { name: "changed amount", overrides: { amount: "2" } },
-    { name: "changed direction", overrides: { type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS } },
+    { name: "changed source asset", overrides: { useSysx: true, status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX } },
     { name: "changed destination", overrides: { utxoAddress: syscoinUtils.bitcoinjs.payments.p2wpkh({
       hash: Buffer.alloc(20, 2), network: syscoinUtils.syscoinNetworks.mainnet,
     }).address } },

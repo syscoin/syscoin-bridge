@@ -102,8 +102,9 @@ describe("GET transfer signing intent", () => {
     { cookie: `transfer-write-token=${token}` },
     { authorization: "Bearer stale-capability", cookie: `transfer-write-token=${token}` },
   ])("returns a non-cacheable intent to a matching capability", async (headers) => {
+    const outbound = { ...transfer, type: "sys-to-nevm", status: "burn-sys", progressStatus: "burn-sys" };
     const findOne = jest.spyOn(TransferModel.collection, "findOne")
-      .mockImplementation((async () => transfer) as any);
+      .mockImplementation((async () => outbound) as any);
     const res = makeResponse();
     await handler(makeRequest(headers), res);
 
@@ -112,14 +113,13 @@ describe("GET transfer signing intent", () => {
     expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
     expect(res.json).toHaveBeenCalledWith({
       id: transfer.id,
-      type: transfer.type,
-      status: transfer.status,
+      type: outbound.type,
+      status: outbound.status,
       amount: transfer.amount,
       nevmAddress: transfer.nevmAddress,
       utxoAddress: transfer.utxoAddress,
       utxoXpub: transfer.utxoXpub,
       bridgeRequiresP2MR: false,
-      returnVault: { address: "0x2222222222222222222222222222222222222222", chainId: 57 },
     });
   });
 
@@ -143,7 +143,7 @@ describe("GET transfer signing intent", () => {
     const request = makeRequest({ authorization: `Bearer ${token}` });
     const first = makeResponse();
     await handler(request, first);
-    expect(first.status).toHaveBeenCalledWith(200);
+    expect(first.status).toHaveBeenCalledWith(type === "nevm-to-sys" ? 422 : 200);
     jest.mocked(fetch).mockResolvedValueOnce(Response.json({
       ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeRequiresP2MR: true } },
     }));

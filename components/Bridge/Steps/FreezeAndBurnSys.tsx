@@ -1,3 +1,4 @@
+import { useReturnDepositsOpen } from "../hooks/useReturnDepositsOpen";
 import { Alert, Box, Button, Typography } from "@mui/material";
 import { ERC20_MANAGER_CONTRACT_ADDRESS } from "@constants";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
@@ -20,6 +21,7 @@ type Props = {
 const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
   const { transfer, saveTransfer } = useTransfer();
   const { expectedChainId } = useNEVM();
+  const depositsOpen = useReturnDepositsOpen(transfer.version === "v2" && Boolean(transfer.paymentCommitment));
   const queryClient = useQueryClient();
   const recoveryFilter = { mutationKey: ["recover-freeze-burn", transfer.id], exact: true };
   const isRecovering = useIsMutating(recoveryFilter) > 0;
@@ -94,6 +96,13 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
         <RecoverFreezeBurn transferId={transfer.id} savedHash={transfer.freezeSubmittedHash} />
       </>
     );
+  }
+
+  if (!depositsOpen) {
+    return <>
+      <Alert severity="info">This transfer cannot start a new NEVM deposit. New deposits require an active Frame bridge and a P2MR payment account.</Alert>
+      <RecoverFreezeBurn transferId={transfer.id} savedHash={transfer.freezeSubmittedHash ?? pendingHash} />
+    </>;
   }
 
   if (isSignError) {

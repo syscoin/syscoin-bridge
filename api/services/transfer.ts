@@ -246,7 +246,12 @@ export class TransferService {
       throw new TransferNotFoundError();
     }
     const payouts = await reconcileObservedPayouts([transfer]);
-    return { ...applyObservedPayout(projectTransfer(transfer, { diagnostics }), payouts.get(transfer.id)), viewOnly: !diagnostics || !canWriteAuthorization(transfer) };
+    const previousDeployment = !canWriteAuthorization(transfer);
+    return {
+      ...applyObservedPayout(projectTransfer(transfer, { diagnostics }), payouts.get(transfer.id)),
+      viewOnly: !diagnostics || previousDeployment,
+      ...(previousDeployment && { previousDeployment: true }),
+    };
   }
 
   async getAuthorizedTransfer(
@@ -280,6 +285,11 @@ export class TransferService {
         (isP2mrPaymentAddress(transfer.utxoAddress) && !transfer.paymentCommitment) ||
         transfer.status !== freezeStatus || verifiedTransferProgressStatus(transfer) !== freezeStatus) {
       throw new TransferWriteConflictError("Transfer is not at its V2 NEVM freeze step.");
+    }
+    // A historical attempt may still report a hash or be cancelled during the drain.
+    if ((action === "reserve" || action === "dispatch") &&
+        (!frameDeploymentConfigured() || !transfer.paymentCommitment || transfer.utxoXpub !== transfer.utxoAddress)) {
+      throw new TransferWriteConflictError("New NEVM deposits require a NEVM Frame and a P2MR payment account.");
     }
     // A reservation is replaceable until dispatch atomically consumes it. Once
     // dispatched, only its owner can cancel after establishing no wallet send occurred.

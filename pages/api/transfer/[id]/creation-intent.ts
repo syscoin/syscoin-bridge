@@ -1,3 +1,4 @@
+import { FRAME_CLIENT_REQUIRED, FRAME_PROOF_HEADER, FRAME_PROOF_PROFILE } from "utils/frame-sdk";
 import { frameDeploymentConfigured } from "utils/frame-mode";
 import { checkFrameReadiness } from "api/services/frame-readiness";
 import type { NextApiHandler } from "next";
@@ -12,6 +13,7 @@ const handler: NextApiHandler = async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
   if (applyApiCors(req, res, {
     allowMethods: ["POST", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization", "X-Requested-With", FRAME_PROOF_HEADER],
     allowWildcardOrigin: false,
   })) return;
   if (req.method !== "POST") {
@@ -34,6 +36,9 @@ const handler: NextApiHandler = async (req, res) => {
     assertNewTransfer(req.body);
     const rules = await checkBridgeDepositAccount(req.body);
     await checkFrameReadiness(req.body, rules);
+    if (req.body.type === "nevm-to-sys" && req.headers[FRAME_PROOF_HEADER] !== FRAME_PROOF_PROFILE) {
+      throw new BridgeActivationError(422, FRAME_CLIENT_REQUIRED);
+    }
     return res.status(200).json(issueTransferCreationAuthorization(req.body, origin, token));
   } catch (error) {
     if (error instanceof BridgeActivationError) {

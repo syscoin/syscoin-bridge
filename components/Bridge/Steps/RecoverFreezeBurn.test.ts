@@ -66,6 +66,7 @@ describe("user existing-hash recovery control", () => {
 describe("freeze controls while recovery is pending", () => {
   const freeze = jest.fn<any>();
   const refetchQueries = jest.fn();
+  let depositsOpen = true;
   let count = 0, signError = false, freezeAttemptPending = false;
   let pendingHash: string | undefined;
   const code = ts.transpileModule(readFileSync(join(__dirname, "FreezeAndBurnSys.tsx"), "utf8"), {
@@ -76,12 +77,21 @@ describe("freeze controls while recovery is pending", () => {
     if (name === "react-query") return { useIsMutating: () => count, useQueryClient: () => ({ isMutating: () => count, refetchQueries }) };
     if (name === "@contexts/ConnectedWallet/NEVMProvider") return { useNEVM: () => ({ expectedChainId: "0x39" }) };
     if (name === "../context/TransferContext") return { useTransfer: () => ({ transfer: { id: "transfer-1", logs: [], freezeAttemptPending }, saveTransfer: jest.fn() }) };
+    if (name === "../hooks/useReturnDepositsOpen") return { useReturnDepositsOpen: () => depositsOpen };
     if (name === "../hooks/useFreezeAndBurn") return { useFreezeAndBurn: () => ({ mutate: freeze, isError: signError, pendingHash, isLoading: false, error: "RPC disconnected" }) };
     if (name === "../pending-freeze-burn") return require("../pending-freeze-burn");
     if (name === "../NEVMStepWrapepr" || name === "./RecoverFreezeBurn") return { __esModule: true, default: () => null };
     return require(name);
   }, freezeExports);
-  beforeEach(() => { count = 0; signError = false; freezeAttemptPending = false; pendingHash = undefined; freeze.mockClear(); });
+  beforeEach(() => { depositsOpen = true; count = 0; signError = false; freezeAttemptPending = false; pendingHash = undefined; freeze.mockClear(); });
+  it.each([false, true])("only offers transaction recovery while deposits are closed (saved hash=%s)", saved => {
+    depositsOpen = false;
+    if (saved) pendingHash = "0x" + "12".repeat(32);
+    const element = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
+    expect(element.props.children[1].props).toMatchObject({ transferId: "transfer-1", savedHash: pendingHash });
+    expect(renderToStaticMarkup(element)).not.toMatch(/>Confirm<|>Retry<|Resume submitted burn/);
+    expect(freeze).not.toHaveBeenCalled();
+  });
   it.each([false, true])("disables %s error-state signing and rechecks pending state before any signature", (error) => {
     signError = error; count = 1;
     const element = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
@@ -139,6 +149,13 @@ describe("persisted error recovery routing", () => {
     }
     return require(name);
   }, switchExports);
+  it.each([false, true])("explains why an unfinished transfer is read-only (previous deployment=%s)", previousDeployment => {
+    transfer = { id: "transfer-1", type: "nevm-to-sys", status: "mint-sysx", viewOnly: true, previousDeployment, logs: [] };
+    const html = renderToStaticMarkup(switchExports.default({}));
+    expect(html).toContain(previousDeployment ? "earlier bridge deployment" : "browser profile");
+    expect(html).not.toContain(previousDeployment ? "browser profile" : "earlier bridge deployment");
+  });
+
   it.each([false, true])("shows an included payout and its explorer link without wallet or save controls (viewOnly=%s)", (viewOnly) => {
     transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing",
       payoutTransactionHash: `0x${"a".repeat(64)}`, viewOnly, logs: [] };

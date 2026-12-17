@@ -1,3 +1,4 @@
+import { FRAME_PROOF_HEADER, FRAME_PROOF_PROFILE, hasFrameProofSupport } from "utils/frame-sdk";
 import { type FramePins, sameFramePins } from "utils/frame-mode";
 import { assertFrameTransfer } from "utils/frame-transfer";
 import { TransferAccessError } from "utils/transfer-access";
@@ -103,7 +104,11 @@ export const verifyTransferSigningIntent = async (
       cache: "no-store",
       credentials: "same-origin",
       redirect: "error",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(expected.type === "nevm-to-sys" && expected.status === "freeze-burn-sys" &&
+          hasFrameProofSupport() && { [FRAME_PROOF_HEADER]: FRAME_PROOF_PROFILE }),
+      },
     }
   ).catch(() => {
     throw unavailableIntent();

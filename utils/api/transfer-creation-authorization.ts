@@ -80,6 +80,7 @@ export const issueTransferCreationAuthorization = (
     const message = frameCreationMessage(transfer, frame, origin, writeToken, nonce, expiresAt);
     return { challenge: `${nonce}.${expiresAt}.${authenticate(message, true).toString("hex")}`, message, frame };
   }
+  if (transfer.type === "nevm-to-sys") throw new Error("New NEVM deposits require an active Frame bridge.");
   const expiresAt = now + TTL_MS;
   const message = formatIntent(transfer, origin, writeToken, creationChainId(), nonce, expiresAt);
   return { challenge: `${nonce}.${expiresAt}.${authenticate(message).toString("hex")}`, message };
@@ -118,6 +119,7 @@ export const verifyTransferCreationAuthorization = async (
       data: frameMessageHash(message), chainId: frame.chainId, genesisHash: frame.genesisHash });
     return true;
   }
+  if (transfer.type === "nevm-to-sys") return false;
   if (typeof signedMessage !== "string" || signedMessage.length > 2 + MAX_SIGNATURE_BYTES * 2 ||
       !/^0x(?:[0-9a-f]{2})*$/i.test(signedMessage)) return false;
   const chainId = creationChainId();
@@ -132,7 +134,6 @@ export const verifyTransferCreationAuthorization = async (
   try {
     if (signedMessage.length > 2 && verifySignature(message, signedMessage, transfer.nevmAddress!)) return true;
   } catch { /* A smart wallet may use a contract signature envelope. */ }
-  if (transfer.type === "nevm-to-sys" && transfer.paymentCommitment !== undefined) return false;
   await chargeContractVerification();
   return verifyNevmContractSignature(transfer.nevmAddress!, message, signedMessage, chainId);
 };

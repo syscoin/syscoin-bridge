@@ -1,3 +1,4 @@
+import { historicalFreeze, historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import Web3 from "web3";
 import { AbiItem } from "web3-utils";
@@ -225,7 +226,7 @@ const mixedConversionTransaction = (options: {
 const freeze = (changes: Record<string, unknown> = {}, destination = address) => ({
   hash: freezeHash, from: recipient, to: manager, value: "100000000000000000",
   blockNumber: 100, blockHash, transactionIndex: 0,
-  input: mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find((method) => method.name === "freezeBurn")!,
+  input: mockWeb3.eth.abi.encodeFunctionCall(historicalFreeze,
     ["100000000000000000", "0x0000000000000000000000000000000000000000", "0", destination]),
   ...changes,
 });
@@ -241,7 +242,7 @@ const freezeReceipt = (changes: Record<string, unknown> = {}, destination = addr
   transactionHash: freezeHash, status: true, to: manager, blockNumber: 100,
   blockHash, transactionIndex: 0,
   logs: [{ address: manager, topics: [
-    mockWeb3.eth.abi.encodeEventSignature(managerAbi.find((method) => method.name === "TokenFreeze")!),
+    mockWeb3.eth.abi.encodeEventSignature(historicalFreezeEvent),
     mockWeb3.eth.abi.encodeParameter("uint64", SYSX_ASSET_GUID),
     mockWeb3.eth.abi.encodeParameter("address", recipient),
   ], data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], [amount, destination]) }],
@@ -1246,7 +1247,7 @@ describe("canonical transfer progress", () => {
 
     it("rejects a pending freeze call with a mismatched destination", async () => {
       mockWeb3.eth.getTransaction.mockResolvedValue(freeze({ input:
-        mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find((method) => method.name === "freezeBurn")!,
+        mockWeb3.eth.abi.encodeFunctionCall(historicalFreeze,
           ["100000000000000000", "0x0000000000000000000000000000000000000000", "0", olderAddress]),
       }));
       await expect(canonicalizeTransferProgress(nevmTransfer({ status: "confirm-freeze-burn-sys", logs: [log("freeze-burn-sys", { hash: freezeHash })] })))

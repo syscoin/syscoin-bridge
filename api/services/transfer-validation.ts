@@ -156,7 +156,9 @@ export const assertNewTransfer = (transfer: ITransfer): void => {
     ),
     "Invalid new transfer ID"
   );
-  if (transfer.type === "nevm-to-sys" && isP2mrPaymentAddress(transfer.utxoAddress)) {
+  if (transfer.type === "nevm-to-sys") {
+    assertValid(isP2mrPaymentAddress(transfer.utxoAddress) && transfer.utxoXpub === transfer.utxoAddress,
+      "New NEVM deposits require a native P2MR payment account.");
     assertValid(matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment), "Payment commitment does not match destination");
   }
   const initialStatus =

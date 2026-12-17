@@ -1,3 +1,4 @@
+import { useReturnDepositsOpen } from "../hooks/useReturnDepositsOpen";
 import { useConstants } from "@contexts/useConstants";
 import NEVMConnect from "components/Bridge/WalletSwitch/NEVMConnect";
 import UTXOConnect, {
@@ -243,6 +244,7 @@ const BridgeConnectValidateStep: React.FC<
   const nevmBalance = useNevmBalanceBaseUnits(nevmAddress);
 
   const fromUtxo = transfer.type === "sys-to-nevm";
+  const depositsOpen = useReturnDepositsOpen(!fromUtxo);
   const sourceAsset = getSelectedSourceAsset(transfer.type, utxoAssetType);
   const useSysx = sourceAsset === "sysx";
 
@@ -287,6 +289,11 @@ const BridgeConnectValidateStep: React.FC<
     });
   };
 
+  if (!fromUtxo && !depositsOpen) {
+    return <Typography>New NEVM deposits are unavailable until the Frame bridge is active.
+      To recover a submitted deposit, open the original transfer and verify its transaction hash.</Typography>;
+  }
+
   if (isLoading) {
     return <BridgeLoading />;
   }
@@ -302,12 +309,7 @@ const BridgeConnectValidateStep: React.FC<
           {transfer.type === "sys-to-nevm" ? (
             <UTXOWrapped transfer={modifiedTransfer} />
           ) : (
-            <>
-              <NEVMWrapped transfer={modifiedTransfer} />
-              {paymentCommitment && !constants?.frameDepositsOnly && (
-                <Typography variant="body2">P2MR deposits require a Pali NEVM Frame account. This bridge is not ready for those deposits.</Typography>
-              )}
-            </>
+            <NEVMWrapped transfer={modifiedTransfer} />
           )}
         </Box>
         <Box sx={{ mt: 2, mb: 2 }}>

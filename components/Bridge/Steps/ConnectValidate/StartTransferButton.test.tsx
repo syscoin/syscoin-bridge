@@ -8,6 +8,7 @@ import { ConnectValidateStartTransferButton } from "./StartTransferButton";
 let recipient = "0x" + "11".repeat(20);
 let isTestnet = false;
 let mockFrame = false;
+let legacyAddress: string | undefined;
 const commitment = "42".repeat(32);
 const mainnetAddress = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
 const testnetAddress = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.testnet);
@@ -16,8 +17,8 @@ jest.mock("react-hook-form", () => ({
   useFormContext: () => ({
     watch: (field: string) => ({
       amount: "1", nevmAddress: recipient, paymentCommitment: commitment,
-      utxoAddress: isTestnet ? testnetAddress : mainnetAddress,
-      utxoXpub: isTestnet ? testnetAddress : mainnetAddress,
+      utxoAddress: legacyAddress ?? (isTestnet ? testnetAddress : mainnetAddress),
+      utxoXpub: legacyAddress ?? (isTestnet ? testnetAddress : mainnetAddress),
       utxoAssetType: "sys",
     } as Record<string, string>)[field],
     formState: { errors: {}, isValid: true },
@@ -67,6 +68,17 @@ it.each([false, true])("only offers a P2MR return with a Frame account on testne
   const render = () => renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, {
     transfer: { ...transfer, type: "nevm-to-sys" }, isSaving: false,
   }));
+  try {
+    legacyAddress = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(20, 1), 0, testnet ? "tsys" : "sys");
+    for (const active of [false, true]) {
+      mockFrame = active;
+      expect(render()).toMatch(/<button[^>]*disabled/);
+      expect(render()).not.toContain("Approve the transfer details");
+    }
+  } finally {
+    legacyAddress = undefined;
+    mockFrame = false;
+  }
   expect(render()).toMatch(/<button[^>]*disabled/);
   mockFrame = true;
   try {

@@ -1,3 +1,4 @@
+import * as frameSDK from "utils/frame-sdk";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -225,6 +226,7 @@ describe("transfer save recovery", () => {
       frameConfig = { frameDepositsOnly: true, chain_id: chainId, frameGenesisHash: genesisHash,
         contracts: { relayContract: { address: relay }, ecr20ManagerContract: { address: vault } } };
       mockGetWriteToken.mockReturnValue(token);
+      jest.spyOn(frameSDK, "hasFrameProofSupport").mockReturnValue(true);
       mockAuthorizeCreation.mockImplementation(requestTransferCreationAuthorization);
       request.mockReset().mockImplementation(async ({ method }) => {
         if (method === "eth_chainId") return chainId;
@@ -238,6 +240,7 @@ describe("transfer save recovery", () => {
       jest.spyOn(global, "fetch").mockImplementation(async (url, init) => {
         const target = "/api/transfer/" + transfer.id;
         if (url === target + "/creation-intent" && init?.method === "POST") {
+          expect(new Headers(init.headers).get("x-syscoin-frame-proof")).toBe("native-p2mr-v1");
           const bearer = new Headers(init.headers).get("Authorization")!.slice(7);
           const intent = issueTransferCreationAuthorization(JSON.parse(String(init.body)), origin, bearer);
           issued.push(intent);

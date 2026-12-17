@@ -1,9 +1,5 @@
-import { freezeSubmissionHash, submitFreezeBurn } from "components/Bridge/pending-freeze-burn";
-import { assertReturnSigningVault, verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
-import { returnFreezeMethod } from "utils/bridge-payment";
+import { verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
 import { Dispatch } from "react";
-import Web3 from "web3";
-import { Contract } from "web3-eth-contract";
 import { TransactionReceipt } from "web3-core";
 import { SYSX_ASSET_GUID } from "../constants";
 import { addLog, TransferActions } from "../store/actions";
@@ -13,43 +9,10 @@ import { SendUtxoTransaction } from "@contexts/ConnectedWallet/Provider";
 import burnSysx from "./burnSysx";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import { assertMatchingPaymentAddress } from "utils/utxo-account";
-import { toWei } from "web3-utils";
 import { captureException } from "@sentry/nextjs";
-import { useErc20ManagerContract } from "components/Bridge/hooks/useErc20ManagerContract";
 
 const ERROR_MESSAGE_EVM_ONLY =
   "Method only available when connected on EVM chains";
-
-const freezeAndBurn = (
-  contract: Contract,
-  transfer: ITransfer,
-  dispatch: Dispatch<TransferActions>
-) => {
-  const amount = toWei(transfer.amount.toString(), "ether");
-
-  const method = returnFreezeMethod(contract, amount, transfer);
-  return submitFreezeBurn(transfer, async () => () => new Promise<string>((resolve, reject) => {
-    method
-      .send({ from: transfer.nevmAddress, gas: 400000, value: amount })
-      .once("transactionHash", (result: any) => {
-        const hash = transfer.version === "v2" ? freezeSubmissionHash(result) :
-          typeof result === "string" ? result : result?.hash;
-        if (!hash) {
-          dispatch(addLog(COMMON_STATUS.ERROR, "Freeze and Burn error - no hash", { error: result }));
-          reject("Failed to freeze and burn - no transaction hash received");
-        } else {
-          resolve(hash);
-        }
-      })
-      .on("error", (error: { message: string }) => {
-        dispatch(addLog(COMMON_STATUS.ERROR, "Freeze and Burn error", { error }));
-        reject(transfer.version === "v2" ? error : error.message);
-      });
-  })).then((hash) => {
-    dispatch(addLog(ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS, "Freeze and Burn SYS", hash));
-    return hash;
-  });
-};
 
 const confirmFreezeAndBurnSys = async (
   transfer: ITransfer,
@@ -213,7 +176,6 @@ const burnSysxToSys = async (
 
 const runWithNevmToSysStateMachine = async (
   transfer: ITransfer,
-  web3: Web3,
   syscoinInstance: syscoin,
   sendUtxoTransaction: SendUtxoTransaction,
   dispatch: Dispatch<TransferActions>,
@@ -223,16 +185,12 @@ const runWithNevmToSysStateMachine = async (
     duration?: number,
     confirmations?: number
   ) => Promise<utils.BlockbookTransactionBTC | TransactionReceipt>,
-  erc20Manager: ReturnType<typeof useErc20ManagerContract>,
   switchToUtxo?: () => Promise<string>
 ) => {
   assertMatchingPaymentAddress(transfer.utxoXpub, transfer.utxoAddress);
   switch (transfer.status) {
-    case "freeze-burn-sys": {
-      const intent = await verifyTransferSigningIntent(transfer);
-      assertReturnSigningVault(intent, erc20Manager.options.address, await web3.eth.getChainId());
-      return freezeAndBurn(erc20Manager, transfer, dispatch);
-    }
+    case "freeze-burn-sys":
+      throw new Error("Legacy deposits are closed. Recover an existing deposit with its transaction hash.");
     case "confirm-freeze-burn-sys": {
       return confirmFreezeAndBurnSys(transfer, confirmTransaction, dispatch);
     }

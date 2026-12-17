@@ -1,3 +1,4 @@
+import { FRAME_CLIENT_REQUIRED, FRAME_PROOF_HEADER, FRAME_PROOF_PROFILE, hasFrameProofSupport } from "utils/frame-sdk";
 import { type FramePins, sameFramePins } from "utils/frame-mode";
 import { frameCreationMessage } from "utils/frame-transfer";
 import { sendFrame, type FrameWallet } from "./frame-wallet";
@@ -33,6 +34,11 @@ export const requestTransferCreationAuthorization = async ({
   frame,
   switchToNevm,
 }: CreationOptions): Promise<TransferCreationAuthorization> => {
+  if (transfer.type === "nevm-to-sys" && !frame) {
+    throw new Error("New NEVM deposits require an active Frame bridge.");
+  }
+  const incoming = transfer.type === "nevm-to-sys";
+  if (incoming && !hasFrameProofSupport()) throw new Error(FRAME_CLIENT_REQUIRED);
   const signer = transfer.nevmAddress;
   const expectedChain = normalizeEvmChainId(expectedChainId);
   if (!signer || !/^0x[0-9a-f]{40}$/i.test(signer) || !expectedChain) {
@@ -59,6 +65,7 @@ export const requestTransferCreationAuthorization = async ({
     redirect: "error",
     headers: {
       "Content-Type": "application/json",
+      ...(incoming && { [FRAME_PROOF_HEADER]: FRAME_PROOF_PROFILE }),
       Authorization: `Bearer ${writeToken}`,
     },
     body: JSON.stringify(transfer),
