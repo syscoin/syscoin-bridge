@@ -108,7 +108,8 @@ declare module "syscoinjs-lib" {
     ): Promise<any>;
     export function fetchBackendRawTx(
       backendUrl: string,
-      txid: string
+      txid: string,
+      transport?: { fetch: typeof globalThis.fetch; signal: AbortSignal }
     ): Promise<BlockbookTransactionBTC & { tokenType: string }>;
 
     export const syscoinNetworks: {

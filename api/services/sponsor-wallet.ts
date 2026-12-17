@@ -16,6 +16,7 @@ import SponsorWalletTransactions, {
 import { syscoin, UTXOTransaction, utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
+import { fetchPrevoutResponse, PREVOUT_TIMEOUT_MS } from "utils/prevout-response";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { TransactionConfig } from "web3-core";
@@ -30,6 +31,14 @@ export { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 type PaymentStatus = Awaited<ReturnType<typeof getBridgeActivation>>["paymentStatus"];
 type SponsorPaymentProfile = { isTestnet: boolean; suite: "shrincs-sha256-v1"; paymentStatus?: PaymentStatus };
 type SponsorPaymentSuite = SponsorPaymentProfile["suite"];
+
+function fetchBlockbookPrevout(blockbook: string, txid: string) {
+  // The SDK shares the caller's deadline across retries and body reads.
+  return syscoinUtils.fetchBackendRawTx(blockbook, txid, {
+    fetch: fetchPrevoutResponse,
+    signal: AbortSignal.timeout(PREVOUT_TIMEOUT_MS),
+  });
+}
 
 function assertPreparedSponsorProfile(
   current: SponsorPaymentProfile | undefined,
@@ -521,8 +530,7 @@ export class SponsorWalletService {
       const exported = await exportPsbtWithPrevouts(
         prepared.psbt,
         prepared.assets,
-        (txid) =>
-          syscoinUtils.fetchBackendRawTx(getUtxoBlockbookUrl(), txid)
+        (txid) => fetchBlockbookPrevout(getUtxoBlockbookUrl(), txid)
       );
       this.assertAuthenticatedSponsorFunding(prepared.psbt, sponsorKey, sponsorAddress);
       assertPreparedSponsorProfile(await this.checkSponsoredBurnProfile(transfer), paymentProfile?.suite);
@@ -748,7 +756,7 @@ export class SponsorWalletService {
     }
     const walletPsbt = await burnSysx(new syscoin(null, blockbook, network), transfer.amount, SYSX_ASSET_GUID,
       transfer.utxoAddress!, transfer.utxoXpub!, nevmRecipientBytes(transfer.nevmAddress).toString("hex"),
-      txid => syscoinUtils.fetchBackendRawTx(blockbook, txid), status);
+      txid => fetchBlockbookPrevout(blockbook, txid), status);
     const encoded = JSON.stringify(walletPsbt);
     const persisted = await SponsorWalletTransactions.updateOne({ ...filter, walletBurnPsbt: { $exists: false } },
       { $set: { walletBurnPsbt: encoded } }, { writeConcern: { w: "majority", j: true } });
@@ -1534,14 +1542,7 @@ export class SponsorWalletService {
     if (sponsorIndexes.length !== 1) throw new Error("Invalid saved sponsor fee input");
     const sponsorIndex = sponsorIndexes[0];
     const txid = this.psbtInputKey(signed.ins[sponsorIndex]).split(":")[0];
-    // The installed SDK supports a bounded transport even though its declaration lists two arguments.
-    const fetchRaw = syscoinUtils.fetchBackendRawTx as unknown as (
-      blockbook: string, txid: string, transport: { fetch: typeof globalThis.fetch; signal: AbortSignal }
-    ) => Promise<{ hex?: string } | null>;
-    const response = await fetchRaw(getUtxoBlockbookUrl(), txid, {
-      fetch: globalThis.fetch,
-      signal: AbortSignal.timeout(5_000),
-    });
+    const response = await fetchBlockbookPrevout(getUtxoBlockbookUrl(), txid);
     if (typeof response?.hex !== "string") throw new Error("Saved sponsor fee parent is unavailable");
     const parent = Transaction.fromHex(response.hex);
     this.assertAuthenticatedSponsorFunding({

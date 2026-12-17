@@ -7,6 +7,7 @@ import { createShrincsPaymentInputVerifier } from "../p2mr-payment-signature";
 import SponsorUtxoReservation from "models/sponsor-utxo-reservation";
 import SponsorWalletTransactions from "models/sponsor-wallet-transactions";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
+import { MAX_PREVOUT_RESPONSE_BYTES } from "utils/prevout-response";
 import paymentFixture from "./fixtures/pali-p2mr-sponsored-burn.json";
 import walletBurn from "./fixtures/pali-p2mr-wallet-burn.json";
 
@@ -221,6 +222,26 @@ describe("mixed-owner sponsored PSBT signing", () => {
     expect(parent).toHaveBeenCalledWith(expect.any(String), sponsorParent.getId(), expect.any(Object));
     expect(attempted).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a saved burn for retry if the SDK gets an oversized parent", async () => {
+    const { row, sponsorParent } = signedNativeSponsorFunding(50_000, 49_000);
+    const service = new SponsorWalletService() as any;
+    jest.spyOn(service, "checkSponsoredBurnProfile").mockResolvedValue(undefined);
+    jest.spyOn(service, "liveSponsorTransaction").mockResolvedValue(undefined);
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(Response.json({
+      hex: sponsorParent.toHex(),
+    }, { headers: { "content-length": String(MAX_PREVOUT_RESPONSE_BYTES + 1) } }));
+    const attempted = jest.spyOn(SponsorWalletTransactions, "updateOne");
+    const send = jest.spyOn(syscoinUtils, "sendRawTransaction");
+
+    await expect(service.broadcastPreparedUtxo(row, {
+      type: "sys-to-nevm", nevmAddress: "0x" + "11".repeat(20), amount: "0.1",
+    })).rejects.toBeInstanceOf(SponsorNonceRecoveryError);
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(sponsorParent.getId()),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(attempted).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it.each([
