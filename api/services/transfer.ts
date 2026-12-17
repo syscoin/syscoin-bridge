@@ -1,3 +1,5 @@
+import { configuredFramePins, frameDeploymentConfigured, type FramePins } from "utils/frame-mode";
+import { checkFrameReadiness } from "./frame-readiness";
 import {
   COMMON_STATUS,
   ETH_TO_SYS_TRANSFER_STATUS,
@@ -66,6 +68,17 @@ type TransferCreationOptions = {
   chargeContractVerification?: () => Promise<void>;
 };
 
+// Keep a verified creation receipt tied to this deployment. Operators drain older transfers
+// before switching. Their history remains visible even if the old write token still exists.
+const frameDomain = (pins: FramePins) => createHash("sha256").update(JSON.stringify(pins)).digest("hex");
+function canWriteAuthorization(record: { frameAuthorization?: string }) {
+  const pins = configuredFramePins();
+  return pins ? typeof record.frameAuthorization === "string" &&
+    record.frameAuthorization.startsWith(frameDomain(pins) + ":") &&
+    /^0x(?!0{64}$)[0-9a-f]{64}$/.test(record.frameAuthorization.slice(65)) :
+    record.frameAuthorization === undefined;
+}
+
 const hashWriteToken = (writeToken: string) =>
   createHash("sha256").update(writeToken, "utf8").digest("hex");
 
@@ -133,6 +146,7 @@ const projectTransfer = (transfer: unknown, options: {
   if (source.type === "nevm-to-sys" && continuation.status === COMMON_STATUS.ERROR) {
     source.freezeRecoveryAllowed = checkpoint !== undefined;
   }
+  delete source.frameAuthorization;
   delete source.writeTokenHash;
   delete source.progressStatus;
   const historyEvidence: TransferHistoryEvidence | undefined = source.historyEvidence;
@@ -232,7 +246,7 @@ export class TransferService {
       throw new TransferNotFoundError();
     }
     const payouts = await reconcileObservedPayouts([transfer]);
-    return { ...applyObservedPayout(projectTransfer(transfer, { diagnostics }), payouts.get(transfer.id)), viewOnly: !diagnostics };
+    return { ...applyObservedPayout(projectTransfer(transfer, { diagnostics }), payouts.get(transfer.id)), viewOnly: !diagnostics || !canWriteAuthorization(transfer) };
   }
 
   async getAuthorizedTransfer(
@@ -245,6 +259,7 @@ export class TransferService {
 
     if (!transfer) throw new TransferNotFoundError();
     if (
+      !canWriteAuthorization(transfer) ||
       !transfer.writeTokenHash ||
       !findMatchingWriteToken(writeTokens, transfer.writeTokenHash)
     ) {
@@ -410,17 +425,21 @@ export class TransferService {
         creation.chargeContractVerification ?? creation.charge
       ))) {
         throw new TransferWriteUnauthorizedError(
+          frameDeploymentConfigured() ? "Frame authorization is invalid or expired. Recheck the transfer and selected Frame account." :
           transfer.type === "nevm-to-sys" && transfer.paymentCommitment !== undefined
-            ? "Start the transfer again and sign with the ordinary NEVM account sending the deposit."
+            ? "P2MR return deposits require a NEVM Frame account."
             : "Transfer authorization is invalid or expired. Sign with the selected NEVM wallet. Smart wallets must be deployed."
         );
       }
       // A challenge can straddle activation while the NEVM wallet is signing.
-      await checkBridgeDepositAccount(transfer);
+      const rules = await checkBridgeDepositAccount(transfer);
+      const frame = await checkFrameReadiness(transfer, rules);
       await creation.charge();
       const created = await TransferModel.create({
         ...toTransferUpdate(transfer),
         id: transfer.id,
+        ...(frame && { frameAuthorization: frameDomain(frame) + ":" +
+          (creation.authorization as { frameTransactionHash: string }).frameTransactionHash }),
         version: "v2",
         createdAt: Date.now(),
         writeTokenHash: hashWriteToken(writeToken),
@@ -433,7 +452,7 @@ export class TransferService {
     const writeToken = existing.writeTokenHash
       ? findMatchingWriteToken(writeTokens, existing.writeTokenHash)
       : undefined;
-    if (!writeToken || !existing.writeTokenHash) {
+    if (!writeToken || !existing.writeTokenHash || !canWriteAuthorization(existing)) {
       throw new TransferWriteUnauthorizedError();
     }
 

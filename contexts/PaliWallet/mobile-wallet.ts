@@ -20,7 +20,7 @@ export type MobileWalletClient = {
   connect(options: { requiredNamespaces: Record<string, { chains: string[]; methods: string[]; events: string[] }> }): Promise<{
     uri?: string; approval(): Promise<MobileSession>;
   }>;
-  request(options: { topic: string; chainId: string; request: { method: Method; params: unknown[] } }): Promise<unknown>;
+  request(options: { topic: string; chainId: string; request: { method: Method | "pali_getFrameAccount" | "pali_sendFrameTransaction"; params: unknown[] }; expiry?: number }): Promise<unknown>;
   disconnect(options: { topic: string; reason: { code: number; message: string } }): Promise<void>;
   on(event: ClientEvent, handler: Handler): void;
   off(event: ClientEvent, handler: Handler): void;
@@ -101,6 +101,16 @@ async function initClient(projectId: string): Promise<MobileWalletClient> {
   });
 }
 
+// One WalletConnect client owns distinct UTXO and NEVM topics.
+let shared: { project: string; client: Promise<MobileWalletClient> } | undefined;
+export function sharedMobileClient(project: string): Promise<MobileWalletClient> {
+  if (shared?.project === project) return shared.client;
+  const entry = { project, client: initClient(project) };
+  shared = entry;
+  void entry.client.catch(() => { if (shared === entry) shared = undefined; });
+  return entry.client;
+}
+
 function validateSession(session: MobileSession, network: Network, now: () => number) {
   const entries = Object.entries(session?.namespaces ?? {});
   const [key, ns] = entries[0] ?? [];
@@ -159,7 +169,7 @@ function accountDetails(value: unknown, view: Active, fullGenesis: boolean): Mob
 
 export function createPaliMobileWallet(
   onState: (state: MobileWalletState) => void,
-  init = initClient,
+  init = sharedMobileClient,
   verifyGenesis = assertBlockbookGenesis,
   now = Date.now,
   verifyPolicy = assertPaliMobilePolicy,

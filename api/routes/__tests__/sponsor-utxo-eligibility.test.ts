@@ -126,7 +126,7 @@ describe("sponsored UTXO eligibility", () => {
       data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], ["10000000", destination]) }] });
     const saved = { ...transfer, utxoAddress: destination, utxoXpub: destination };
     await expect(assertFreezeBurnMatchesTransfer(saved)).resolves.toMatchObject({ transactionHash: txHash });
-    await expect(assertFreezeBurnMatchesTransfer({ ...saved, paymentCommitment: commitment })).rejects.toThrow("not a supported freeze and burn call");
+    await expect(assertFreezeBurnMatchesTransfer({ ...saved, paymentCommitment: commitment })).rejects.toThrow("verified NEVM Frame receipt");
   });
 
   it("rejects pre-activation mints", async () => {

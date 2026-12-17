@@ -1,3 +1,5 @@
+import { getFramePins } from "utils/frame-mode";
+import { useConstants } from "@contexts/useConstants";
 import { isWatchingPayout, ObservedPayoutWatch, observedPayoutPollInterval, passivelyCheckingPayout } from "utils/transfer-progress";
 import { TransferAccessError } from "utils/transfer-access";
 import { COMMON_STATUS, ITransfer } from "@contexts/Transfer/types";
@@ -55,7 +57,8 @@ export const TransferContextProvider: React.FC<
   const [isRetryingSave, setIsRetryingSave] = useState(false);
   const creation = useRef<PendingCreation>();
   const payoutWatch = useRef<ObservedPayoutWatch>({ ids: new Set() });
-  const { expectedChainId } = useNEVM();
+  const { constants } = useConstants();
+  const { expectedChainId, frameWallet, frameMobile } = useNEVM();
   const { version, isEVMInjected, isBitcoinBased, switchTo, assertMobilePolicy } = usePaliWalletV2();
   const queryClient = useQueryClient();
   const {
@@ -137,8 +140,9 @@ export const TransferContextProvider: React.FC<
               url,
               writeToken,
               expectedChainId,
-              getWallet: () => window.ethereum,
-              switchToNevm: isPaliV2UtxoMode(version, isEVMInjected, isBitcoinBased)
+              frame: getFramePins(constants),
+              getWallet: () => constants?.frameDepositsOnly ? frameWallet : window.ethereum,
+              switchToNevm: !frameMobile?.state.connected && isPaliV2UtxoMode(version, isEVMInjected, isBitcoinBased)
                 ? () => switchTo("ethereum")
                 : undefined,
             }),
@@ -166,7 +170,16 @@ export const TransferContextProvider: React.FC<
             : {}),
         },
       };
-      const res = creating ? await fetch(url, request) : await patchTransferProgress(url, request);
+      let res = creating ? await fetch(url, request) : await patchTransferProgress(url, request);
+      // Only poll for the existing approval. Retain the same proof on transport
+      // failures and on manual retry so a slow block never triggers a second fee.
+      if (authorization && "frameTransactionHash" in authorization) {
+        for (let poll = 0; res.status === 425 && poll < 12 && creation.current === pendingCreation; ++poll) {
+          await new Promise(resolve => setTimeout(resolve, 15000));
+          if (creation.current !== pendingCreation) break;
+          res = await fetch(url, request);
+        }
+      }
       if (pendingCreation && creation.current === pendingCreation && res.status === 401) {
         // The challenge may have expired. The next explicit submit can sign
         // a fresh one. Transport failures retain the current authorization.

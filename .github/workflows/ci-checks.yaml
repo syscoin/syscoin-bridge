@@ -50,3 +50,49 @@ jobs:
           sh deploy/validate-env.test.sh
       - name: Build Application
         run: yarn build
+
+  # Keep the deployed lockfile until the Frame SDK is published. Exercise
+  # its proposed replacement separately with the same resolved dependencies.
+  frame-sdk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      SDK_REV: d4b7d634fa23c0bc88659175aa30373f13baad92
+      SDK_TREE: ed6088561739d9e40c1ae89384d850c4eca2be88
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: bridge
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: syscoin/syscoinjs-lib
+          ref: ${{ env.SDK_REV }}
+          path: frame-sdk
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: yarn
+          cache-dependency-path: bridge/yarn.lock
+      - name: Pack the reviewed SDK
+        working-directory: frame-sdk
+        run: |
+          test "$(git rev-parse HEAD)" = "$SDK_REV"
+          test "$(git rev-parse HEAD^{tree})" = "$SDK_TREE"
+          npm pack --ignore-scripts --offline --pack-destination "$RUNNER_TEMP"
+      - name: Exercise the Frame integration
+        working-directory: bridge
+        run: |
+          npm install -g yarn@1.22.22
+          yarn install --frozen-lockfile
+          lib=node_modules/syscoinjs-lib
+          mv "$lib" "$RUNNER_TEMP/public-sdk"
+          mkdir "$lib"
+          tar -xzf "$RUNNER_TEMP/syscoinjs-lib-2.1.2.tgz" -C "$lib" --strip-components=1
+          if [ -d "$RUNNER_TEMP/public-sdk/node_modules" ]; then
+            mv "$RUNNER_TEMP/public-sdk/node_modules" "$lib/"
+          fi
+          node -e 'require("node:assert/strict").equal(require("syscoinjs-lib/package.json").version, "2.1.2")'
+          yarn test --runInBand --runTestsByPath api/services/__tests__/frame-{account,cutover,receipts}.test.ts

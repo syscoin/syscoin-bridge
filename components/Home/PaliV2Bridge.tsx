@@ -4,12 +4,12 @@ import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
 import Link from "next/link";
 import { useFeatureFlags } from "components/Bridge/hooks/useFeatureFlags";
 
-export const PaliV2Bridge = () => {
+export const PaliV2Bridge = ({ frame }: { frame?: boolean }) => {
   const { isEnabled } = useFeatureFlags();
 
   const isPaliV2NevmEnabled = isEnabled("isPaliV2NevmEnabled");
 
-  if (!isPaliV2NevmEnabled) {
+  if (!frame && !isPaliV2NevmEnabled) {
     return (
       <Box display="flex" justifyContent="space-between">
         <Alert severity="warning">

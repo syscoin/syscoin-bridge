@@ -1,3 +1,4 @@
+import { verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
 import { SendUtxoTransaction } from "@contexts/ConnectedWallet/Provider";
 import { Dispatch } from "react";
 import { SPVProof, syscoin, utils as syscoinUtils } from "syscoinjs-lib";
@@ -210,6 +211,8 @@ const runWithSysToNevmStateMachine = async (
           : new Error("Unable to estimate gas for proof submission");
       }
 
+      const checked = await verifyTransferSigningIntent(transfer);
+      if (checked.frame) throw new Error("Legacy transfers cannot submit Frame relay transactions.");
       return new Promise((resolve, reject) => {
         method
           .send({

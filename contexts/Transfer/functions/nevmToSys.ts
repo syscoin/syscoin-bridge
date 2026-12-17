@@ -1,6 +1,6 @@
 import { freezeSubmissionHash, submitFreezeBurn } from "components/Bridge/pending-freeze-burn";
 import { assertReturnSigningVault, verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
-import { paymentProofOptions, returnFreezeMethod } from "utils/bridge-payment";
+import { returnFreezeMethod } from "utils/bridge-payment";
 import { Dispatch } from "react";
 import Web3 from "web3";
 import { Contract } from "web3-eth-contract";
@@ -114,6 +114,7 @@ const mintSysx = async (
   }
   const receipt = freezeBurnConfirmationLog.payload.data as TransactionReceipt;
   const intent = await verifyTransferSigningIntent(transfer);
+  if (intent.frame || intent.paymentCommitment) throw new Error("Use the Frame bridge to mint a P2MR deposit.");
   if (intent.mintSourceHash && intent.mintSourceHash !== receipt.transactionHash.toLowerCase()) {
     throw new Error("Mint source changed. Refresh the transfer.");
   }
@@ -124,7 +125,6 @@ const mintSysx = async (
   const assetOpts = {
     web3url: process.env.NEXT_PUBLIC_NEVM_RPC_URL || "https://rpc.syscoin.org",
     ethtxid: receipt.transactionHash,
-    ...paymentProofOptions(intent),
   };
   // will be auto filled based on ethtxid eth-proof
   const assetMap = null;

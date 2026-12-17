@@ -1,3 +1,4 @@
+import { getFramePins, sameFramePins } from "utils/frame-mode";
 import { paymentProofOptions } from "utils/bridge-payment";
 import { ITransfer } from "@contexts/Transfer/types";
 import { useMutation } from "react-query";
@@ -23,6 +24,12 @@ export const useMintSysx = (transfer: ITransfer) => {
   const wallet = usePaliWalletV2();
   const mint = (intent: TransferSigningIntent, transactionHash: string, funding: "wallet" | "sponsor") =>
     async (pending: () => string | undefined) => {
+      if (!sameFramePins(getFramePins(constants), intent.frame)) throw new Error("The bridge signing mode changed. Reload and reconnect.");
+      if (intent.paymentCommitment && !intent.frame) throw new Error("P2MR mints require a verified Frame deposit.");
+      if (intent.frame && (funding !== "wallet" || typeof utils.buildFrameEthProof !== "function" ||
+          !constants?.rpc.nevm || !intent.paymentCommitment || intent.mintSourceHash !== transactionHash.toLowerCase())) {
+        throw new Error("Frame deposits require a verified mint source and Pali wallet funding.");
+      }
       if (funding === "sponsor") {
         const sponsored = await requestSponsoredUtxo(transfer.id, "mint");
         if (!sponsored.sponsored) throw new MintSponsorUnavailable(sponsored.reason);
@@ -39,9 +46,10 @@ export const useMintSysx = (transfer: ITransfer) => {
       const assetOpts = {
         web3url: constants?.rpc.nevm ?? "https://rpc.syscoin.org",
         ethtxid: transactionHash,
+        ...(intent.frame && { frameDepositsOnly: true }),
         ...paymentProofOptions(intent),
       };
-      const assetMap = null;
+      const assetMap = intent.frame ? undefined : null;
 
       const res = await syscoinInstance.assetAllocationMint(
         assetOpts,

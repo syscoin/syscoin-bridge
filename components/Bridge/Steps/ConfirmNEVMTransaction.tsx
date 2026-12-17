@@ -5,6 +5,7 @@ import { useNevmTransferConfirmation } from "../hooks/useNevmTransaction";
 import { useEffect } from "react";
 import NEVMStepWrapper from "../NEVMStepWrapepr";
 import { useConstants } from "@contexts/useConstants";
+import { getFramePins } from "utils/frame-mode";
 import ReceivedNevmPayout from "./ReceivedNevmPayout";
 
 type Props = {
@@ -30,7 +31,13 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
   const sourceTxHash = sourceLog?.payload.data.hash;
 
   const isPayout = successStatus === COMMON_STATUS.COMPLETED;
-  const query = useNevmTransferConfirmation(sourceTxHash, {
+  const frame = getFramePins(constants);
+  const query = useNevmTransferConfirmation(constants ? sourceTxHash : undefined, {
+    frame,
+    deposit: frame && !isPayout ? {
+      amount: transfer.amount, sender: transfer.nevmAddress, destination: transfer.utxoAddress,
+      paymentCommitment: transfer.paymentCommitment,
+    } : undefined,
     refetch: true,
     finalizedPayout: isPayout ? {
       manager: constants?.contracts.ecr20ManagerContract.address,
@@ -41,7 +48,7 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
     } : undefined,
   });
   // The server can invalidate an observed payout while this wallet step is unmounted.
-  const confirmation = isPayout && !(query.isFetchedAfterMount && query.isSuccess) ? undefined : query.data;
+  const confirmation = (isPayout || frame) && !(query.isFetchedAfterMount && query.isSuccess) ? undefined : query.data;
   const confirmedReceipt = confirmation?.confirmedReceipt;
   const isFetched = query.isFetched;
 

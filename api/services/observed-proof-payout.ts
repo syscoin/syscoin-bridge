@@ -3,6 +3,8 @@ import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { COMMON_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import TransferModel, { type Transfer } from "models/transfer";
 import web3 from "utils/get-web3";
+import { configuredFramePins, type FramePins } from "utils/frame-mode";
+import { assertFrameNetwork, assertFramePlacement, framePayoutLog, frameRelayCall } from "utils/frame-receipt";
 import Web3 from "web3";
 import { getNevmPayoutPlacement, isPayoutLogInReceipt } from "utils/nevm-payout-finality";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
@@ -123,22 +125,28 @@ export function canObserveProofPayout(row: Transfer) {
 }
 
 async function verifyCandidate(
-  rpc: Web3["eth"], found: Map<string, PayoutCandidate>, hash: string, targets: PayoutTarget[], indexedLogs?: Candidate[]
+  rpc: Web3["eth"], found: Map<string, PayoutCandidate>, hash: string, targets: PayoutTarget[],
+  pins?: FramePins, indexedLogs?: Candidate[]
 ) {
   try {
     const tx = await rpc.getTransaction(hash);
     if (!tx || tx.hash?.toLowerCase() !== hash || !/^0x[a-f0-9]{64}$/i.test(tx.blockHash ?? "")) return;
-    const burn = relaySourceBurn(tx);
+    // A relayer need not be the recipient. Verify the source burn and
+    // recipient's payout inside the same successful relay frame instead.
+    const relay = pins && frameRelayCall(rpc.abi, tx, hash, pins, pins.relay);
+    const burn = relay?.burn ?? relaySourceBurn(tx);
     if (!targets.some((target) => target.burn === burn)) return;
     const receipt = await rpc.getTransactionReceipt(hash);
-    if (!successfulRelayReceipt(receipt, hash) || tx.blockHash !== receipt.blockHash ||
+    if (!receipt || (!pins && !successfulRelayReceipt(receipt, hash)) || tx.blockHash !== receipt.blockHash ||
       (tx.blockNumber != null && tx.blockNumber !== receipt.blockNumber) ||
       (indexedLogs && !indexedLogs.some((log) => log.blockNumber === receipt.blockNumber &&
         (log.blockHash == null || (typeof log.blockHash === "string" &&
           log.blockHash.toLowerCase() === receipt.blockHash.toLowerCase()))))) return;
+    if (pins) await assertFramePlacement(rpc, receipt);
     for (const target of targets) {
       if (target.burn === burn && receipt.logs.some((entry) => isPayoutLogInReceipt(receipt, entry) &&
         payoutMatches(entry, target.recipient, target.amount))) {
+        if (pins && relay) framePayoutLog(rpc.abi, relay.call, receipt, pins.vault, target.recipient, target.amount);
         found.set(target.id, { transactionHash: hash, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash, state: "unverified" });
       }
     }
@@ -157,6 +165,8 @@ export async function findObservedProofPayouts(
   try {
     const signal = AbortSignal.timeout(5_000);
     const rpc = providedRpc ?? observationRpc(signal);
+    const pins = configuredFramePins();
+    if (pins) await assertFrameNetwork(rpc, pins);
     const targets = pending.map((row) => ({
       id: row.id, burn: row.historyEvidence!.sourceTransactionHash.toLowerCase(),
       recipient: row.historyEvidence!.nevmAddress.toLowerCase(), amount: toSyscoinBaseUnits(row.amount),
@@ -174,7 +184,7 @@ export async function findObservedProofPayouts(
     const hashes = Array.from(submitted.entries());
     for (let index = 0; index < hashes.length; index += MAX_CANDIDATES) {
       await Promise.all(hashes.slice(index, index + MAX_CANDIDATES).map(([hash, matches]) =>
-        verifyCandidate(rpc, found, hash, matches)));
+        verifyCandidate(rpc, found, hash, matches, pins)));
     }
     const unresolved = pending.filter((row) => !found.has(row.id));
     const anchors = Array.from(new Set(unresolved.flatMap((row) => {
@@ -230,7 +240,7 @@ export async function findObservedProofPayouts(
       const matches = Array.from(candidate.targets).filter((target) => !found.has(target.id));
       if (matches.length) {
         checked++;
-        await verifyCandidate(rpc, found, hash, matches, candidate.logs);
+        await verifyCandidate(rpc, found, hash, matches, pins, candidate.logs);
         // Give the interrupted read a fresh deadline when earlier candidates
         // consumed this one. A single slow read still lets the next hash proceed.
         if (signal.aborted && checked > 1) next--;
@@ -265,7 +275,9 @@ export function applyObservedPayout(transfer: ITransfer, payout: ObservedPayout 
     known ? transfer.logs : [...transfer.logs, proofSubmission(payout.transactionHash, Date.now())] };
 }
 
-async function recheckObservedPayout(node: Web3["eth"], candidate: PayoutCandidate, row: Transfer): Promise<PayoutCandidate> {
+async function recheckObservedPayout(
+  node: Web3["eth"], candidate: PayoutCandidate, row: Transfer, pins?: FramePins
+): Promise<PayoutCandidate> {
   const current = await node.getTransactionReceipt(candidate.transactionHash).catch(() => null);
   // A temporary outage can preserve an earlier verified inclusion. A durable
   // completion always requires rechecking the actual payout and its finality.
@@ -279,7 +291,15 @@ async function recheckObservedPayout(node: Web3["eth"], candidate: PayoutCandida
   }
   let payoutLog;
   try {
-    if (successfulRelayReceipt(current, candidate.transactionHash)) {
+    if (pins) {
+      const tx = await node.getTransaction(candidate.transactionHash);
+      const relay = frameRelayCall(node.abi, tx, candidate.transactionHash, pins, pins.relay);
+      if (relay.burn === row.historyEvidence!.sourceTransactionHash.toLowerCase()) {
+        const log = framePayoutLog(node.abi, relay.call, current, pins.vault, row.nevmAddress, toSyscoinBaseUnits(row.amount));
+        await assertFramePlacement(node, current);
+        payoutLog = log;
+      }
+    } else if (successfulRelayReceipt(current, candidate.transactionHash)) {
       payoutLog = current.logs.find((entry) => isPayoutLogInReceipt(current, entry) &&
         payoutMatches(entry, row.nevmAddress!, toSyscoinBaseUnits(row.amount)));
     }
@@ -314,8 +334,8 @@ const recentLookups = new Map<string, {
 type PlacementCheck = { latest: PayoutCandidate; checking?: Promise<PayoutCandidate> };
 const recentPlacements = new Map<string, PlacementCheck>();
 
-function checkCandidate(node: Web3["eth"], candidate: PayoutCandidate, row: Transfer) {
-  const key = JSON.stringify([row.id, row.historyEvidence!.sourceTransactionHash, row.nevmAddress, row.amount, candidate.transactionHash]);
+function checkCandidate(node: Web3["eth"], candidate: PayoutCandidate, row: Transfer, pins?: FramePins) {
+  const key = JSON.stringify([pins, row.id, row.historyEvidence!.sourceTransactionHash, row.nevmAddress, row.amount, candidate.transactionHash]);
   const previous = recentPlacements.get(key);
   const shared: PlacementCheck = previous ?? { latest: { ...candidate, state: "unverified" } };
   if (!previous) {
@@ -323,7 +343,7 @@ function checkCandidate(node: Web3["eth"], candidate: PayoutCandidate, row: Tran
     recentPlacements.set(key, shared);
   }
   if (!shared.checking) {
-    shared.checking = recheckObservedPayout(node, shared.latest, row).then((checked) => {
+    shared.checking = recheckObservedPayout(node, shared.latest, row, pins).then((checked) => {
       shared.latest = checked;
       return checked;
     }).finally(() => { shared.checking = undefined; });
@@ -334,7 +354,8 @@ function checkCandidate(node: Web3["eth"], candidate: PayoutCandidate, row: Tran
 export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth"]) {
   const pending = rows.filter(canObserveProofPayout);
   if (!pending.length) return new Map<string, ObservedPayout>();
-  const key = JSON.stringify(pending.map((row) => [row.id, row.__v, row.historyEvidence!.sourceTransactionHash]));
+  const pins = configuredFramePins();
+  const key = JSON.stringify([pins, pending.map((row) => [row.id, row.__v, row.historyEvidence!.sourceTransactionHash])]);
   let recent = recentLookups.get(key);
   if (!recent || recent.expires <= Date.now()) {
     if (recent) recentLookups.delete(key);
@@ -357,13 +378,17 @@ export async function reconcileObservedPayouts(rows: Transfer[], rpc?: Web3["eth
   const hints = await recent.lookup;
   const observed = new Map<string, ObservedPayout>();
   const node = rpc ?? observationRpc(AbortSignal.timeout(5_000));
+  if (pins) {
+    try { await assertFrameNetwork(node, pins); }
+    catch { return observed; }
+  }
   await Promise.all(pending.map(async (row) => {
     const candidates = hints.get(row.id);
     if (!candidates) return;
     let winner: ObservedPayout | undefined;
     for (let index = 0; index < candidates.length; index++) {
       const candidate = candidates[index];
-      const placed = await checkCandidate(node, candidate, row);
+      const placed = await checkCandidate(node, candidate, row, pins);
       candidates[index] = placed;
       if ((placed.state === "invalidated" || placed.state === "conflicting") && placed.state !== candidate.state) recent.expires = 0;
       if (placed.state !== "finalized" && placed.state !== "included") continue;

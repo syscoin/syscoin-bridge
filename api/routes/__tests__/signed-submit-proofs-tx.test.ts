@@ -7,6 +7,11 @@ import {
 } from "utils/proof-submission";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 
+const mockActivation = jest.fn<any>();
+jest.mock("api/services/bridge-activation", () => ({
+  ...jest.requireActual<typeof import("api/services/bridge-activation")>("api/services/bridge-activation"),
+  getBridgeActivation: mockActivation,
+}));
 const mockGetBlock = jest.fn<any>();
 const mockGetBlockNumber = jest.fn<any>();
 const mockEncodeAbi = jest.fn(() => "0xrelay");
@@ -101,6 +106,7 @@ const sourceTxHash = syscoinTxIdFromWitnessStrippedHex("00");
 describe("signed proof submission", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockActivation.mockResolvedValue({ bridgeRequiresP2MR: false });
     process.env.FOUNDATION_FUNDED = "true";
     process.env.MINIMUM_AMOUNT = "100";
     mockGetExistingProofSponsorship.mockResolvedValue(null);
@@ -185,6 +191,15 @@ describe("signed proof submission", () => {
       retryAfterMs: PROOF_BLOCK_RETRY_DELAY_MS,
     });
     expect(mockRelayTx).not.toHaveBeenCalled();
+    expect(mockSponsorTransaction).not.toHaveBeenCalled();
+  });
+
+  it("cannot send a new sponsored NEVM relay at the P2MR cutoff even without pins", async () => {
+    mockActivation.mockResolvedValueOnce({ bridgeRequiresP2MR: true });
+    const response = createResponse();
+    await handler(request, response);
+    expect(response.status).toHaveBeenCalledWith(422);
+    expect(mockGetCanonicalProof).not.toHaveBeenCalled();
     expect(mockSponsorTransaction).not.toHaveBeenCalled();
   });
 

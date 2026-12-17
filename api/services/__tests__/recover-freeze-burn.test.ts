@@ -78,7 +78,7 @@ beforeEach(() => {
 });
 
 describe("capability-authorized existing freeze recovery", () => {
-  it.each(["direct", "constructor", "intermediary", "multiple deposits"])("validates a %s P2MR return before recovery", async route => {
+  it.each(["direct", "constructor", "intermediary", "multiple deposits"])("refuses a non-Frame P2MR return before recovery (%s)", async route => {
     const commitment = "12".repeat(32);
     const address = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
     Object.assign(stored, { paymentCommitment: commitment, utxoAddress: address, utxoXpub: address });
@@ -93,13 +93,8 @@ describe("capability-authorized existing freeze recovery", () => {
     mockWeb3.eth.getTransaction.mockResolvedValue({ ...tx, to });
     mockWeb3.eth.getTransactionReceipt.mockResolvedValue({ ...confirmed, to });
     const recovery = new TransferService().recoverFreezeBurn(transfer.id, hash, token);
-    if (route !== "direct") {
-      await expect(recovery).rejects.toThrow("does not match");
-      expect(mockModel.findOneAndUpdate).not.toHaveBeenCalled();
-      return;
-    }
-    const result = await recovery;
-    expect(result).toMatchObject({ status: "mint-sysx", paymentCommitment: commitment, utxoAddress: address, amount: "1" });
+    await expect(recovery).rejects.toThrow("verified NEVM Frame receipt");
+    expect(mockModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it("records only verified canonical evidence and advances through the normal CAS writer", async () => {

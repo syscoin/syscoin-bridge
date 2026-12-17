@@ -157,6 +157,7 @@ const BridgeConnectValidateStep: React.FC<
   const { replace } = useRouter();
   const { transfer, isSaving, saveTransfer } = useTransfer();
   const { isLoading } = usePaliWalletV2();
+  const { constants } = useConstants();
   const form = useForm<ConnectValidateFormData>({
     mode: "all",
     values: {
@@ -303,8 +304,8 @@ const BridgeConnectValidateStep: React.FC<
           ) : (
             <>
               <NEVMWrapped transfer={modifiedTransfer} />
-              {paymentCommitment && (
-                <Typography variant="body2">Send to P2MR from a regular NEVM wallet account that signs transactions directly.</Typography>
+              {paymentCommitment && !constants?.frameDepositsOnly && (
+                <Typography variant="body2">P2MR deposits require a Pali NEVM Frame account. This bridge is not ready for those deposits.</Typography>
               )}
             </>
           )}

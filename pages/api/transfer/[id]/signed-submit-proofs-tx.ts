@@ -1,3 +1,5 @@
+import { frameDeploymentConfigured } from "utils/frame-mode";
+import { BridgeActivationError, getBridgeActivation } from "api/services/bridge-activation";
 import { RELAY_CONTRACT_ADDRESS } from "@constants";
 import relayAbi from "@contexts/Transfer/relay-abi";
 import SponsorWalletService, {
@@ -60,7 +62,7 @@ const handler: NextApiHandler = async (
   }
 
   try {
-    if (process.env.FOUNDATION_FUNDED !== "true") {
+    if (frameDeploymentConfigured() || process.env.FOUNDATION_FUNDED !== "true") {
       throw new ProofSponsorshipUnavailableError("Foundation funding is not available");
     }
     await dbConnect();
@@ -90,6 +92,9 @@ const handler: NextApiHandler = async (
       });
     }
 
+    if ((await getBridgeActivation()).bridgeRequiresP2MR) {
+      throw new ProofSponsorshipUnavailableError("Proof sponsorship closed at the P2MR activation.");
+    }
     const minimum = getSponsoredProofMinimum();
     const { proof } = await getCanonicalProof(submittedProof);
     assertSponsoredProofBurn(transfer, proof, minimum);
@@ -150,6 +155,7 @@ const handler: NextApiHandler = async (
       },
     });
   } catch (e) {
+    if (e instanceof BridgeActivationError) return res.status(e.statusCode).json({ message: e.message });
     if (e instanceof TransferWriteUnauthorizedError) {
       return res.status(401).json({ message: e.message });
     }

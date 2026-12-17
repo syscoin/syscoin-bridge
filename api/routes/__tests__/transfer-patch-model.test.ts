@@ -207,7 +207,7 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
     expect(lateChallenge.json).not.toHaveBeenCalledWith(expect.objectContaining({ challenge: expect.anything() }));
   });
 
-  it.each([base, outbound])("admits the selected P2MR account with ordinary NEVM authorization for $type", async (direction) => {
+  it.each([base, outbound])("rejects an ordinary NEVM authorization for $type from the first P2MR block", async (direction) => {
     jest.mocked(fetch).mockImplementation(async () => Response.json(forkStatus));
     jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => null) as any);
     const insert = jest.spyOn(TransferModel.collection, "insertOne")
@@ -221,8 +221,10 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
       ...(direction.type === "nevm-to-sys" && { paymentCommitment: commitment }) };
     const prepared = response();
     await creationIntent(request(candidate, { method: "POST" }), prepared);
-    expect(prepared.status).toHaveBeenCalledWith(200);
-    const { challenge, message } = prepared.json.mock.calls[0][0] as { challenge: string; message: string };
+    expect(prepared.status).toHaveBeenCalledWith(503);
+    expect(prepared.json).not.toHaveBeenCalledWith(expect.objectContaining({ challenge: expect.anything() }));
+    // A valid legacy signature obtained before the fork cannot cross the boundary.
+    const { challenge, message } = issueTransferCreationAuthorization(candidate, origin, token);
 
     const unsigned = response();
     await patchRequest(request(candidate), unsigned);
@@ -232,8 +234,8 @@ describe("transfer PATCH through the real service and Mongoose model", () => {
     await patchRequest(request({ ...candidate, creationAuthorization: {
       challenge, signedMessage: signature(message),
     } }), created);
-    expect(created.status).toHaveBeenCalledWith(200);
-    expect(insert).toHaveBeenCalledTimes(1);
+    expect(created.status).toHaveBeenCalledWith(503);
+    expect(insert).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -23,7 +23,7 @@ https://bridge.syscoin.org/
 
 ### NEVM to UTXO
 
-1. User freezes and Burn their SYS by calling on the `SyscoinERC20Manager` contract `freezeBurnERC20` function.
+1. The user deposits native SYS in the selected vault. Frame deposits use `freezeBurnP2MR` with a public payment commitment.
 2. Once the transaction is mined, the user can now use the transaction data to mint SYSX asset on UTXO chain by calling `assetAllocationMint` RPC call.
 3. Once SYSX is minted, this again can be burned using `assetAllocationBurn` to get native SYS on UTXO.
 
@@ -33,13 +33,45 @@ The bridge UI is a ReactJS application that allows users to interact with the br
 
 Each step taken on the Bridge is stored in MongoDB. This allows the user to resume the process at any time.
 
-Transfer history and redacted transfer details are public. To start a transfer,
+Transfer history and redacted transfer details are public. The active bridge mode determines how a transfer starts.
+
+#### Frame-only transfers
+
+Use a Pali single-owner NEVM Frame account and a native Syscoin P2MR payment account.
+Keep native SYS on both networks for fees. Entering a payment address for another
+person requires the matching public payment commitment. That address must pay for
+the SYSX mint and conversion. Check who can complete those steps before depositing.
+
+Approve sharing your Frame address. Review the network, amount, payment address and
+direction in Pali. Starting the transfer submits a **separate, zero-value NEVM
+transaction**. It costs one network fee and rotates the owner key. It commits the
+digest of the 30-minute authorization to the identity precompile. The message
+binds the HTTPS origin, chain and genesis, vault, relay, account pair, action,
+source asset, amount, transfer ID, credential commitment, nonce and expiry.
+Keep the page open until confirmation. Pending retries reuse the transaction ID
+in the open page. Reopening the site before the transfer is saved can require a
+new paid authorization. Review the wallet history first.
+
+The deposit or relay requires a separate approval. Only the selected account
+submits the relay in this UI. The bridge still observes verified permissionless
+payouts. For a submitted deposit use the original Frame ID for recovery. Avoid
+sending a second deposit when the first request has an uncertain outcome.
+
+This profile requires the reviewed native Pali account with a single SHRINCS
+owner. Protected accounts, external validators, separate recovery modules,
+hardware wallets, ordinary Ethereum signatures and other contract wallets are
+unavailable. Keep any existing protection intact. Use a separately supported
+account or wait for a compatible release.
+
+#### Before P2MR activation
+
+To start a transfer,
 the selected NEVM wallet signs a five-minute challenge covering both addresses,
 the route, asset, amount, deployment and transfer credential. The signature is
 free and creates a record before any funds are moved. On UTXO to NEVM, the signer
 controls the NEVM destination. The UTXO transaction later proves spending authority.
-For NEVM to P2MR transfers, use an ordinary NEVM account to sign the challenge and
-send the vault deposit. Use the NEVM transaction hash to recover a confirmed deposit.
+For a legacy return deposit, use the NEVM transaction hash to recover a confirmed deposit.
+A P2MR return requires a Frame account from the first eligible block.
 If the wallet returns a hash, the bridge records it privately for the same
 dispatched attempt before saving progress. Reopening the authorized transfer
 can present that hash for receipt verification. The recorded hash is not chain
@@ -87,7 +119,7 @@ without verified evidence stay private. If a batch reports `retry`, run that
 batch again with its original cursor after checking the configured chain
 providers. Successfully updated rows are excluded from subsequent runs.
 
-### Admin access
+### Admin access before P2MR activation
 
 Each deployment has a separate admin allowlist in its MongoDB database. Open
 `/admin/login`, connect the registered NEVM account on the network shown by the
@@ -106,7 +138,7 @@ curl -X POST https://bridge.example/api/admin \
 Admin addresses are normalized to lowercase. Never expose `ADMIN_API_KEY` in
 frontend configuration.
 
-### Sponsored Transactions
+### Sponsored Transactions before P2MR activation
 
 When `FOUNDATION_FUNDED=true`, the bridge can sponsor eligible destination-side transactions. Users still sign and pay the source-chain transaction.
 
@@ -288,6 +320,7 @@ so Compose never offers to recreate an existing Mongo data volume.
 | `ERC20_MANAGER_CONTRACT_ADDRESS`| ERC20 Manager contract address                 |         |
 | `SYS5_ENABLED`                  | Enable Sys5 features                           | true    |
 | `PALI_V2_NEVM_ENABLED`          | Enable Pali V2 NEVM features                    | true    |
+| `NEVM_FRAME_GENESIS_HASH`         | Verified NEVM execution genesis hash including 0x, required for P2MR transfers | |
 | `FOUNDATION_FUNDED`             | Enable direct NEVM and UTXO transaction fee sponsorship | false   |
 | `NEVM_V2_ACTIVATION_BLOCK`      | First NEVM block eligible for V2 foundation-funded transactions; required when funding is enabled |         |
 | `NEVM_SPONSOR_PRIVATE_KEY`      | Private key for the NEVM sponsor wallet used to sign sponsored `submit-proofs` transactions |         |
@@ -366,28 +399,47 @@ It verifies rejection when the suite or genesis is wrong or missing, or when
 the signature, role, control, unsigned outputs, or authenticated prevouts change.
 No broadcast or live deployment is required for these tests.
 
-### Coordinating the return-deposit cutoff
+### Coordinating the P2MR and Frame cutoff
 
-For a configured Syscoin PQ activation height `A`, the vault owner must schedule
-`p2mrActivationBlock = A - nNEVMStartBlock + 1` at least two NEVM blocks in advance.
-Pause new deposits and confirm every outstanding legacy mint by Syscoin height
-`A - 1`. The vault's `setPaused(true)` also pauses SYS-to-NEVM payouts, so
-settle those relays before the vault pause. Resume deposits after both chains
-cross the cutoff. At height `A` and later Core requires a proved P2MR payment
+The vault uses one height for both changes. For Syscoin's bridge activation
+height `A`, set `p2mrActivationBlock = A - nNEVMStartBlock + 1`.
+`frameDepositsOnly()` reports whether the vault has reached that nonzero block.
+It remains true while paused. From that block a P2MR return requires a native
+NEVM Frame. Core requires the corresponding Frame proof and P2MR payment
 commitment for every mint, including claims for earlier deposits.
 
-Before either return-deposit signature, the bridge reads Core's next-block rules
-and the configured vault's cutoff. It requires matching schedules and synchronized
-next-block heights. A disabled Core fork and an unscheduled vault both use zero
-and allow legacy deposits. At `A - 1` both the updated vault and the bridge refuse
-new legacy deposits because the first possible claim would land at `A`. Existing
-legacy claims may still settle at `A - 1`. Pause the vault earlier to allow time
-for signing, transaction inclusion and confirmations.
+1. Qualify the matching Core, Sysgeth, Blockbook, vault, relay, Pali deployment
+   profile and Frame-capable Syscoin SDK. Pin the HTTPS site, execution genesis
+   and contract identities in Pali. Keep deposits closed if the registry is empty.
+2. Stop new requests. Drain transfers, wallet requests and sponsor jobs. Settle
+   SYS-to-NEVM relays before calling `setPaused(true)`, which also stops payouts.
+   Complete every legacy mint by Syscoin height `A - 1`.
+3. While paused, call `scheduleP2MRActivation(p2mrActivationBlock)` with at least
+   two NEVM blocks of lead time. Keep the vault paused through activation.
+4. Configure `FOUNDATION_FUNDED=false` and `NEVM_FRAME_GENESIS_HASH` on every
+   backend. Set `CHAIN_ID` to 57 or 5700 and match `IS_TESTNET`, `NEVM_RPC_URL`,
+   `ERC20_MANAGER_CONTRACT_ADDRESS` and `RELAY_CONTRACT_ADDRESS`. Use an RPC
+   with historical account code and state for the receipt block. These settings
+   identify the deployment. They cannot move the cutoff. Early configuration
+   blocks new transfers until activation. Missing pins or SDK support after
+   activation also block them.
+5. At or after the scheduled height, verify Core's rules, synchronized heights,
+   vault and relay identities and the derived Frame requirement. Explicitly
+   reopen the vault with `setPaused(false)`. Reload the UI and verify the Frame
+   prompt, wallet policy, payout and recovery on both routes before public use.
 
-If Core has a configured fork and the vault remains
-unscheduled, direct legacy calls can still lock assets at or after the fork.
-Core rejects those receipts, and the bridge cannot redeem the deposit. Direct
-contract callers bypass the bridge's signing checks.
+Before signing a return deposit, the bridge compares Core's next-block rules
+with the vault at the corresponding NEVM tip. Both schedules use zero when
+unscheduled. At `A - 1` the bridge and updated vault refuse new legacy deposits
+because the first possible claim would land at `A`. A new Frame deposit must
+wait until the cutoff block has arrived and the vault has reopened.
+
+If Core has a configured fork and the vault remains unscheduled, direct legacy
+calls can still lock assets after activation. Core rejects those receipts.
+Drain early and keep the vault paused if checks disagree. Historical transfers
+remain readable under existing access controls. Old authorizations cannot
+initiate Frame signatures. The pinned Frame deployment disables sponsor signing
+and legacy wallet-based admin changes.
 
 ### Pali Mobile for the Syscoin UTXO leg
 
@@ -397,6 +449,19 @@ Before exposing qualification traffic, apply the deployment's ingress rate limit
 
 In a browser with a separate NEVM injection rather than Pali's combined extension mode, choose **Connect Pali Mobile (UTXO)** and scan the code from Pali's connection screen. The app can only approve one account on that Syscoin network; switching accounts or chains requires a new session. Reloading the browser also requires explicit re-pairing. This is direct Pali-branded pairing, not a WalletConnect Explorer listing or verification.
 
-Keep a separate supported NEVM wallet connected in the Bridge browser. Existing NEVM transfer authorization and sponsor fee signing are unchanged and do not select the SYS UTXO signature suite. When SYS requires P2MR, the mobile session needs a synchronized typed SHA-256 SHRINCS profile and a WalletConnect peer that reports full genesis plus `paymentSignatureSuite: "shrincs-sha256-v1"` for the approved fixed payment account. Unknown profiles, changed rules and redacted HD identities fail closed. A SHA-256 peer must also affirm `supportsPartialPsbt: true` to offer sponsored partial signing. The Bridge does not ask for or expose a private watch descriptor. Current Pali builds that do not report the typed capability remain ineligible.
+Before P2MR activation, keep a separate supported NEVM wallet connected in the Bridge browser. When SYS requires P2MR, the mobile session needs a synchronized typed SHA-256 SHRINCS profile and a WalletConnect peer that reports full genesis plus `paymentSignatureSuite: "shrincs-sha256-v1"` for the approved fixed payment account. Unknown profiles, changed rules and redacted HD identities fail closed. A SHA-256 peer must also affirm `supportsPartialPsbt: true` to offer sponsored partial signing. The Bridge does not ask for or expose a private watch descriptor. Current Pali builds that do not report the typed capability remain ineligible.
 
-This change does not add mobile NEVM transport or claim release qualification. Test matched Pali/Blockbook/Core with a real wallet-owned SHA-256 account and approved signing flow before enabling PQ mobile. Physical-device, same-phone and HD account flows remain separate qualification work.
+### Pali Mobile for the NEVM Frame leg
+
+Choose **Connect Pali Mobile (NEVM)** on the transfer page. Pair the selected
+NEVM network separately from UTXO. Pali must recognize the verified HTTPS
+origin and have a compatible software HD account active. The EIP155 grant
+requests only `pali_getFrameAccount` and `pali_sendFrameTransaction`. Share
+the Frame address in the separate approval prompt. The HD grant address never
+acts as the signing account. Reconnect after expiry, account changes or network
+switches. If a wallet disconnects during a send, check the existing wallet
+activity and recover the submitted transaction before attempting another.
+
+Test both connection types with matched software on physical devices before
+enabling the feature. Offline tests do not qualify the deployed wallet,
+WalletConnect Verify service, same-phone handoff or actual settlement.

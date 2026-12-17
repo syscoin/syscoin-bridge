@@ -27,7 +27,7 @@ export const useBurnSysx = (transfer: ITransfer) => {
       }
 
       if (
-        isEnabled("foundationFundingAvailable") &&
+        !intent.frame && isEnabled("foundationFundingAvailable") &&
         supportsPartialUtxoSigning
       ) {
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -72,6 +72,7 @@ export const useBurnSysx = (transfer: ITransfer) => {
 
       let psbt;
       if (intent.type === "sys-to-nevm") {
+        if (intent.frame) returnPaymentStatus(intent, wallet, syscoinInstance.network);
         const funding = await requestSponsoredUtxo(transfer.id, "prepare-wallet-burn");
         if ((funding.sponsored === true || (funding.sponsored === false && funding.userFundingAuthorized === true)) &&
             typeof funding.txid === "string" && /^[a-f0-9]{64}$/.test(funding.txid)) return funding.txid;

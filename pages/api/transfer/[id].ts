@@ -80,6 +80,10 @@ export const patchRequest = async (
     setTransferWriteTokenCookie(req, res, id, updated.writeToken);
     res.status(200).json(updated.transfer);
   } catch (e) {
+    if (e instanceof Error && e.name === "FrameAuthorizationPending") {
+      res.setHeader("Retry-After", "15");
+      return res.status(425).json({ message: "Waiting for NEVM to confirm the existing Frame authorization. Retry this transfer without signing again." });
+    }
     if (e instanceof BridgeActivationError) {
       return res.status(e.statusCode).json({ message: e.message });
     }

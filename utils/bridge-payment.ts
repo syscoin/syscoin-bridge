@@ -17,14 +17,14 @@ export function paymentProofOptions(transfer: Pick<ITransfer, "paymentCommitment
   };
 }
 
-/** Select the native SYS selector on the vault whose cutoff was verified. */
+/** P2MR deposits go through the Frame wallet, never a contract .send(). */
 export function returnFreezeMethod(contract: Contract, amountWei: string, transfer: Pick<ITransfer, "utxoAddress" | "paymentCommitment">) {
   const nativeAsset = "0x0000000000000000000000000000000000000000";
   if (isP2mrPaymentAddress(transfer.utxoAddress)) {
     if (!matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment)) {
       throw new Error("Payment commitment does not match destination");
     }
-    return contract.methods.freezeBurnP2MR(amountWei, nativeAsset, 0, "0x" + transfer.paymentCommitment);
+    throw new Error("P2MR return deposits require a NEVM Frame account.");
   }
   return contract.methods.freezeBurn(amountWei, nativeAsset, 0, transfer.utxoAddress);
 }

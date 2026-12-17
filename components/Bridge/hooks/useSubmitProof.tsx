@@ -1,3 +1,7 @@
+import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
+import { getFramePins, sameFramePins } from "utils/frame-mode";
+import { useConstants } from "@contexts/useConstants";
+import { sendFrame } from "../frame-wallet";
 import { useMutation } from "react-query";
 import { SPVProof } from "syscoinjs-lib";
 
@@ -20,6 +24,8 @@ export const isSpvProof = (data: unknown): data is SPVProof => {
 export const useSubmitProof = (transfer: ITransfer, proof: SPVProof) => {
   const relayContract = useRelayContract();
   const web3 = useWeb3();
+  const { constants } = useConstants();
+  const { frameWallet } = useNEVM();
   return useMutation(["submitProof", proof?.transaction], async () => {
     const intent = await verifyTransferSigningIntent(transfer);
     const nevmBlock = await web3.eth.getBlock(`0x${proof.nevm_blockhash}`);
@@ -60,6 +66,13 @@ export const useSubmitProof = (transfer: ITransfer, proof: SPVProof) => {
       coinbaseProof.sibling
     );
 
+    const frame = getFramePins(constants);
+    if (!sameFramePins(frame, intent.frame)) throw new Error("The bridge signing mode changed. Reload and reconnect.");
+    if (frame) {
+      if (relayContract.options.address?.toLowerCase() !== frame.relay) throw new Error("Wrong Frame relay contract.");
+      const checked = await verifyTransferSigningIntent(intent);
+      return sendFrame(frameWallet, frame, checked.nevmAddress, { action: "relay", intent: checked, data: method.encodeABI() });
+    }
     const gasPrice = await web3.eth.getGasPrice();
 
     let gas: number;
@@ -72,7 +85,8 @@ export const useSubmitProof = (transfer: ITransfer, proof: SPVProof) => {
         : new Error("Unable to estimate gas for proof submission");
     }
 
-    await verifyTransferSigningIntent(intent);
+    const checked = await verifyTransferSigningIntent(intent);
+    if (checked.frame) throw new Error("The bridge signing mode changed. Reload and reconnect.");
     return new Promise((resolve, reject) => {
       method
         .send({

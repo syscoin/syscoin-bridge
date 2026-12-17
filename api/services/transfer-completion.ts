@@ -1,3 +1,4 @@
+import { assertPaliFrameAccount } from "./frame-account";
 import { ERC20_MANAGER_CONTRACT_ADDRESS, RELAY_CONTRACT_ADDRESS } from "@constants";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
@@ -11,7 +12,9 @@ import { decodeRelaySourceBurn } from "utils/relay-source-burn";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
 import { isP2mrPaymentAddress } from "utils/utxo-account";
 import { assertMintTransactionHash, MintTransactionProof } from "./mint-transaction-proof";
-import { assertFreezeBurnMatchesTransfer } from "./sponsor-utxo-eligibility";
+import { assertFreezeBurnMatchesTransfer, getConfirmedFreezeReceipt } from "./sponsor-utxo-eligibility";
+import { configuredFramePins } from "utils/frame-mode";
+import { assertFrameNetwork, assertFramePlacement, framePayoutLog, frameRelayCall } from "utils/frame-receipt";
 import { TransferValidationError, transferVerificationError } from "./transfer-validation";
 
 // The Syscoin decoder is the same dependency used internally by syscoinjs-lib.
@@ -162,11 +165,25 @@ const assertSysToNevmCompleted = async (transfer: ITransfer, amount: string, obs
     web3.eth.getTransaction(hash),
     fetchUtxoTransaction(burnHash, "SPTAssetAllocationBurnToNEVM"),
   ]);
-  requireEvidence(successfulRelayReceipt(receipt, hash) && transaction && sameAddress(transaction.to, RELAY_CONTRACT_ADDRESS),
-    "Proof submission is not a successful bridge transaction");
-  requireEvidence(relaySourceBurn(transaction) === burnHash, "Proof submission does not match the source burn");
+  const pins = configuredFramePins();
+  let payoutLog;
+  if (pins) {
+    await assertFrameNetwork(web3.eth, pins);
+    // A third party may have already claimed the exact burn on the recipient's
+    // behalf. Only the user's own submission is bound to their Frame sender.
+    const relay = frameRelayCall(web3.eth.abi, transaction, hash, pins, pins.relay,
+      observedHash ? undefined : transfer.nevmAddress);
+    requireEvidence(relay.burn === burnHash, "Frame relay does not match the source burn");
+    payoutLog = framePayoutLog(web3.eth.abi, relay.call, receipt, pins.vault, transfer.nevmAddress, amount);
+    if (!observedHash) await assertPaliFrameAccount(relay.call, receipt);
+    await assertFramePlacement(web3.eth, receipt);
+  } else {
+    requireEvidence(successfulRelayReceipt(receipt, hash) && transaction && sameAddress(transaction.to, RELAY_CONTRACT_ADDRESS),
+      "Proof submission is not a successful bridge transaction");
+    requireEvidence(relaySourceBurn(transaction) === burnHash, "Proof submission does not match the source burn");
+    payoutLog = receipt.logs.find((log) => payoutMatches(log, transfer.nevmAddress!, amount));
+  }
   await assertAccountSysxInputs(transfer, burn);
-  const payoutLog = receipt.logs.find((log) => payoutMatches(log, transfer.nevmAddress!, amount));
   requireEvidence(payoutLog, "Bridge payout does not match the transfer recipient and amount");
   const finality = await getNevmPayoutFinality(web3.eth, receipt, payoutLog);
   if (finality === "confirming") {
@@ -184,12 +201,14 @@ export const encodedTransactionIndex = (index: number): string => {
 };
 
 const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => {
-  const freeze = await assertFreezeBurnMatchesTransfer(transfer);
-  const freezeHash = freeze.transactionHash;
+  // Keep the exact checked Frame receipt. Its aggregate status can be zero
+  // when the deposit succeeded but another independent call failed.
+  const frameReceipt = configuredFramePins() ? await getConfirmedFreezeReceipt(transfer) : undefined;
+  const freezeHash = frameReceipt?.transactionHash ?? (await assertFreezeBurnMatchesTransfer(transfer)).transactionHash;
   const mintHash = transactionHash(transfer, "mint-sysx", "tx");
   const burnHash = transactionHash(transfer, "burn-sysx", "tx");
   const [receipt, mint, burn] = await Promise.all([
-    web3.eth.getTransactionReceipt(freezeHash),
+    frameReceipt ?? web3.eth.getTransactionReceipt(freezeHash),
     fetchUtxoTransaction(mintHash, "SPTAssetAllocationMint"),
     fetchUtxoTransaction(burnHash, "SPTAssetAllocationBurnToSyscoin"),
   ]);
@@ -200,7 +219,7 @@ const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => 
   requireEvidence(mintPayload, "SYSX mint proof is missing");
   const mintProof = bufferUtils.deserializeMintSyscoin(Buffer.from(mintPayload));
   requireEvidence(
-    receipt && successful(receipt.status) && mintProof &&
+    receipt && (frameReceipt || successful(receipt.status)) && mintProof &&
       sameAddress(`0x${mintProof.blockhash.toString("hex")}`, receipt.blockHash) &&
       mintProof.txpath.toString("hex") === encodedTransactionIndex(receipt.transactionIndex),
     "SYSX mint does not prove this freeze-burn transaction"

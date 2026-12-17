@@ -18,24 +18,43 @@ const paymentTransfer: ITransfer = {
   logs: [], createdAt: 1, version: "v2", agreedToTerms: true,
 };
 let mockWeb3: Web3;
+let mockFrameWallet: { request(args: { method: string; params?: any[] }): Promise<string> } | undefined;
+let mockConstants: object = {};
+jest.mock("@contexts/ConnectedWallet/NEVMProvider", () => ({ useNEVM: () => ({ frameWallet: mockFrameWallet }) }));
+jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({ constants: mockConstants }) }));
 jest.mock("../context/Web", () => ({ useWeb3: () => mockWeb3 }));
 jest.mock("./useErc20ManagerContract", () => ({ useErc20ManagerContract: () => new mockWeb3.eth.Contract(abi, vault) }));
 jest.mock("react-query", () => ({ useMutation: (_key: unknown, options: unknown) => options }));
 
 afterEach(() => {
+  mockConstants = {};
+  mockFrameWallet = undefined;
   acknowledgeFreezeBurn(paymentTransfer.id, txHash);
   jest.restoreAllMocks();
 });
 
+it.each([true, false])("refuses an ordinary wallet P2MR deposit even with a stale intent (active=%s)", async active => {
+  const request = jest.fn<any>();
+  mockWeb3 = new Web3({ request } as any);
+  const calls = jest.spyOn(global, "fetch").mockImplementation(async url => {
+    if (String(url).endsWith("/signing-intent")) return Response.json({
+      ...paymentTransfer, bridgeRequiresP2MR: active, returnVault: { address: vault, chainId: 57 },
+    });
+    return Response.json({ reserved: true });
+  });
+  const run = () => (freezeHook(paymentTransfer) as unknown as { mutationFn(): Promise<string> }).mutationFn();
+  await expect(run()).rejects.toThrow(active ? /mode changed/ : /require a NEVM Frame/);
+  expect(request).not.toHaveBeenCalled();
+  expect(calls.mock.calls.some(([, init]) => String(init?.body).includes('"dispatch"'))).toBe(false);
+});
+
 it.each<[string, string]>([
-  ["P2MR", "EOA"], ["P2MR", "bundled hashes"], ["P2MR", "operation only"], ["P2MR", "lost acknowledgement"],
   ["direct", "EOA"], ["direct", "bundled hashes"], ["direct", "operation only"], ["direct", "malformed"],
   ["direct", "lost acknowledgement"], ["direct", "might still be mined"],
   ["direct", "last claim block after estimation"],
   ["direct", "missing dispatch acknowledgement"], ["direct", "lost committed dispatch response"],
 ])("resumes one %s freeze with a real Web3 method and simulated %s response", async (route, scenario) => {
-    const pq = route === "P2MR";
-    const transfer = pq ? paymentTransfer : { ...paymentTransfer, paymentCommitment: undefined,
+    const transfer = { ...paymentTransfer, paymentCommitment: undefined,
       utxoAddress: syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(20, 1), 0, "sys") };
     let reservedAttempt: string | undefined;
     let dispatched = false;
@@ -51,7 +70,7 @@ it.each<[string, string]>([
           sends++;
           expect(dispatched).toBe(true);
           expect(params[0]).toMatchObject({ to: vault, from: sender, value: "0x16345785d8a0000" });
-          expect(params[0].data.slice(0, 10)).toBe(Web3.utils.sha3(pq ? "freezeBurnP2MR(uint256,address,uint256,bytes32)" : "freezeBurn(uint256,address,uint256,string)")!.slice(0, 10));
+          expect(params[0].data.slice(0, 10)).toBe(Web3.utils.sha3("freezeBurn(uint256,address,uint256,string)")!.slice(0, 10));
           if (scenario === "lost acknowledgement") throw new Error("provider disconnected");
           if (scenario === "might still be mined") throw new Error("Transaction might still be mined.");
           if (scenario === "malformed") return ".";
@@ -69,7 +88,7 @@ it.each<[string, string]>([
         return Response.json({ message: "Too late to claim a new legacy deposit." }, { status: 422 });
       }
       if (String(url).endsWith("/signing-intent")) return Response.json({
-        ...transfer, bridgeRequiresP2MR: pq, returnVault: { address: vault, chainId: 57 },
+        ...transfer, bridgeRequiresP2MR: false, returnVault: { address: vault, chainId: 57 },
       });
       expect(String(url)).toBe("/api/transfer/freeze-hook/freeze-attempt");
       const { action, attemptId, submittedHash } = JSON.parse(String(init?.body));
@@ -125,3 +144,54 @@ it.each<[string, string]>([
     expect(sends).toBe(1);
   }
 );
+
+it.each(["active", "stale mode", "changed vault"])("dispatches only a reviewed Frame deposit after rechecking the intent (%s)", async scenario => {
+  const pins = { chainId: 57, vault, relay: "0x" + "77".repeat(20), genesisHash: opHash };
+  mockConstants = {
+    frameDepositsOnly: true, chain_id: "57", frameGenesisHash: opHash,
+    contracts: { relayContract: { address: pins.relay }, ecr20ManagerContract: { address: vault } },
+  };
+  const transfer = { ...paymentTransfer, utxoXpub: paymentTransfer.utxoAddress };
+  const methods: string[] = [];
+  mockWeb3 = new Web3({ request: async ({ method }: { method: string }) => {
+    methods.push(method);
+    if (method !== "eth_chainId") throw new Error("No Web3 signing or estimation");
+    return "0x39";
+  } } as any);
+  let reads = 0;
+  const actions: string[] = [];
+  jest.spyOn(global, "fetch").mockImplementation(async (url, init) => {
+    if (String(url).endsWith("/signing-intent")) {
+      ++reads;
+      const frame = scenario === "stale mode" ? undefined : pins;
+      const address = scenario === "changed vault" && reads === 2 ? pins.relay : vault;
+      return Response.json({ ...transfer, bridgeRequiresP2MR: true, frame, returnVault: { address, chainId: 57 } });
+    }
+    const { action, submittedHash } = JSON.parse(String(init?.body));
+    actions.push(action);
+    if (action === "record") expect(submittedHash).toBe(txHash);
+    return Response.json({ reserved: true, dispatched: true, recorded: true });
+  });
+  mockFrameWallet = { request: async ({ method, params }) => {
+    methods.push(method);
+    if (method === "eth_chainId") return "0x39";
+    expect(actions).toEqual(["reserve", "dispatch"]);
+    expect(reads).toBe(2);
+    expect(params).toHaveLength(1);
+    expect(params![0]).toMatchObject({ to: vault, from: sender, action: "deposit", chainId: "0x39",
+      genesisHash: opHash, value: "0x16345785d8a0000" });
+    expect(params![0].data.endsWith(paymentCommitment)).toBe(true);
+    return txHash;
+  } };
+  const run = () => (freezeHook(transfer) as unknown as { mutationFn(): Promise<string> }).mutationFn();
+  if (scenario !== "active") {
+    await expect(run()).rejects.toThrow(scenario === "changed vault" ? /vault differs/ : /mode changed/);
+    expect(actions).not.toContain("dispatch");
+    expect(methods.every(method => method === "eth_chainId")).toBe(true);
+    return;
+  }
+  await expect(run()).resolves.toBe(txHash);
+  await expect(run()).resolves.toBe(txHash);
+  expect(actions).toEqual(["reserve", "dispatch", "record"]);
+  expect(methods).toEqual(["eth_chainId", "eth_chainId", "pali_sendFrameTransaction"]);
+});

@@ -1,3 +1,7 @@
+import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
+import { getFramePins, sameFramePins } from "utils/frame-mode";
+import { useConstants } from "@contexts/useConstants";
+import { sendFrame } from "../frame-wallet";
 import { freezeSubmissionHash, readPendingFreezeBurn, submitFreezeBurn } from '../pending-freeze-burn';
 import { ITransfer } from "@contexts/Transfer/types";
 import { useWeb3 } from "../context/Web";
@@ -12,10 +16,19 @@ import { returnFreezeMethod } from "utils/bridge-payment";
 export const useFreezeAndBurn = (transfer: ITransfer) => {
   const erc20ManagerContract = useErc20ManagerContract();
   const web3 = useWeb3();
+  const { constants } = useConstants();
+  const { frameWallet } = useNEVM();
   const mutation = useMutation(["freezeAndBurn", transfer.id], {
     mutationFn: async () => {
       const intent = await verifyTransferSigningIntent(transfer);
+      const frame = getFramePins(constants);
+      if (!sameFramePins(frame, intent.frame)) throw new Error("The bridge signing mode changed. Reload and reconnect.");
       return submitFreezeBurn(transfer, async () => {
+        if (frame) {
+          const checked = await verifyTransferSigningIntent(intent);
+          assertReturnSigningVault(checked, erc20ManagerContract.options.address, await web3.eth.getChainId());
+          return () => sendFrame(frameWallet, frame, checked.nevmAddress, { action: "deposit", intent: checked });
+        }
         const amount = toWei(intent.amount.trim(), "ether");
 
         const method = returnFreezeMethod(erc20ManagerContract, amount, intent);
@@ -32,6 +45,7 @@ export const useFreezeAndBurn = (transfer: ITransfer) => {
           });
 
         const checked = await verifyTransferSigningIntent(intent);
+        if (checked.frame) throw new Error("The bridge signing mode changed. Reload and reconnect.");
         assertReturnSigningVault(checked, erc20ManagerContract.options.address, await web3.eth.getChainId());
         return () => new Promise<string>((resolve, reject) => {
           method

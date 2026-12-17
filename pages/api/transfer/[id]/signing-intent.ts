@@ -1,3 +1,5 @@
+import { frameDeploymentConfigured } from "utils/frame-mode";
+import { checkFrameReadiness } from "api/services/frame-readiness";
 import {
   TransferNotFoundError,
   TransferService,
@@ -60,7 +62,10 @@ const handler: NextApiHandler = async (req, res) => {
     const feeRules = minting ? await checkBridgeMintPayout(transfer)
       : type === "nevm-to-sys" && status === "burn-sysx" && paymentCommitment && utxoAddress === utxoXpub
         ? await getBridgeActivation().catch(() => undefined) : undefined;
-    const paymentStatus = type === "sys-to-nevm" && status === "burn-sys" &&
+    // A historical UTXO payout can still convert locally. A relay signs a new NEVM transaction.
+    const frame = rules || minting || status === "submit-proofs" || frameDeploymentConfigured()
+      ? await checkFrameReadiness(transfer, rules ?? feeRules, returnVault) : undefined;
+    const paymentStatus = type === "sys-to-nevm" && (status === "burn-sys" || (frame && status === "burn-sysx")) &&
       utxoAddress === utxoXpub && isP2mrPaymentAddress(utxoAddress, rules?.isTestnet)
       ? rules?.paymentStatus : paymentCommitment && feeRules?.paymentStatus;
     let mintSourceHash;
@@ -72,7 +77,11 @@ const handler: NextApiHandler = async (req, res) => {
         throw new BridgeActivationError(503, error instanceof Error ? error.message : "Unable to verify the deposit transaction");
       }
     }
+    const relaySourceHash = frame && type === "sys-to-nevm" && status === "submit-proofs"
+      ? transfer.logs.find(log => log.status === "burn-sysx")?.payload.data.tx : undefined;
     const intent: TransferSigningIntent = {
+      ...(frame && { frame }),
+      ...(relaySourceHash && { relaySourceHash }),
       id: transfer.id,
       amount,
       nevmAddress,

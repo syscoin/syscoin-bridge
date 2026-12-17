@@ -1,3 +1,5 @@
+import { type FramePins, sameFramePins } from "utils/frame-mode";
+import { assertFrameTransfer } from "utils/frame-transfer";
 import { TransferAccessError } from "utils/transfer-access";
 import type { ITransfer } from "@contexts/Transfer/types";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
@@ -18,7 +20,7 @@ type TransferIdentity = Pick<
   | "nevmAddress"
   | "useSysx"
   | "utxoAssetType"
-> & { mintSourceHash?: string };
+> & { mintSourceHash?: string; frame?: FramePins; relaySourceHash?: string };
 
 export type TransferSigningIntent = TransferIdentity & {
   utxoAddress: string;
@@ -32,10 +34,18 @@ export type TransferSigningIntent = TransferIdentity & {
 export function returnPaymentStatus(
   intent: TransferSigningIntent, wallet: IPaliWalletV2Context, network: Network
 ) {
+  const status = matchedPaymentStatus(intent, wallet, network);
+  if (intent.frame && !status) throw new TransferSigningIntentError("Select the matching P2MR payment account in Pali.");
+  return status;
+}
+
+function matchedPaymentStatus(
+  intent: TransferSigningIntent, wallet: IPaliWalletV2Context, network: Network
+) {
   const { paymentStatus, paymentCommitment, utxoAddress, utxoXpub } = intent;
   // Outbound SYS conversions keep the commitment in the wallet, never in the transfer.
   if (intent.type === "sys-to-nevm") {
-    if (intent.status !== "burn-sys" || paymentCommitment !== undefined) return undefined;
+    if ((intent.status !== "burn-sys" && !(intent.frame && intent.status === "burn-sysx")) || paymentCommitment !== undefined) return undefined;
   } else if (intent.type !== "nevm-to-sys" || wallet.paymentCommitment !== paymentCommitment) return undefined;
   if (!paymentStatus || wallet.isBitcoinBased !== true ||
       wallet.isTestnet !== (network.bech32 === "tsys") ||
@@ -145,6 +155,17 @@ export const verifyTransferSigningIntent = async (
     usesSysx(authorized) !== usesSysx(expected)
   ) {
     throw staleIntent();
+  }
+  if (authorized.bridgeRequiresP2MR && !authorized.frame &&
+      (authorized.status === "freeze-burn-sys" || authorized.status === "submit-proofs")) {
+    throw new TransferSigningIntentError("The bridge signing mode changed. Reload and reconnect.");
+  }
+  if (expected.frame && !sameFramePins(expected.frame, authorized.frame)) throw staleIntent();
+  if (authorized.frame !== undefined) {
+    assertFrameTransfer(authorized, authorized.frame);
+    if (authorized.status === "submit-proofs" &&
+        (!authorized.relaySourceHash || !/^[a-f0-9]{64}$/.test(authorized.relaySourceHash) ||
+         (expected.relaySourceHash && expected.relaySourceHash !== authorized.relaySourceHash))) throw staleIntent();
   }
   return authorized;
 };

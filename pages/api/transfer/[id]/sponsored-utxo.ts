@@ -1,3 +1,4 @@
+import { frameDeploymentConfigured } from "utils/frame-mode";
 import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import { BridgeActivationError } from "api/services/bridge-activation";
 import SponsorWalletService, {
@@ -42,7 +43,7 @@ const handler: NextApiHandler = async (req, res) => {
     return res.status(400).json({ message: "Missing id" });
   }
   const { action, transaction, txid } = (req.body ?? {}) as SponsoredUtxoRequest;
-  const fundingEnabled = process.env.FOUNDATION_FUNDED === "true";
+  const fundingEnabled = !frameDeploymentConfigured() && process.env.FOUNDATION_FUNDED === "true";
   const fundingUnavailable = { sponsored: false, reason: "Foundation funding is not available" };
   if (!fundingEnabled && action === "mint") return res.status(200).json(fundingUnavailable);
 

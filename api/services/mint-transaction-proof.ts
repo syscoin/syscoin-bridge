@@ -1,3 +1,5 @@
+import { frameDeploymentConfigured } from "utils/frame-mode";
+import { utils } from "syscoinjs-lib";
 import { keccak256 } from "web3-utils";
 import { TransferValidationError } from "./transfer-validation";
 
@@ -14,6 +16,17 @@ export function assertMintTransactionHash(proof: MintTransactionProof, transacti
   const size = sizeBytes ? nodes.readUIntBE(offset + 1, sizeBytes) : prefix - 0xc0;
   const end = offset + 1 + sizeBytes + size;
   if (end > nodes.length) throw invalid();
+  if (frameDeploymentConfigured()) {
+    // The Frame ID commits to the proof witnesses separately. Neither the RLP body
+    // nor the typed wire bytes have a conventional Ethereum transaction hash.
+    if (!offset || nodes[offset - 1] !== 6 || !Buffer.isBuffer(proof.ethtxid)) throw invalid();
+    try {
+      const decoded = utils.decodeFrameTransaction("0x" + nodes.subarray(offset - 1, end).toString("hex"));
+      if (decoded.hash === transactionHash.toLowerCase() &&
+          decoded.hash === "0x" + proof.ethtxid.toString("hex")) return;
+    } catch { /* Reject malformed or unsupported Frame bytes. */ }
+    throw invalid();
+  }
   const bodyHash = keccak256("0x" + nodes.subarray(offset, end).toString("hex"));
   const txHash = transactionHash.toLowerCase();
   if (bodyHash !== txHash &&

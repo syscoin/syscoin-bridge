@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { utils } from "syscoinjs-lib";
+import { version as sdkVersion } from "syscoinjs-lib/package.json";
 import bridgeStatus from "api/services/__tests__/fixtures/blockbook-bridge-status.json";
 import Mint from "./MintSysx";
 import { clearPendingNativeConversion, recordNativeConversion, returnConversionId } from "../pending-native-conversion";
 import Confirm from "./ConfirmUTXOTransaction";
 import Burn from "./BurnSysx";
-import { TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
+import { TransferSigningIntentError, verifyTransferSigningIntent, returnPaymentStatus } from "../transfer-signing-intent";
 import { requestSponsoredUtxo } from "../hooks/sponsored-utxo";
 import { useMintSysx as mintMutationHook } from "../hooks/useMintSysx";
 import { ETH_TO_SYS_TRANSFER_STATUS, ITransfer } from "@contexts/Transfer/types";
@@ -16,6 +17,8 @@ const mockCommitment = "12".repeat(32);
 const mockAccount = utils.paymentAddressFromCommitment(mockCommitment, utils.syscoinNetworks.mainnet);
 const mockOther = utils.paymentAddressFromCommitment("21".repeat(32), utils.syscoinNetworks.mainnet);
 const mockSource = "0x" + "44".repeat(32);
+const mockPins = { chainId: 57, genesisHash: mockSource, vault: "0x" + "11".repeat(20), relay: "0x" + "77".repeat(20) };
+let mockFrame = false;
 const mockTxid = "55".repeat(32);
 const mockTransfer = { id: "external-mint", type: "nevm-to-sys", amount: "1", status: "mint-sysx",
   utxoAddress: mockAccount, utxoXpub: mockAccount, paymentCommitment: mockCommitment, nevmAddress: "0x" + "33".repeat(20),
@@ -26,7 +29,10 @@ const mockMutate = jest.fn<(submission: { funding: "wallet" | "sponsor" | "recov
   callbacks: { onSuccess: (txid: string) => void }) => void>();
 const mockSave = jest.fn<any>(), mockLookup = jest.fn<any>(), mockExport = jest.fn<any>();
 jest.mock("../context/TransferContext", () => ({ useTransfer: () => ({ transfer: mockTransfer, saveTransfer: mockSave }) }));
-jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({ constants: { isTestnet: false, rpc: { nevm: "https://example.test" }, explorer: { utxo: "https://example.test" } } }) }));
+jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({ constants: {
+  ...(mockFrame && { frameDepositsOnly: true, frameGenesisHash: mockPins.genesisHash, chain_id: "57",
+    contracts: { relayContract: { address: mockPins.relay }, ecr20ManagerContract: { address: mockPins.vault } } }),
+  isTestnet: false, rpc: { nevm: "https://example.test" }, explorer: { utxo: "https://example.test" } } }) }));
 jest.mock("../context/Syscoin", () => ({ useSyscoin: () => ({ assetAllocationMint: mockMint, network: utils.syscoinNetworks.mainnet }) }));
 jest.mock("@contexts/PaliWallet/usePaliWallet", () => ({
   usePaliWallet: () => ({ version: "v2", connectedAccount: mockSelected, xpubAddress: mockSelected }),
@@ -53,7 +59,18 @@ describe("external recipient SYSX mint", () => {
     jest.clearAllMocks();
     clearPendingNativeConversion(returnConversionId(mockTransfer.id, "mint-sysx"), mockTxid);
     mockSelected = undefined; mockError = undefined; mockEnabled = true;
+    mockFrame = false;
+    delete mockTransfer.paymentCommitment;
     jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...mockTransfer, mintSourceHash: mockSource } as any);
+  });
+
+  it.each(["wallet", "sponsor"] as const)("cannot mint a P2MR return with a non-Frame intent (%s)", async funding => {
+    mockTransfer.paymentCommitment = mockCommitment;
+    jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...mockTransfer, mintSourceHash: mockSource } as any);
+    await expect(run(funding)).rejects.toThrow("verified Frame deposit");
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(requestSponsoredUtxo).not.toHaveBeenCalled();
   });
 
   it.each(["absent", "different", "recipient"])("exposes and executes a sponsored mint with %s Pali", async selected => {
@@ -87,14 +104,39 @@ describe("external recipient SYSX mint", () => {
     mockExport.mockResolvedValue({ psbt: "prepared-mint" });
     mockSend.mockResolvedValue({ tx: mockTxid });
     await expect(run("wallet")).resolves.toBe(mockTxid);
-    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ ethtxid: mockSource, expectedPayment:
-      expect.objectContaining({ commitment: mockCommitment, destination: mockAccount, amount: "100000000", freezer: mockTransfer.nevmAddress }) }),
+    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ ethtxid: mockSource }),
       expect.anything(), null, mockAccount, expect.anything(), mockAccount);
     expect(mockSend).toHaveBeenCalledWith({ psbt: "prepared-mint" }, mockAccount);
   });
 
+  it("requires Frame proof support and the exact payment commitment for a wallet-funded return", async () => {
+    mockTransfer.paymentCommitment = mockCommitment;
+    mockFrame = true;
+    mockSelected = mockAccount;
+    const paymentStatus = { ...bridgeStatus.backend, chain: "main", p2mr: { ...bridgeStatus.backend.p2mr,
+      bridgeRequiresP2MR: true, shrincsPaymentActive: true, nextBlockHeight: 101, paymentSignatureSuite: "shrincs-sha256-v1" } };
+    jest.mocked(verifyTransferSigningIntent).mockResolvedValue({
+      ...mockTransfer, mintSourceHash: mockSource, frame: mockPins, paymentStatus,
+    } as any);
+    if (sdkVersion === "2.1.1") {
+      await expect(run("wallet")).rejects.toThrow("Frame deposits require");
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(mockSend).not.toHaveBeenCalled();
+      return;
+    }
+    mockMint.mockResolvedValue({ psbt: "proof-psbt", assets: [] });
+    mockExport.mockResolvedValue({ psbt: "prepared-mint" });
+    mockSend.mockResolvedValue({ tx: mockTxid });
+    await expect(run("wallet")).resolves.toBe(mockTxid);
+    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ ethtxid: mockSource, frameDepositsOnly: true, expectedPayment:
+      expect.objectContaining({ commitment: mockCommitment, destination: mockAccount, amount: "100000000", freezer: mockTransfer.nevmAddress }) }),
+      { rbf: true, shrincsPayment: { status: paymentStatus, addresses: [mockAccount] } },
+      undefined, mockAccount, expect.anything(), mockAccount);
+    expect(mockSend).toHaveBeenCalledWith({ psbt: "prepared-mint" }, mockAccount);
+  });
+
   it.each(["verified", "wrong account", "missing", "stale", "wrong chain", "wrong suite"])(
-    "reserves the smaller mint witness only for the verified wallet (%s)", async scenario => {
+    "accepts a Frame mint witness only for the verified wallet (%s)", async scenario => {
       mockSelected = scenario === "wrong account" ? mockOther : mockAccount;
       const paymentStatus = scenario === "missing" ? undefined : {
         ...bridgeStatus.backend, chain: scenario === "wrong chain" ? "test" : "main",
@@ -102,12 +144,15 @@ describe("external recipient SYSX mint", () => {
           nextBlockHeight: scenario === "stale" ? 100 : 101,
           paymentSignatureSuite: scenario === "wrong suite" ? "unknown" : "shrincs-sha256-v1" },
       };
-      jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...mockTransfer, mintSourceHash: mockSource, paymentStatus } as any);
-      mockMint.mockResolvedValue({ psbt: "prepared", assets: [] });
-      mockSend.mockResolvedValue({ tx: mockTxid });
-      await run("wallet");
-      expect(mockMint.mock.calls[0][1]).toEqual(scenario === "verified"
-        ? { rbf: true, shrincsPayment: { status: paymentStatus, addresses: [mockAccount] } } : { rbf: true });
+      const status = () => returnPaymentStatus({
+        ...mockTransfer, paymentCommitment: mockCommitment, paymentStatus,
+        frame: mockPins,
+      } as any, {
+        isBitcoinBased: true, isTestnet: false, connectedAccount: mockSelected, xpubAddress: mockSelected,
+        paymentCommitment: mockCommitment, paymentSignatureSuite: "shrincs-sha256-v1",
+      } as any, utils.syscoinNetworks.mainnet);
+      if (scenario === "verified") expect(status()).toEqual(paymentStatus);
+      else expect(status).toThrow(/matching P2MR payment account/);
     }
   );
 
@@ -185,6 +230,7 @@ describe("external recipient SYSX mint", () => {
   });
 
   it("recovers a confirmed payment-commitment mint by wallet txid with sponsorship disabled", async () => {
+    mockTransfer.paymentCommitment = mockCommitment;
     mockEnabled = false;
     expect(renderMint()).toContain("Recover an already confirmed mint");
     const screen = Mint(props) as React.ReactElement<any>;

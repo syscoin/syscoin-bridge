@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe("GET transfer signing intent", () => {
-  it("binds the commitment, destination, payer and amount before requesting a payment freeze", async () => {
+  it("rejects an otherwise valid P2MR freeze without a Frame deployment", async () => {
     mockVaultCall.mockResolvedValue("0x" + (101).toString(16).padStart(64, "0"));
     jest.mocked(fetch).mockResolvedValueOnce(Response.json({
       ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr,
@@ -77,10 +77,8 @@ describe("GET transfer signing intent", () => {
     jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => row) as any);
     const res = makeResponse();
     await handler(makeRequest({ authorization: `Bearer ${token}` }), res);
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
-      paymentCommitment: commitment, utxoAddress: payment, utxoXpub: payment, nevmAddress: transfer.nevmAddress, amount: transfer.amount,
-    }));
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({ message: expect.stringContaining("Frame deployment") });
   });
   it.each([
     ["sys-to-nevm", "burn-sysx"], ["nevm-to-sys", "mint-sysx"],
@@ -165,10 +163,18 @@ describe("GET transfer signing intent", () => {
     await handler(makeRequest({ authorization: `Bearer ${token}` }), res);
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ utxoXpub: transfer.utxoXpub, type, status }));
-    expect(fetch).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(status === "submit-proofs" ? 1 : 0);
+    if (status === "submit-proofs") {
+      jest.mocked(fetch).mockResolvedValueOnce(Response.json({
+        ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr: { ...bridgeStatus.backend.p2mr, bridgeRequiresP2MR: true } },
+      }));
+      const denied = makeResponse();
+      await handler(makeRequest({ authorization: `Bearer ${token}` }), denied);
+      expect(denied.status).toHaveBeenCalledWith(503);
+    }
   });
 
-  it("uses the checked A-1 rules for a SYS conversion without requesting a commitment", async () => {
+  it("rejects a pending outbound conversion without a Frame deployment at activation", async () => {
     const address = syscoinUtils.paymentAddressFromCommitment("34".repeat(32), syscoinUtils.syscoinNetworks.mainnet);
     jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => ({
       ...transfer, type: "sys-to-nevm", utxoAddress: address, utxoXpub: address, status: "burn-sys", progressStatus: "burn-sys",
@@ -178,11 +184,9 @@ describe("GET transfer signing intent", () => {
     jest.mocked(fetch).mockResolvedValueOnce(Response.json({ ...bridgeStatus, backend: { ...bridgeStatus.backend, p2mr } }));
     const res = makeResponse();
     await handler(makeRequest({ authorization: `Bearer ${token}` }), res);
-    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.status).toHaveBeenCalledWith(503);
     expect(fetch).toHaveBeenCalledTimes(1);
-    const intent = res.json.mock.calls[0][0];
-    expect(intent).toHaveProperty("paymentStatus", { chain: "main", blocks: 100, p2mr });
-    expect(intent).not.toHaveProperty("paymentCommitment", expect.anything());
+    expect(res.json).toHaveBeenCalledWith({ message: expect.stringContaining("Frame deployment") });
   });
 
   it("quotes an existing P2MR conversion without making its recovery depend on a profile read", async () => {

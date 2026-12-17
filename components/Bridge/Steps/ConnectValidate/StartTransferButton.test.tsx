@@ -7,6 +7,7 @@ import { ConnectValidateStartTransferButton } from "./StartTransferButton";
 
 let recipient = "0x" + "11".repeat(20);
 let isTestnet = false;
+let mockFrame = false;
 const commitment = "42".repeat(32);
 const mainnetAddress = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
 const testnetAddress = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.testnet);
@@ -14,7 +15,7 @@ const testnetAddress = syscoinUtils.paymentAddressFromCommitment(commitment, sys
 jest.mock("react-hook-form", () => ({
   useFormContext: () => ({
     watch: (field: string) => ({
-      amount: "1", nevmAddress: recipient,
+      amount: "1", nevmAddress: recipient, paymentCommitment: commitment,
       utxoAddress: isTestnet ? testnetAddress : mainnetAddress,
       utxoXpub: isTestnet ? testnetAddress : mainnetAddress,
       utxoAssetType: "sys",
@@ -23,10 +24,10 @@ jest.mock("react-hook-form", () => ({
   }),
 }));
 jest.mock("@contexts/useConstants", () => ({
-  useConstants: () => ({ constants: { chain_id: isTestnet ? "5700" : "57" } }),
+  useConstants: () => ({ constants: { frameDepositsOnly: mockFrame, chain_id: isTestnet ? "5700" : "57" } }),
 }));
 jest.mock("@contexts/ConnectedWallet/NEVMProvider", () => ({
-  useNEVM: () => ({ isExpectedChain: true }),
+  useNEVM: () => ({ isExpectedChain: true, account: recipient }),
 }));
 jest.mock("@contexts/PaliWallet/usePaliWallet", () => ({
   usePaliWalletV2: () => ({ version: "v2", isEVMInjected: false, isBitcoinBased: true }),
@@ -58,4 +59,27 @@ it.each([false, true])("blocks a zero NEVM recipient in Start on testnet=%s", te
     expect(allowed).not.toMatch(/<button[^>]*disabled=""/);
     expect(allowed).toContain("Approve the transfer details");
   }
+});
+
+it.each([false, true])("only offers a P2MR return with a Frame account on testnet=%s", testnet => {
+  isTestnet = testnet;
+  recipient = "0x" + "11".repeat(20);
+  const render = () => renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, {
+    transfer: { ...transfer, type: "nevm-to-sys" }, isSaving: false,
+  }));
+  expect(render()).toMatch(/<button[^>]*disabled/);
+  mockFrame = true;
+  try {
+    expect(render()).not.toMatch(/<button[^>]*disabled/);
+  } finally { mockFrame = false; }
+});
+
+it("explains the extra fee and key rotation before starting a Frame transfer", () => {
+  mockFrame = true;
+  try {
+    const html = renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, { transfer, isSaving: false }));
+    expect(html).toContain("extra NEVM fee");
+    expect(html).toContain("rotates your signing key");
+    expect(html).toContain("pay the proof submission fee");
+  } finally { mockFrame = false; }
 });

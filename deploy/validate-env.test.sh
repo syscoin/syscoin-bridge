@@ -77,3 +77,29 @@ if sh "$validator" "$test_dir/missing-activation.env" 2>/dev/null; then
   echo "validator accepted funded mode without an activation block" >&2
   exit 1
 fi
+
+cp "$test_dir/valid.env" "$test_dir/frame.env"
+cat >> "$test_dir/frame.env" <<'PINS'
+CHAIN_ID=0x1644
+IS_TESTNET=true
+NEVM_RPC_URL=https://example.invalid
+NEVM_FRAME_GENESIS_HASH=0x5fb22cd4425cea75d2ddaf5fbafb247bb682f407575c599d954b811214c3617c
+RELAY_CONTRACT_ADDRESS=0x1111111111111111111111111111111111111111
+ERC20_MANAGER_CONTRACT_ADDRESS=0x2222222222222222222222222222222222222222
+PINS
+sh "$validator" "$test_dir/frame.env"
+for key in CHAIN_ID IS_TESTNET NEVM_RPC_URL RELAY_CONTRACT_ADDRESS ERC20_MANAGER_CONTRACT_ADDRESS; do
+  sed "/^${key}=/d" "$test_dir/frame.env" > "$test_dir/missing-$key.env"
+  if sh "$validator" "$test_dir/missing-$key.env" 2>/dev/null; then
+    echo "validator accepted Frame transfers without $key" >&2
+    exit 1
+  fi
+done
+for invalid in NEVM_FRAME_GENESIS_HASH=bad CHAIN_ID=57 FOUNDATION_FUNDED=true; do
+  cp "$test_dir/frame.env" "$test_dir/invalid-frame.env"
+  echo "$invalid" >> "$test_dir/invalid-frame.env"
+  if sh "$validator" "$test_dir/invalid-frame.env" 2>/dev/null; then
+    echo "validator accepted $invalid in testnet Frame mode" >&2
+    exit 1
+  fi
+done

@@ -457,7 +457,7 @@ describe("canonical transfer progress", () => {
     expect(mockWeb3.eth.getTransactionReceipt).not.toHaveBeenCalled();
   });
 
-  it("accepts a pending commitment freeze for the saved recipient", async () => {
+  it("rejects a pending ordinary commitment freeze even for the saved recipient", async () => {
     const commitment = "12".repeat(32);
     const utils = jest.requireActual<any>("syscoinjs-lib").utils;
     const address = utils.paymentAddressFromCommitment(commitment, utils.syscoinNetworks.mainnet);
@@ -467,7 +467,7 @@ describe("canonical transfer progress", () => {
     mockWeb3.eth.getTransaction.mockResolvedValue(tx);
     const value = nevmTransfer({ utxoAddress: address, utxoXpub: address, paymentCommitment: commitment,
       status: "confirm-freeze-burn-sys", logs: [log("freeze-burn-sys", { hash: freezeHash })] });
-    await expect(canonicalizeTransferProgress(value)).resolves.toEqual(value);
+    await expect(canonicalizeTransferProgress(value)).rejects.toThrow(/NEVM Frame/);
     expect(mockWeb3.eth.getTransactionReceipt).not.toHaveBeenCalled();
   });
 

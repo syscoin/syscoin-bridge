@@ -4,6 +4,7 @@ import type { TransferHistoryEvidence } from "api/services/transfer-progress";
 
 export type Transfer = mongoose.Document &
   ITransfer & {
+    frameAuthorization?: string;
     writeTokenHash?: string;
     progressStatus?: ITransfer["status"];
     historyEvidence?: TransferHistoryEvidence;
@@ -79,6 +80,7 @@ const TransferSchema = new mongoose.Schema<Transfer>({
   utxoAssetType: {
     type: String,
   },
+  frameAuthorization: { type: String, immutable: true },
   writeTokenHash: {
     type: String,
     select: false,

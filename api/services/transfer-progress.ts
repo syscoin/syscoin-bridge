@@ -1,3 +1,4 @@
+import { assertPaliFrameAccount } from "./frame-account";
 import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
 import { assertMintTransactionHash, MintTransactionProof } from "./mint-transaction-proof";
 import { ERC20_MANAGER_CONTRACT_ADDRESS, RELAY_CONTRACT_ADDRESS } from "@constants";
@@ -9,6 +10,9 @@ import { createHash } from "crypto";
 import { isDeepStrictEqual } from "util";
 import { SPVProof, utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
+import { configuredFramePins } from "utils/frame-mode";
+import { assertFrameTransfer } from "utils/frame-transfer";
+import { assertFrameDeposit, assertFrameNetwork, assertFramePlacement, framePayoutLog, frameRelayCall } from "utils/frame-receipt";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import { matchesPaymentCommitment, isP2mrPaymentAddress, isValidUtxoAccount } from "utils/utxo-account";
@@ -96,6 +100,8 @@ export const canonicalizeTransferProgress = async (
   try {
     requireEvidence(!isP2mrPaymentAddress(transfer.utxoXpub) || transfer.utxoXpub === transfer.utxoAddress,
       "Single-address UTXO account does not match the transfer address");
+    const pins = configuredFramePins();
+    if (pins) assertFrameTransfer(transfer, pins);
     assertHistory(transfer, existing);
     const steps = routeSteps(transfer);
     requireEvidence(steps.includes(transfer.status) || transfer.status === COMMON_STATUS.ERROR ||
@@ -170,6 +176,8 @@ export const canonicalizeTransferProgress = async (
       log.status === "confirm-freeze-burn-sys" && !isErrorLog(log));
     let confirmedFreeze: ReturnType<typeof getVerifiedFreezeBurnReceipt> | undefined;
     const freezeReceipt = () => confirmedFreeze ??= (async () => {
+      requireEvidence(transfer.paymentCommitment === undefined || pins !== undefined,
+        "P2MR return deposits require a verified NEVM Frame receipt.");
       const hash = reference("freeze-burn-sys");
       requireEvidence(hasFreezeConfirmation, "Freeze and burn must be confirmed before minting SYSX");
       return getVerifiedFreezeBurnReceipt(transfer, hash);
@@ -272,9 +280,12 @@ export const canonicalizeTransferProgress = async (
       return tx;
     };
 
+    let networkCheck: Promise<void> | undefined;
     const freezeSubmission = async () => {
       requireEvidence(transfer.paymentCommitment === undefined ||
         matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment), "Payment commitment does not match destination");
+      requireEvidence(transfer.paymentCommitment === undefined || pins !== undefined,
+        "P2MR return deposits require a verified NEVM Frame receipt.");
       const hash = reference("freeze-burn-sys");
       if (hasFreezeConfirmation) {
         const receipt = await freezeReceipt();
@@ -282,16 +293,24 @@ export const canonicalizeTransferProgress = async (
       }
       const tx = await getNevmTransaction(hash);
       if (!tx) throw new TransferValidationError("Freeze transaction is unavailable or does not match this transfer");
+      if (pins) {
+        await (networkCheck ??= assertFrameNetwork(web3.eth, pins));
+        assertFrameDeposit(web3.eth.abi, tx, hash, pins, {
+          manager: pins.vault, sender: transfer.nevmAddress, destination: transfer.utxoAddress,
+          amount: transfer.amount, paymentCommitment: transfer.paymentCommitment,
+        });
+        return { hash };
+      }
       requireEvidence(sameAddress(tx.hash, hash) && sameAddress(tx.to, ERC20_MANAGER_CONTRACT_ADDRESS) &&
         sameAddress(tx.from, transfer.nevmAddress) && tx.value === toWei(transfer.amount, "ether"),
       "Freeze transaction is unavailable or does not match this transfer");
-      const freeze = managerAbi.find((method) => method.type === "function" && method.name === (transfer.paymentCommitment ? "freezeBurnP2MR" : "freezeBurn"))!;
+      const freeze = managerAbi.find((method) => method.type === "function" && method.name === "freezeBurn")!;
       if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(freeze).toLowerCase()) {
         const call = web3.eth.abi.decodeParameters(freeze.inputs!, tx.input.slice(10));
         requireEvidence(call.value === tx.value && sameAddress(call.assetAddr, "0x0000000000000000000000000000000000000000") &&
-          call.tokenId === "0" && (transfer.paymentCommitment ? call.paymentCommitment === "0x" + transfer.paymentCommitment : call.syscoinAddr === transfer.utxoAddress),
+          call.tokenId === "0" && call.syscoinAddr === transfer.utxoAddress,
         "Freeze call does not match this transfer");
-      } else if (!transfer.paymentCommitment && tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(legacyFreezeAbi).toLowerCase()) {
+      } else if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(legacyFreezeAbi).toLowerCase()) {
         const call = web3.eth.abi.decodeParameters(legacyFreezeAbi.inputs!, tx.input.slice(10));
         requireEvidence(call.value === tx.value && call.assetGuid === SYSX_ASSET_GUID &&
           call.syscoinAddr === transfer.utxoAddress, "Freeze call does not match this transfer");
@@ -318,10 +337,17 @@ export const canonicalizeTransferProgress = async (
         Array.isArray(proof.siblings) && proof.siblings.every((sibling) => isHash(sibling)), "Canonical SPV proof is unavailable");
       return proof;
     })();
+    let relayCall: ReturnType<typeof frameRelayCall> | undefined;
     const relaySubmission = async () => {
       await proofData();
       const hash = reference("submit-proofs");
       const tx = await getNevmTransaction(hash);
+      if (pins) {
+        await (networkCheck ??= assertFrameNetwork(web3.eth, pins));
+        relayCall ??= frameRelayCall(web3.eth.abi, tx, hash, pins, pins.relay, transfer.nevmAddress);
+        requireEvidence(relayCall.burn === reference("burn-sysx"), "Frame relay does not match this transfer's source burn");
+        return { hash };
+      }
       const method = relayAbi.find((item) => item.name === "relayTx")!;
       requireEvidence(tx && sameAddress(tx.hash, hash) && sameAddress(tx.to, RELAY_CONTRACT_ADDRESS) &&
         tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(method).toLowerCase(),
@@ -350,11 +376,18 @@ export const canonicalizeTransferProgress = async (
           data = await proofData();
         } else if (log.status === "submit-proofs") data = await relaySubmission();
         else if (log.status === "finalizing" && transfer.type === "sys-to-nevm") {
-          await relaySubmission();
-          const receipt = await getReceipt(reference("submit-proofs"));
-          requireEvidence(receipt && sameAddress(receipt.transactionHash, reference("submit-proofs")) &&
-            receipt.status === true && receipt.blockNumber != null && sameAddress(receipt.to, RELAY_CONTRACT_ADDRESS),
-          "Proof submission is not confirmed on NEVM");
+          const { hash } = await relaySubmission();
+          const receipt = await getReceipt(hash);
+          if (pins) {
+            const { call } = relayCall!;
+            framePayoutLog(web3.eth.abi, call, receipt, pins.vault, transfer.nevmAddress, amount);
+            await assertPaliFrameAccount(call, receipt);
+            await assertFramePlacement(web3.eth, receipt);
+          } else {
+            requireEvidence(receipt && sameAddress(receipt.transactionHash, hash) &&
+              receipt.status === true && receipt.blockNumber != null && sameAddress(receipt.to, RELAY_CONTRACT_ADDRESS),
+            "Proof submission is not confirmed on NEVM");
+          }
           data = receipt;
         } else if (log.status === "switch") {
           const address = transfer.type === "sys-to-nevm" ? transfer.nevmAddress : transfer.utxoAddress;

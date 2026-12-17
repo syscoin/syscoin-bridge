@@ -35,7 +35,8 @@ export const ConnectValidateStartTransferButton: React.FC<{
   isSaving: boolean;
 }> = ({ isSaving, transfer }) => {
   const { constants } = useConstants();
-  const { isExpectedChain } = useNEVM();
+  const { isExpectedChain, account } = useNEVM();
+  const frame = constants?.frameDepositsOnly;
   const wallet = usePaliWalletV2();
   const { version, isEVMInjected, isBitcoinBased } = wallet;
   const {
@@ -70,12 +71,12 @@ export const ConnectValidateStartTransferButton: React.FC<{
   }
 
   const goesToNevm = transfer.type === "sys-to-nevm";
-  const proofSponsored = goesToNevm && canSponsorProof(amount);
+  const proofSponsored = !frame && goesToNevm && canSponsorProof(amount);
   const isTestnet = resolveSyscoinIsTestnet(constants);
   const sysxReady = sysxBalance.isFetched && !sysxBalance.isError &&
     BigInt(sysxBalance.data ?? "0") > BigInt(0);
   const utxoSponsorshipAvailable =
-    isEnabled("foundationFundingAvailable") &&
+    !frame && isEnabled("foundationFundingAvailable") &&
     (transfer.type === "nevm-to-sys" ||
       (useSysx && sysxReady && canOfferSysxSponsorship(wallet, isTestnet, utxoAddress, utxoXpub)));
 
@@ -111,15 +112,16 @@ export const ConnectValidateStartTransferButton: React.FC<{
   const canSwitchToNevm = isPaliV2UtxoMode(version, isEVMInjected, isBitcoinBased);
   const isNevmWrongNetwork = Boolean(nevmAddress) && !isExpectedChain && !canSwitchToNevm;
 
-  const isUtxoValid =
-    (goesToNevm || !isP2mrPaymentAddress(utxoAddress) || matchesPaymentCommitment(utxoAddress, watch("paymentCommitment"))) &&
+  const framePaymentReady = isP2mrPaymentAddress(utxoAddress, isTestnet) && utxoXpub === utxoAddress;
+  const isUtxoValid = (!frame || framePaymentReady) &&
+    (goesToNevm || !isP2mrPaymentAddress(utxoAddress) || (frame && matchesPaymentCommitment(utxoAddress, watch("paymentCommitment")))) &&
     isValidSyscoinAddress(utxoAddress, isTestnet) &&
     isValidUtxoAccount(utxoXpub, isTestnet, utxoAddress) &&
     !missingFeeBalance && !isUtxoNotEnoughGas &&
     !isSysxNotEnoughBalance &&
     sourceAsset !== undefined;
 
-  const isNevmValid =
+  const isNevmValid = (!frame || (account && account.toLowerCase() === nevmAddress?.toLowerCase())) &&
     isValidNevmRecipient(nevmAddress) &&
     !isNevmWrongNetwork &&
     !isNevmNotEnoughGas;
@@ -130,6 +132,15 @@ export const ConnectValidateStartTransferButton: React.FC<{
     (!needsNevmGas || hasNevmBalance) && isValid;
   return (
     <>
+      {frame && (
+        <Typography variant="body2" sx={{ mb: 2 }}>
+          {isSaving ? "Keep this page open while Pali authorizes your transfer and NEVM confirms it." :
+            "Use a Pali NEVM Frame account and a P2MR payment account. Authorization costs one extra NEVM fee and rotates your signing key. You will approve movement of funds separately."}
+        </Typography>
+      )}
+      {frame && utxoAddress && !framePaymentReady && (
+        <ErrorMessage message="Select your P2MR payment address as the Syscoin fee account." />
+      )}
       {!goesToNevm && utxoSponsorshipAvailable && (
         <Typography variant="body2" sx={{ mb: 2 }}>
           Even with a sponsored mint, the recipient must sign the final SYSX to SYS conversion

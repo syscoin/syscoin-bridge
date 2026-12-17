@@ -1,3 +1,5 @@
+import { frameDeploymentConfigured } from "utils/frame-mode";
+import { checkFrameReadiness } from "api/services/frame-readiness";
 import type { NextApiHandler } from "next";
 import { BridgeActivationError, checkBridgeDepositAccount } from "api/services/bridge-activation";
 import { assertNewTransfer, assertValidTransferPayload, TransferValidationError } from "api/services/transfer-validation";
@@ -17,7 +19,7 @@ const handler: NextApiHandler = async (req, res) => {
     return res.status(405).json({ message: "Method not allowed" });
   }
   const origin = getRequestOrigin(req);
-  if (!origin) return res.status(403).json({ message: "Origin required" });
+  if (!origin || (frameDeploymentConfigured() && !origin.startsWith("https://"))) return res.status(403).json({ message: "Origin required" });
   const [token] = getTransferWriteTokens(req);
   if (!isTransferCreationToken(token)) {
     return res.status(401).json({ message: "Transfer credential required" });
@@ -30,7 +32,8 @@ const handler: NextApiHandler = async (req, res) => {
   try {
     assertValidTransferPayload(req.body);
     assertNewTransfer(req.body);
-    await checkBridgeDepositAccount(req.body);
+    const rules = await checkBridgeDepositAccount(req.body);
+    await checkFrameReadiness(req.body, rules);
     return res.status(200).json(issueTransferCreationAuthorization(req.body, origin, token));
   } catch (error) {
     if (error instanceof BridgeActivationError) {

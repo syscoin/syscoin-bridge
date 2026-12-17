@@ -1,3 +1,4 @@
+import { configuredFramePins } from "utils/frame-mode";
 import { NextApiRequest, NextApiResponse } from "next";
 import { ERC20_MANAGER_CONTRACT_ADDRESS } from "@constants";
 import { applyApiCors } from "utils/api/cors";
@@ -37,7 +38,10 @@ function handler(req: NextApiRequest, res: NextApiResponse) {
   const projectId = process.env.BRIDGE_WALLETCONNECT_PROJECT_ID;
   const walletconnectProjectId = /^[0-9a-f]{32}$/i.test(projectId ?? "") ? projectId : undefined;
 
+  const frame = configuredFramePins();
+  res.setHeader("Cache-Control", "private, no-store");
   return res.status(200).json({
+    ...(frame && { frameDepositsOnly: true, frameGenesisHash: frame.genesisHash }),
     contracts: {
       relayContract: { address: process.env.RELAY_CONTRACT_ADDRESS },
       ecr20ManagerContract: {
