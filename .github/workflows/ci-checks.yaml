@@ -37,6 +37,16 @@ jobs:
         run: npm install -g yarn@1.22.22
       - name: Install Dependencies
         run: yarn install --frozen-lockfile
+      - name: Check installed Frame SDK
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          const { utils } = require('syscoinjs-lib')
+          assert.equal(require('syscoinjs-lib/package.json').version, '2.1.2')
+          for (const name of ['validateFrameReceipts', 'decodeFrameTransaction', 'buildFrameEthProof']) {
+            assert.equal(typeof utils[name], 'function', name)
+          }
+          NODE
       - name: Lint Code
         run: yarn lint
       - name: Run Tests
@@ -50,49 +60,3 @@ jobs:
           sh deploy/validate-env.test.sh
       - name: Build Application
         run: yarn build
-
-  # Keep the deployed lockfile until the Frame SDK is published. Exercise
-  # its proposed replacement separately with the same resolved dependencies.
-  frame-sdk:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      SDK_REV: 007144993c58fd39fe1c378b71473fe0732ac83e
-      SDK_TREE: a106dcdd7af0d0d47983e4fd4b367dd5072b92fb
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: bridge
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: syscoin/syscoinjs-lib
-          ref: ${{ env.SDK_REV }}
-          path: frame-sdk
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "26.15.1"
-          cache: yarn
-          cache-dependency-path: bridge/yarn.lock
-      - name: Pack the reviewed SDK
-        working-directory: frame-sdk
-        run: |
-          test "$(git rev-parse HEAD)" = "$SDK_REV"
-          test "$(git rev-parse HEAD^{tree})" = "$SDK_TREE"
-          npm pack --ignore-scripts --offline --pack-destination "$RUNNER_TEMP"
-      - name: Exercise the Frame integration
-        working-directory: bridge
-        run: |
-          npm install -g yarn@1.22.22
-          yarn install --frozen-lockfile
-          lib=node_modules/syscoinjs-lib
-          mv "$lib" "$RUNNER_TEMP/public-sdk"
-          mkdir "$lib"
-          tar -xzf "$RUNNER_TEMP/syscoinjs-lib-2.1.2.tgz" -C "$lib" --strip-components=1
-          if [ -d "$RUNNER_TEMP/public-sdk/node_modules" ]; then
-            mv "$RUNNER_TEMP/public-sdk/node_modules" "$lib/"
-          fi
-          node -e 'require("node:assert/strict").equal(require("syscoinjs-lib/package.json").version, "2.1.2")'
-          yarn test --runInBand --runTestsByPath api/services/__tests__/frame-{account,cutover,receipts}.test.ts

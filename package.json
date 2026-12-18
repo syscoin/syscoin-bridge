@@ -18,7 +18,7 @@
     "@mui/material": "^5.7.0",
     "@mui/x-data-grid": "^5.11.1",
     "@sentry/nextjs": "^10.78.0",
-    "@sidhujag/sysweb3-network": "2.0.2",
+    "@sidhujag/sysweb3-network": "2.0.3",
     "@walletconnect/sign-client": "2.26.0",
     "bitcoin-proof": "^2.0.0",
     "buffer": "^6.0.3",
@@ -32,7 +32,7 @@
     "react-dom": "18.2.0",
     "react-hook-form": "^7.31.3",
     "react-query": "^3.39.1",
-    "syscoinjs-lib": "2.1.1",
+    "syscoinjs-lib": "2.1.2",
     "syscointx-js": "2.1.1",
     "web3": "1.10.4"
   },
@@ -56,6 +56,7 @@
   "packageManager": "yarn@1.22.22+sha1.ac34549e6aa8e7ead463a7407e1c7390f61a6610",
   "resolutions": {
     "@walletconnect/*/**/ws": "7.5.14",
-    "**/ethers/ws": "8.23.3"
+    "**/ethers/ws": "8.23.3",
+    "**/swarm-js/eth-lib/ws": "7.5.14"
   }
 }
