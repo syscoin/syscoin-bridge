@@ -53,6 +53,7 @@ export const TRANSFER_COLUMNS: GridColDef[] = [
     field: "status",
     headerName: "Status",
     renderCell: ({ value, row }) => {
+      if (row.utxoFinalityPending) return "Syscoin finality pending";
       if (isObservedPayoutFinalizing(row)) {
         return <ReceivedNevmPayout transactionHash={row.payoutTransactionHash} compact />;
       }

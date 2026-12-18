@@ -8,6 +8,9 @@ const TransferModelMock = {
 const mockAssertTransferCompleted = jest.fn<any>();
 const mockCanonicalizeTransferProgress = jest.fn<any>();
 const mockVerifiedTransferProgressStatus = jest.fn<any>();
+const mockPendingReturnFinality = jest.fn<any>();
+
+jest.mock("utils/core-chainlock", () => ({ pendingReturnFinality: mockPendingReturnFinality }));
 
 jest.mock("../transfer-completion", () => ({
   assertTransferCompleted: mockAssertTransferCompleted,
@@ -80,6 +83,7 @@ const findExisting = (value: unknown) => {
 describe("TransferService write capabilities", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPendingReturnFinality.mockImplementation(async (rows: ITransfer[]) => rows.map(() => false));
     process.env.IS_TESTNET = "false";
     mockAssertTransferCompleted.mockResolvedValue(undefined);
     mockCanonicalizeTransferProgress.mockImplementation(async (value: ITransfer) => value);
@@ -154,6 +158,16 @@ describe("TransferService write capabilities", () => {
     expect((await new TransferService().getTransfer(transfer.id)).payoutTransactionHash).toBe(paid);
     findExisting({ ...transfer, status: COMMON_STATUS.COMPLETED, payoutTransactionHash: "unverified", historyEvidence });
     expect(await new TransferService().getTransfer(transfer.id)).not.toHaveProperty("payoutTransactionHash");
+  });
+
+  it("projects an older completed return as read-only pending until Core finality is verified", async () => {
+    findExisting({ ...transfer, status: COMMON_STATUS.COMPLETED, historyEvidence,
+      writeTokenHash: createHash("sha256").update("owner-token").digest("hex") });
+    mockPendingReturnFinality.mockResolvedValueOnce([true]);
+    await expect(new TransferService().getTransfer(transfer.id, "owner-token")).resolves.toMatchObject({
+      status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true, viewOnly: true,
+    });
+    expect(TransferModelMock.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it("allows payout polling only for the eligible stage of a verified Syscoin burn", async () => {

@@ -17,6 +17,8 @@ const mockWeb3 = {
 const mockFetchRawTx = jest.fn<any>();
 const mockLiveUtxo = jest.fn<any>();
 jest.mock("utils/live-utxo-transaction", () => ({ getLiveUtxoTransaction: mockLiveUtxo }));
+const mockCoreLocks = jest.fn<any>();
+jest.mock("utils/core-chainlock", () => ({ getCoreChainLocks: mockCoreLocks }));
 const mockFetchAccount = jest.fn<any>();
 const mockAssertMintEligible = jest.fn<any>();
 const mockDecodeMint = jest.fn<any>();
@@ -172,6 +174,7 @@ const olderSysxInputs = (version: number) => {
 describe("canonical transfer completion", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCoreLocks.mockResolvedValue(new Map([[mintHash, true], [burnHash, true]]));
     mockLiveUtxo.mockImplementation(async (_url: string, hash: string) => ({
       txid: hash, hex: hash === mintHash ? "00" : rawBurn, confirmations: 1,
     }));
@@ -273,6 +276,24 @@ describe("canonical transfer completion", () => {
     beforeEach(() => {
       mockFetchRawTx.mockImplementation(async (_url: string, hash: string) =>
         hash === mintHash ? mint() : destinationBurn());
+    });
+
+    it("keeps the return open across a pre-ChainLock payout reorg, then completes only after both transactions lock", async () => {
+      mockCoreLocks.mockResolvedValue(new Map([[mintHash, true], [burnHash, false]]));
+      await expect(assertTransferCompleted(transfer("nevm-to-sys")))
+        .rejects.toMatchObject({ status: 503 });
+      expect(mockCoreLocks).toHaveBeenCalledWith([mintHash, burnHash]);
+
+      mockLiveUtxo.mockImplementation(async (_url: string, hash: string) => hash === burnHash
+        ? undefined : { txid: hash, hex: "00", confirmations: 2 });
+      await expect(assertTransferCompleted(transfer("nevm-to-sys")))
+        .rejects.toThrow("not confirmed on Syscoin");
+
+      mockLiveUtxo.mockImplementation(async (_url: string, hash: string) => ({
+        txid: hash, hex: hash === mintHash ? "00" : rawBurn, confirmations: 2,
+      }));
+      mockCoreLocks.mockResolvedValue(new Map([[mintHash, true], [burnHash, true]]));
+      await expect(assertTransferCompleted(transfer("nevm-to-sys"))).resolves.toBeUndefined();
     });
 
     it("accepts confirmed mint and conversion with the matching freeze proof", async () => {

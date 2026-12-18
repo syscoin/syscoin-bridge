@@ -29,6 +29,7 @@ import {
 } from "./transfer-progress";
 import { getVerifiedFreezeBurnReceipt } from "./sponsor-utxo-eligibility";
 import { continueNevmTransferAfterError, isErrorLog, knownTransferProgressStatus } from "utils/transfer-progress";
+import { pendingReturnFinality } from "utils/core-chainlock";
 
 export class TransferWriteUnauthorizedError extends Error {
   constructor(message = "Transfer write is not authorized") {
@@ -118,6 +119,10 @@ const toTransferUpdate = (transfer: ITransfer) => ({
   updatedAt: Date.now(),
 });
 
+export const withReturnFinality = (transfer: ITransfer, pending: boolean): ITransfer => pending
+  ? { ...transfer, status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true, viewOnly: true }
+  : transfer;
+
 export const TRANSFER_HISTORY_PAGE_SIZE = 50;
 export const MAX_TRANSFER_HISTORY_PAGE = 100;
 
@@ -143,6 +148,7 @@ const projectTransfer = (transfer: unknown, options: {
   const continuation = continueNevmTransferAfterError(source as ITransfer, checkpoint);
   // Do not forward any stored/caller-supplied recovery flag as authority.
   delete source.freezeRecoveryAllowed;
+  delete source.utxoFinalityPending;
   if (source.type === "nevm-to-sys" && continuation.status === COMMON_STATUS.ERROR) {
     source.freezeRecoveryAllowed = checkpoint !== undefined;
   }
@@ -217,13 +223,19 @@ export class TransferService {
       $or: queryConstraints,
       ...(params.version ? { version: params.version } : {}),
     }).select("id type status amount createdAt updatedAt utxoAddress nevmAddress version agreedToTerms useSysx utxoAssetType " +
-      "__v progressStatus historyEvidence logs.status logs.payload.data.nevm_blockhash logs.payload.data.hash")
+      "__v progressStatus historyEvidence logs.status logs.payload.data.nevm_blockhash logs.payload.data.hash logs.payload.data.tx")
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * TRANSFER_HISTORY_PAGE_SIZE)
       .limit(TRANSFER_HISTORY_PAGE_SIZE + 1)
       .maxTimeMS(2500);
-    const payouts = await reconcileObservedPayouts(transfers.slice(0, TRANSFER_HISTORY_PAGE_SIZE));
-    return transfers.map((transfer) => applyObservedPayout(projectTransfer(transfer, { summary: true }), payouts.get(transfer.id), true));
+    const visible = transfers.slice(0, TRANSFER_HISTORY_PAGE_SIZE);
+    const [payouts, pending] = await Promise.all([
+      reconcileObservedPayouts(visible), pendingReturnFinality(visible),
+    ]);
+    return transfers.map((transfer, index) => withReturnFinality(
+      applyObservedPayout(projectTransfer(transfer, { summary: true }), payouts.get(transfer.id), true),
+      pending[index] ?? false
+    ));
   }
 
   async getTransfer(id: string, writeTokens?: WriteTokenCandidates): Promise<ITransfer> {
@@ -245,11 +257,13 @@ export class TransferService {
     if (!diagnostics && !transfer.historyEvidence?.sourceTransactionHash) {
       throw new TransferNotFoundError();
     }
-    const payouts = await reconcileObservedPayouts([transfer]);
+    const [payouts, pending] = await Promise.all([
+      reconcileObservedPayouts([transfer]), pendingReturnFinality([transfer]),
+    ]);
     const previousDeployment = !canWriteAuthorization(transfer);
     return {
-      ...applyObservedPayout(projectTransfer(transfer, { diagnostics }), payouts.get(transfer.id)),
-      viewOnly: !diagnostics || previousDeployment,
+      ...withReturnFinality(applyObservedPayout(projectTransfer(transfer, { diagnostics }), payouts.get(transfer.id)), pending[0]),
+      viewOnly: !diagnostics || previousDeployment || pending[0],
       ...(previousDeployment && { previousDeployment: true }),
     };
   }

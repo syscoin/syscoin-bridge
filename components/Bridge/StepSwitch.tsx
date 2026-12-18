@@ -36,6 +36,9 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
   if (passivelyCheckingPayout(transfer, watchingPayout)) {
     return <Alert severity="info">Checking NEVM for the payout.</Alert>;
   }
+  if (transfer.utxoFinalityPending) {
+    return <Alert severity="info">Checking Syscoin finality for the return mint and native payout. No wallet action is needed.</Alert>;
+  }
   if (transfer.viewOnly && transfer.status !== COMMON_STATUS.COMPLETED) {
     return <Alert severity="info">{transfer.previousDeployment ? TRANSFER_HISTORY_ONLY_MESSAGE : TRANSFER_VIEW_ONLY_MESSAGE}</Alert>;
   }

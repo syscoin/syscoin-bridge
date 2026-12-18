@@ -19,6 +19,8 @@ jest.mock("../frame-account", () => ({ assertPaliFrameAccount: mockAccount }));
 const mockLive = jest.fn<any>();
 const mockRaw = jest.fn<any>();
 const mockProof = jest.fn<any>();
+const mockCoreLocks = jest.fn<any>();
+jest.mock("utils/core-chainlock", () => ({ getCoreChainLocks: mockCoreLocks }));
 jest.mock("utils/get-web3", () => ({ __esModule: true, default: { eth: mockEth } }));
 jest.mock("utils/live-utxo-transaction", () => ({ getLiveUtxoTransaction: mockLive }));
 jest.mock("syscoinjs-lib", () => {
@@ -79,6 +81,7 @@ beforeEach(() => {
     NEVM_RPC_URL: "https://offline.invalid", NEVM_FRAME_GENESIS_HASH: genesisHash,
     ERC20_MANAGER_CONTRACT_ADDRESS: vault, RELAY_CONTRACT_ADDRESS: relay });
   jest.resetAllMocks();
+  mockCoreLocks.mockImplementation(async (ids: string[]) => new Map(ids.map((id) => [id, true])));
 });
 afterEach(() => { process.env = { ...before }; jest.restoreAllMocks(); });
 

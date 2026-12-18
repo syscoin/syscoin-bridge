@@ -774,6 +774,17 @@ describe("canonical transfer progress", () => {
     }
   });
 
+  it("advances a confirmed v140 mint to the v138 payout step without waiting for ChainLock", async () => {
+    const mint = wireTransaction("mint-sysx", { confirmations: 1 });
+    installUtxo(mint);
+    mockWeb3.eth.getTransaction.mockResolvedValue(freeze());
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue(freezeReceipt());
+    const next = nevmTransfer({ status: "burn-sysx", logs: [
+      ...freezeLogs(), log("mint-sysx", { tx: mint.txid }, 3), log("mint-sysx", mint, 4),
+    ] });
+    await expect(canonicalizeTransferProgress(next)).resolves.toMatchObject({ status: "burn-sysx" });
+  });
+
   it("does not advance past the burn confirmation without a real confirmation", async () => {
     const burn = wireTransaction("burn-sysx-nevm");
     installUtxo(burn);

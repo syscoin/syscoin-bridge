@@ -5,6 +5,7 @@ import { ITransfer } from "@contexts/Transfer/types";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
 import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
+import { getCoreChainLocks } from "utils/core-chainlock";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getNevmPayoutFinality } from "utils/nevm-payout-finality";
 import { isSysxPayoutLog } from "utils/sysx-payout-log";
@@ -238,6 +239,15 @@ const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => 
   );
   // SYSX is fungible: wallet coin selection can consume older account outputs.
   await assertAccountSysxInputs(transfer, burn);
+  let locks: ReadonlyMap<string, boolean>;
+  try {
+    locks = await getCoreChainLocks([mintHash, burnHash]);
+  } catch {
+    throw new TransferValidationError("Syscoin finality is unavailable; retry without signing again.", 503);
+  }
+  if (!locks.get(mintHash) || !locks.get(burnHash)) {
+    throw new TransferValidationError("Waiting for Syscoin to ChainLock the return mint and payout.", 503);
+  }
 };
 
 /** Client logs identify transactions only; completion is checked against the chains. */

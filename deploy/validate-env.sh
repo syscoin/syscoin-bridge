@@ -44,6 +44,7 @@ for key in \
   MONGO_BACKUP_VOLUME \
   BRIDGE_HOST_PORT \
   CORS_ALLOWED_ORIGIN \
+  UTXO_CORE_RPC_URL \
   SECRET_COOKIE_PASSWORD
 do
   require_env "$key"

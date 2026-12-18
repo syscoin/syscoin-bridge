@@ -15,11 +15,18 @@ MONGO_CONFIG_VOLUME=bridge-config
 MONGO_BACKUP_VOLUME=bridge-backups
 BRIDGE_HOST_PORT=4000
 CORS_ALLOWED_ORIGIN=https://bridge.tanenbaum.io
+UTXO_CORE_RPC_URL=http://rpc-user:rpc-password@127.0.0.1:18370/
 SECRET_COOKIE_PASSWORD=at-least-32-characters-long-secret
 FOUNDATION_FUNDED=false
 EOF
 
 sh "$validator" "$test_dir/valid.env"
+
+sed '/^UTXO_CORE_RPC_URL=/d' "$test_dir/valid.env" > "$test_dir/missing-core-finality.env"
+if sh "$validator" "$test_dir/missing-core-finality.env" 2>/dev/null; then
+  echo "validator accepted return transfers without a Core finality endpoint" >&2
+  exit 1
+fi
 
 sed "s|^CORS_ALLOWED_ORIGIN=.*$|CORS_ALLOWED_ORIGIN=''|" \
   "$test_dir/valid.env" > "$test_dir/quoted-empty.env"

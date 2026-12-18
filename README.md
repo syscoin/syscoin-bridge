@@ -323,6 +323,7 @@ so Compose never offers to recreate an existing Mongo data volume.
 | `NEVM_EXPLORER`                 | NEVM Explorer URL                              |         |
 | `NEVM_API_URL`                  | NEVM Block Explorer API URL (EVM only)        |         |
 | `UTXO_RPC_URL`                  | UTXO RPC URL                                   |         |
+| `UTXO_CORE_RPC_URL`             | Private authenticated Syscoin Core JSON-RPC for return mint and payout ChainLock checks; required on the backend |         |
 | `UTXO_EXPLORER`                 | UTXO Explorer URL                              |         |
 | `IS_TESTNET`                    | Is Testnet                                     |         |
 | `CHAIN_ID`                      | Chain ID                                       |         |
@@ -341,6 +342,17 @@ so Compose never offers to recreate an existing Mongo data volume.
 | `CORS_ALLOWED_ORIGIN`           | Allowed frontend origin(s) for API CORS responses (comma-separated, no `*` for admin cookie auth) |         |
 
 **Note**: API URLs are only used for EVM networks. UTXO networks use Blockbook which has a different API structure.
+
+The backend uses `UTXO_CORE_RPC_URL` to call Core `gettxchainlocks` for the exact
+v140 mint and v138 native payout transaction IDs. Configure a Core node on the
+same UTXO chain as `UTXO_RPC_URL`, with the transaction index or retained block
+history needed for that RPC to find both transactions. Keep the endpoint private
+and authenticated; URL userinfo is supported. The mint may advance to the v138
+conversion after its normal confirmation. Only terminal `Completed` waits for
+both active-chain transactions to be ChainLocked. If Core is unavailable, the
+completion save stays pending; older saved completions are shown as read-only
+pending on history and detail reads until finality is checked, without another
+wallet signature.
 
 ### Split Frontend/Backend Deployments
 

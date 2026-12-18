@@ -6,7 +6,7 @@ export const isNevmPayoutSubmitted = (row?: Pick<ITransfer, "type" | "status">) 
 export const isObservedPayoutFinalizing = (transfer?: Pick<ITransfer, "type" | "status" | "payoutTransactionHash">) =>
   isNevmPayoutSubmitted(transfer) && Boolean(transfer?.payoutTransactionHash);
 
-type PayoutRow = Pick<ITransfer, "id" | "type" | "status" | "payoutTransactionHash" | "payoutLookupAvailable">;
+type PayoutRow = Pick<ITransfer, "id" | "type" | "status" | "payoutTransactionHash" | "payoutLookupAvailable" | "utxoFinalityPending">;
 export type ObservedPayoutWatch = { query?: object; ids: Set<string> };
 
 export const isWatchingPayout = (row: PayoutRow | undefined, watched: ReadonlySet<string>) =>
@@ -31,7 +31,7 @@ export const observedPayoutPollInterval = (
   // Keep only visible, unresolved transfers. An orphan clears its hash but can
   // still be paid by a replacement relay while this page is open.
   watch.ids = new Set(rows.filter((row) => isWatchingPayout(row, watch.ids)).map((row) => row.id));
-  const awaitingPayout = rows.some((row) => isNevmPayoutSubmitted(row) ||
+  const awaitingPayout = rows.some((row) => row.utxoFinalityPending || isNevmPayoutSubmitted(row) ||
     (row.payoutLookupAvailable && row.status !== COMMON_STATUS.COMPLETED));
   return watch.ids.size || awaitingPayout ? PAYOUT_FINALITY_POLL_MS : false;
 };
