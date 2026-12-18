@@ -16,7 +16,7 @@ jobs:
 
     strategy:
       matrix:
-        node-version: ["26.12.1"]
+        node-version: ["26.15.1"]
 
     services:
       mongo:
@@ -58,8 +58,8 @@ jobs:
     permissions:
       contents: read
     env:
-      SDK_REV: c365bd97dc5695e29c8c82a3449b637cfd230095
-      SDK_TREE: ddf57d65b766676c11b6e7082e050203aec96bd6
+      SDK_REV: 007144993c58fd39fe1c378b71473fe0732ac83e
+      SDK_TREE: a106dcdd7af0d0d47983e4fd4b367dd5072b92fb
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,7 +73,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: "26.12.1"
+          node-version: "26.15.1"
           cache: yarn
           cache-dependency-path: bridge/yarn.lock
       - name: Pack the reviewed SDK
