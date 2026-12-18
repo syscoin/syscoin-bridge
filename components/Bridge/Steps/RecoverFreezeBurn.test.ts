@@ -181,6 +181,18 @@ describe("persisted error recovery routing", () => {
     expect(html({ type: "sys-to-nevm", status: "finalizing" })).not.toContain(">Received<");
   });
 
+  it("waits without signing and returns to confirmation when the return locks", () => {
+    transfer = { id: "transfer-1", type: "nevm-to-sys", status: "finalizing",
+      utxoFinalityPending: true, viewOnly: true, logs: [] };
+    const waiting = renderToStaticMarkup(switchExports.default({}));
+    expect(waiting).toContain("Checking Syscoin finality");
+    expect(waiting).not.toContain("<button");
+    transfer = { ...transfer, status: "confirm-burn-sysx", utxoFinalityPending: false, viewOnly: false };
+    const confirmation = switchExports.default({});
+    expect(confirmation.type).toBe(steps.get("./Steps/ConfirmUTXOTransaction"));
+    expect(confirmation.props.successStatus).toBe("completed");
+  });
+
   it("preserves the wallet's confirmation screen for an ordinary proof submission", () => {
     transfer = { id: "transfer-1", type: "sys-to-nevm", status: "finalizing", logs: [] };
     expect(switchExports.default({}).type).toBe(steps.get("./Steps/ConfirmNEVMTransaction"));

@@ -11,7 +11,10 @@ const mockCanonicalizeTransferProgress = jest.fn<any>();
 const mockVerifiedTransferProgressStatus = jest.fn<any>();
 const mockPendingReturnFinality = jest.fn<any>();
 
-jest.mock("utils/core-chainlock", () => ({ pendingReturnFinality: mockPendingReturnFinality }));
+jest.mock("utils/core-chainlock", () => ({
+  ...jest.requireActual<typeof import("utils/core-chainlock")>("utils/core-chainlock"),
+  pendingReturnFinality: mockPendingReturnFinality,
+}));
 
 jest.mock("../transfer-completion", () => ({
   assertTransferCompleted: mockAssertTransferCompleted,
@@ -46,7 +49,7 @@ import {
   TransferWriteUnauthorizedError,
   TransferWriteConflictError,
 } from "../transfer";
-import { TransferValidationError } from "../transfer-validation";
+import { ReturnFinalityPending, TransferValidationError } from "../transfer-validation";
 import type { TransferHistoryEvidence } from "../transfer-progress";
 import { issueTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
 import bridgeStatus from "./fixtures/blockbook-bridge-status.json";
@@ -370,6 +373,32 @@ describe("TransferService write capabilities", () => {
     await expect(new TransferService().upsertTransfer(completed, writeToken)).rejects.toBe(error);
     expect(mockAssertTransferCompleted).toHaveBeenCalledWith(completed);
     expect(TransferModelMock.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("waits on the original return IDs and saves one confirmation after both lock", async () => {
+    const writeToken = "owner-token";
+    const mint = "a".repeat(64), payout = "b".repeat(64);
+    const submitted = { ...transfer, status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX, logs: [
+      { status: ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX, date: 1, payload: { message: "mint", data: { tx: mint } } },
+      { status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX, date: 2, payload: { message: "burn", data: { tx: payout } } },
+    ] };
+    findExisting({ ...submitted, writeTokenHash: createHash("sha256").update(writeToken).digest("hex") });
+    const completed = { ...submitted, status: COMMON_STATUS.COMPLETED, logs: [...submitted.logs,
+      { status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX, date: 3, payload: { message: "confirmed", data: { txid: payout } } },
+    ] };
+    const service = new TransferService();
+    mockAssertTransferCompleted.mockRejectedValueOnce(new ReturnFinalityPending());
+    await expect(service.upsertTransfer(completed, writeToken)).resolves.toMatchObject({ transfer: {
+      status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true, viewOnly: true, logs: submitted.logs,
+    } });
+    expect(TransferModelMock.findOneAndUpdate).not.toHaveBeenCalled();
+    mockPendingReturnFinality.mockResolvedValueOnce([true]);
+    await expect(service.getTransfer(transfer.id, writeToken)).resolves.toMatchObject({ utxoFinalityPending: true });
+    await expect(service.getTransfer(transfer.id, writeToken)).resolves.toMatchObject({ ...submitted, viewOnly: false });
+    TransferModelMock.findOneAndUpdate.mockResolvedValue(completed);
+    await expect(service.upsertTransfer(completed, writeToken)).resolves.toMatchObject({ transfer: completed });
+    expect(mockAssertTransferCompleted).toHaveBeenCalledTimes(2);
+    expect(TransferModelMock.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
   it("revalidates completion on retries instead of trusting stored status", async () => {

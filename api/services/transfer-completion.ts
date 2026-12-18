@@ -16,7 +16,7 @@ import { assertMintTransactionHash, MintTransactionProof } from "./mint-transact
 import { assertFreezeBurnMatchesTransfer, getConfirmedFreezeReceipt } from "./sponsor-utxo-eligibility";
 import { configuredFramePins } from "utils/frame-mode";
 import { assertFrameNetwork, assertFramePlacement, framePayoutLog, frameRelayCall } from "utils/frame-receipt";
-import { TransferValidationError, transferVerificationError } from "./transfer-validation";
+import { ReturnFinalityPending, TransferValidationError, transferVerificationError } from "./transfer-validation";
 
 // The Syscoin decoder is the same dependency used internally by syscoinjs-lib.
 const { bufferUtils } = require("syscointx-js") as {
@@ -246,7 +246,7 @@ const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => 
     throw new TransferValidationError("Syscoin finality is unavailable; retry without signing again.", 503);
   }
   if (!locks.get(mintHash) || !locks.get(burnHash)) {
-    throw new TransferValidationError("Waiting for Syscoin to ChainLock the return mint and payout.", 503);
+    throw new ReturnFinalityPending();
   }
 };
 

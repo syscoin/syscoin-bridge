@@ -9,28 +9,40 @@ export function returnTransactionIds(transfer: Pick<ITransfer, "logs">): [string
   return mint && payout ? [mint.toLowerCase(), payout.toLowerCase()] : undefined;
 }
 
+const mined = (row?: ChainLockState) => Boolean(row && row.height > 0 && !row.mempool);
+const locked = (row?: ChainLockState) => mined(row) && row?.chainlock === true;
+
 /** Missing finality evidence never makes an older saved completion authoritative. */
 export async function pendingReturnFinality(
   transfers: readonly Pick<ITransfer, "type" | "status" | "logs">[]
 ): Promise<boolean[]> {
-  const completed = transfers.map((transfer) => transfer.type === "nevm-to-sys" &&
-    transfer.status === "completed");
-  if (!completed.some(Boolean)) return transfers.map(() => false);
-  const references = transfers.map((transfer, index) => completed[index]
+  const references = transfers.map(transfer => transfer.type === "nevm-to-sys" &&
+    (transfer.status === "completed" || transfer.status === "confirm-burn-sysx")
     ? returnTransactionIds(transfer) : undefined);
-  const txids = references.flatMap((pair) => pair ?? []);
-  let locks: ReadonlyMap<string, boolean>;
+  const completed = transfers.map(transfer => transfer.type === "nevm-to-sys" &&
+    transfer.status === "completed");
+  let states: ReadonlyMap<string, ChainLockState>;
   try {
-    locks = await getCoreChainLocks(txids);
+    states = await readCoreChainLocks(references.flatMap(pair => pair ?? []));
   } catch {
-    return completed;
+    return completed.map((done, index) => done || Boolean(references[index]));
   }
-  return completed.map((isCompleted, index) => isCompleted &&
-    (!references[index] || !references[index].every((txid) => locks.get(txid))));
+  return references.map((pair, index) => {
+    if (!pair) return completed[index];
+    // Unmined payouts still need the confirmation step's dropped-transaction
+    // recovery. A previously completed return must always stay passive.
+    if (!completed[index] && !mined(states.get(pair[1]))) return false;
+    return !pair.every(id => locked(states.get(id)));
+  });
+}
+
+export async function getCoreChainLocks(txids: readonly string[]): Promise<ReadonlyMap<string, boolean>> {
+  const states = await readCoreChainLocks(txids);
+  return new Map(Array.from(states, ([id, row]) => [id, locked(row)]));
 }
 
 /** Core checks transaction membership in its active chain before reporting the block's ChainLock. */
-export async function getCoreChainLocks(txids: readonly string[]): Promise<ReadonlyMap<string, boolean>> {
+async function readCoreChainLocks(txids: readonly string[]): Promise<ReadonlyMap<string, ChainLockState>> {
   const ids = Array.from(new Set(txids.map((txid) => txid.toLowerCase())));
   if (!ids.length) return new Map();
   if (ids.length > 100 || ids.some((txid) => !/^[0-9a-f]{64}$/.test(txid))) {
@@ -60,8 +72,5 @@ export async function getCoreChainLocks(txids: readonly string[]): Promise<Reado
     throw new Error("Syscoin Core returned invalid finality data");
   }
   const states = body.result as ChainLockState[];
-  return new Map(ids.map((txid, index) => {
-    const row = states[index];
-    return [txid, row.height > 0 && row.chainlock && !row.mempool];
-  }));
+  return new Map(ids.map((txid, index) => [txid, states[index]]));
 }

@@ -18,6 +18,7 @@ import {
   assertNewTransferLogs,
   assertTransferIdentityUnchanged,
   assertValidTransferPayload,
+  ReturnFinalityPending,
   TransferValidationError,
 } from "./transfer-validation";
 import { applyObservedPayout, canObserveProofPayout, reconcileObservedPayouts } from "./observed-proof-payout";
@@ -29,7 +30,7 @@ import {
 } from "./transfer-progress";
 import { getVerifiedFreezeBurnReceipt } from "./sponsor-utxo-eligibility";
 import { continueNevmTransferAfterError, isErrorLog, knownTransferProgressStatus } from "utils/transfer-progress";
-import { pendingReturnFinality } from "utils/core-chainlock";
+import { pendingReturnFinality, returnTransactionIds } from "utils/core-chainlock";
 
 export class TransferWriteUnauthorizedError extends Error {
   constructor(message = "Transfer write is not authorized") {
@@ -524,7 +525,16 @@ export class TransferService {
         historyEvidence.payoutTransactionHash = settlement;
         await assertTransferCompleted(transfer, settlement);
       } else {
-        await assertTransferCompleted(transfer);
+        try {
+          await assertTransferCompleted(transfer);
+        } catch (error) {
+          // Only resume a persisted pair. Keeping the original submission logs lets
+          // the owner recheck confirmation after a reorg without adding it twice.
+          if (!(error instanceof ReturnFinalityPending) || existing.type !== "nevm-to-sys" ||
+              existing.status !== ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX ||
+              !returnTransactionIds(priorProgress)) throw error;
+          return { transfer: withReturnFinality(projectTransfer(existing, { diagnostics: true }), true), writeToken };
+        }
       }
     }
     await this.updateSponsorStatuses(transfer.logs);

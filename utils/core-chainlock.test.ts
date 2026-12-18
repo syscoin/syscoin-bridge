@@ -1,7 +1,7 @@
 import { afterEach, expect, it, jest } from "@jest/globals";
 import { getCoreChainLocks, pendingReturnFinality } from "./core-chainlock";
 import type { ITransfer } from "@contexts/Transfer/types";
-import { COMMON_STATUS } from "@contexts/Transfer/types";
+import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import { observedPayoutPollInterval } from "./transfer-progress";
 
 const mint = "a".repeat(64), payout = "b".repeat(64);
@@ -56,6 +56,25 @@ it("rechecks older completed returns and never exposes an unchecked terminal row
   expect(await pendingReturnFinality(rows)).toEqual([true, false, true, false]);
   fetch.mockResolvedValueOnce(Response.json({ result: [state(true), state(true)], error: null }));
   expect(await pendingReturnFinality(rows)).toEqual([false, false, true, false]);
+});
+
+it("polls a newly paid return until both locks, preserving recovery during a pre-lock reorg", async () => {
+  process.env.UTXO_CORE_RPC_URL = "http://127.0.0.1:8370/";
+  const fetch = jest.spyOn(globalThis, "fetch");
+  const submitted = { ...row("nevm-to-sys", "finalizing"), status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX };
+  const prior = row("nevm-to-sys", "completed");
+  const check = async (mintState: ReturnType<typeof state>, payoutState: ReturnType<typeof state>) => {
+    fetch.mockResolvedValueOnce(Response.json({ result: [mintState, payoutState], error: null }));
+    return pendingReturnFinality([submitted, prior, { ...submitted, type: "sys-to-nevm" }]);
+  };
+  expect(await check(state(true), state(false))).toEqual([true, true, false]);
+  expect(await check(state(true), state(false, 0))).toEqual([false, true, false]);
+  expect(await check(state(true), { ...state(false, 0), mempool: true })).toEqual([false, true, false]);
+  expect(await check(state(false, 0), state(true))).toEqual([true, true, false]);
+  expect(await check(state(true), state(true))).toEqual([false, false, false]);
+  for (const [, request] of fetch.mock.calls) {
+    expect(JSON.parse(String(request?.body)).params).toEqual([[mint, payout]]);
+  }
 });
 
 it("keeps checking a read-only projected return until its finality resolves", () => {

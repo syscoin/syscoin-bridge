@@ -96,6 +96,6 @@ export interface ITransfer {
   payoutLookupAvailable?: boolean;
   /** Receipt of the server-verified NEVM payout, including a replacement relay. */
   payoutTransactionHash?: string;
-  /** Read-only projection while an older return completion lacks Core ChainLock finality. */
+  /** Read-only projection while a return awaits Core ChainLock finality. */
   utxoFinalityPending?: boolean;
 }

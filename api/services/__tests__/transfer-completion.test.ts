@@ -42,7 +42,7 @@ jest.mock("../sponsor-utxo-eligibility", () => ({
 }));
 
 import { assertTransferCompleted } from "../transfer-completion";
-import { TransferValidationError } from "../transfer-validation";
+import { ReturnFinalityPending, TransferValidationError } from "../transfer-validation";
 
 const manager = "0x2222222222222222222222222222222222222222";
 const relay = "0x3333333333333333333333333333333333333333";
@@ -281,7 +281,7 @@ describe("canonical transfer completion", () => {
     it("keeps the return open across a pre-ChainLock payout reorg, then completes only after both transactions lock", async () => {
       mockCoreLocks.mockResolvedValue(new Map([[mintHash, true], [burnHash, false]]));
       await expect(assertTransferCompleted(transfer("nevm-to-sys")))
-        .rejects.toMatchObject({ status: 503 });
+        .rejects.toBeInstanceOf(ReturnFinalityPending);
       expect(mockCoreLocks).toHaveBeenCalledWith([mintHash, burnHash]);
 
       mockLiveUtxo.mockImplementation(async (_url: string, hash: string) => hash === burnHash

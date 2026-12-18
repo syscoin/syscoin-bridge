@@ -18,6 +18,13 @@ export class TransferValidationError extends Error {
   }
 }
 
+export class ReturnFinalityPending extends TransferValidationError {
+  constructor() {
+    super("Waiting for Syscoin to ChainLock the return mint and payout.", 503);
+    Object.setPrototypeOf(this, ReturnFinalityPending.prototype);
+  }
+}
+
 export const transferVerificationError = (error: unknown, message: string): TransferValidationError => {
   if (error instanceof TransferValidationError) return error;
   // syscoinjs-lib attaches the HTTP status to an exhausted Blockbook read.
