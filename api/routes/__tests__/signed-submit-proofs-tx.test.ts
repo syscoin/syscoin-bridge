@@ -13,6 +13,7 @@ jest.mock("api/services/bridge-activation", () => ({
   getBridgeActivation: mockActivation,
 }));
 const mockGetBlock = jest.fn<any>();
+const mockFloor = jest.fn<any>();
 const mockGetBlockNumber = jest.fn<any>();
 const mockEncodeAbi = jest.fn(() => "0xrelay");
 const mockRelayTx = jest.fn(() => ({ encodeABI: mockEncodeAbi }));
@@ -30,7 +31,7 @@ jest.mock("web3", () => ({
   default: jest.fn().mockImplementation(() => ({
     eth: {
       Contract: jest.fn().mockImplementation(() => ({
-        methods: { relayTx: mockRelayTx },
+        methods: { relayTx: mockRelayTx, minimumNEVMBlockNumber: () => ({ call: mockFloor }) },
       })),
       getBlock: mockGetBlock,
       getBlockNumber: mockGetBlockNumber,
@@ -134,6 +135,7 @@ describe("signed proof submission", () => {
         transaction: "transaction",
       },
     });
+    mockFloor.mockResolvedValue("0");
     mockGetBlock.mockResolvedValue({ number: 100 });
     mockSponsorTransaction.mockResolvedValue({
       status: "pending",
@@ -176,6 +178,18 @@ describe("signed proof submission", () => {
     expect(mockGetBlock).not.toHaveBeenCalled();
     expect(mockSponsorTransaction).not.toHaveBeenCalled();
   });
+
+  it.each<[number, string]>([[50100, "0"], [101, "101"]])(
+    "never reserves sponsorship outside the relay window at tip %s and floor %s", async (tip, floor) => {
+      mockGetBlockNumber.mockResolvedValue(tip);
+      mockFloor.mockResolvedValue(floor);
+      const response = createResponse();
+      await handler(request, response);
+      expect(response.status).toHaveBeenCalledWith(422);
+      expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ code: "NEVM_PROOF_BLOCK_EXPIRED" }));
+      expect(mockSponsorTransaction).not.toHaveBeenCalled();
+    }
+  );
 
   it("waits without reserving sponsorship when the proof block is the tip", async () => {
     mockGetBlockNumber.mockResolvedValue(100);

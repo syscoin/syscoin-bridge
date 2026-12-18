@@ -52,6 +52,8 @@ Keep the page open until confirmation. Pending retries reuse the transaction ID
 in the open page. Reopening the site before the transfer is saved can require a
 new paid authorization. Review the wallet history first.
 
+The NEVM relay accepts proof blocks at or above its configured minimum. Sysgeth can read the previous 50,000 blocks at execution. If the proof is already 50,000 blocks behind the current tip, it cannot land in time. The wallet submission checks both limits before signing and warns during the last 100 blocks. Inclusion can still be delayed while the wallet is open. Drain outstanding burns before pausing because the settlement window continues to advance during a pause.
+
 The deposit or relay requires a separate approval. Only the selected account
 submits the relay in this UI. The bridge still observes verified permissionless
 payouts. For a submitted deposit use the original Frame ID for recovery. Avoid

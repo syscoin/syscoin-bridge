@@ -26,7 +26,8 @@ import { applyApiCors } from "utils/api/cors";
 import { getTransferWriteTokens } from "utils/api/transfer-write-capability";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import {
-  assertProofBlockIsHistorical,
+  checkRelayWindow,
+  ProofBlockExpiredError,
   ProofBlockPendingError,
   ProofSponsorshipUnavailableError,
 } from "utils/proof-submission";
@@ -105,9 +106,10 @@ const handler: NextApiHandler = async (
     if (nevmBlock.number === null) {
       throw new Error("NEVM proof block has no block number");
     }
-    assertProofBlockIsHistorical(
+    await checkRelayWindow(
       nevmBlock.number,
-      await web3.eth.getBlockNumber()
+      () => web3.eth.getBlockNumber(),
+      (tip) => relayContract.methods.minimumNEVMBlockNumber().call({}, tip)
     );
     if (!proof.coinbase) {
       throw new Error(
@@ -165,7 +167,7 @@ const handler: NextApiHandler = async (
     if (e instanceof TransferValidationError) {
       return res.status(400).json({ message: e.message });
     }
-    if (e instanceof ProofSponsorshipUnavailableError) {
+    if (e instanceof ProofSponsorshipUnavailableError || e instanceof ProofBlockExpiredError) {
       return res.status(422).json({ code: e.code, message: e.message });
     }
     let message = "Unknown error";

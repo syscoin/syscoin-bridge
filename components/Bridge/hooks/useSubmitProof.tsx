@@ -13,6 +13,7 @@ import { useRelayContract } from "./useRelayContract";
 import { verifyTransferSigningIntent } from "../transfer-signing-intent";
 import {
   assertProofBlockIsHistorical,
+  checkRelayWindow,
   retryPendingProof,
 } from "utils/proof-submission";
 
@@ -66,12 +67,21 @@ export const useSubmitProof = (transfer: ITransfer, proof: SPVProof) => {
       coinbaseProof.sibling
     );
 
+    const preflight = () => checkRelayWindow(
+      proofBlockNumber,
+      () => web3.eth.getBlockNumber(),
+      (tip) => relayContract.methods.minimumNEVMBlockNumber().call({}, tip),
+      (remaining) => window.confirm(
+        `Only ${remaining} NEVM block${remaining === 1 ? "" : "s"} left for this payout. ` +
+        "A late transaction can fail and still cost gas. Continue?"
+      )
+    );
     const frame = getFramePins(constants);
     if (!sameFramePins(frame, intent.frame)) throw new Error("The bridge signing mode changed. Reload and reconnect.");
     if (frame) {
       if (relayContract.options.address?.toLowerCase() !== frame.relay) throw new Error("Wrong Frame relay contract.");
       const checked = await verifyTransferSigningIntent(intent);
-      return sendFrame(frameWallet, frame, checked.nevmAddress, { action: "relay", intent: checked, data: method.encodeABI() });
+      return sendFrame(frameWallet, frame, checked.nevmAddress, { action: "relay", intent: checked, data: method.encodeABI(), preflight });
     }
     const gasPrice = await web3.eth.getGasPrice();
 
@@ -87,6 +97,7 @@ export const useSubmitProof = (transfer: ITransfer, proof: SPVProof) => {
 
     const checked = await verifyTransferSigningIntent(intent);
     if (checked.frame) throw new Error("The bridge signing mode changed. Reload and reconnect.");
+    await preflight();
     return new Promise((resolve, reject) => {
       method
         .send({

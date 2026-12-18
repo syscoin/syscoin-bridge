@@ -47,7 +47,7 @@ export async function shareFrame(wallet: FrameWallet, pins: FramePins) {
 type Action =
   | { action: "authorize"; message: string }
   | { action: "deposit"; intent: TransferSigningIntent }
-  | { action: "relay"; intent: TransferSigningIntent; data: string };
+  | { action: "relay"; intent: TransferSigningIntent; data: string; preflight: () => Promise<void> };
 
 function frameCall(pins: FramePins, from: string, input: Action) {
   if (input.action === "authorize") {
@@ -81,6 +81,7 @@ export async function sendFrame(wallet: FrameWallet | undefined, pins: FramePins
   if (!wallet || !isValidNevmRecipient(from)) throw new Error("Connect your Pali Frame account.");
   const profile = parseFramePins(pins);
   const call = frameCall(profile, from, input);
+  if (input.action === "relay") await input.preflight();
   const chainId = await requireChain(wallet, profile);
   const result = await wallet.request({
     method: "pali_sendFrameTransaction",

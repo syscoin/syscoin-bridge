@@ -147,12 +147,19 @@ it("binds a wallet-funded relay to the approved v141 transaction, amount, recipi
     paymentCommitment: undefined, relaySourceHash: tx.getId() };
   const data = new Interface(["function relayTx(uint64,bytes,uint256,uint256[],bytes,bytes,uint256[])"])
     .encodeFunctionData("relayTx", [100, "0x" + tx.toHex(), 1, [1], "0x" + "ab".repeat(80), "0x0100000001" + "00".repeat(32) + "ffffffff", [2]]);
-  await expect(sendFrame(wallet, pins, sender, { action: "relay", data, intent: relay })).resolves.toBe(hash);
+  const expiring = fixture();
+  const preflight = async () => { throw new Error("Relay window closed"); };
+  await expect(sendFrame(expiring, pins, sender, {
+    action: "relay", data, intent: relay, preflight,
+  })).rejects.toThrow("Relay window closed");
+  expect(expiring.request.mock.calls.map(([request]) => request.method)).not.toContain("pali_sendFrameTransaction");
+  const ready = async () => {};
+  await expect(sendFrame(wallet, pins, sender, { action: "relay", data, preflight: ready, intent: relay })).resolves.toBe(hash);
   expect(wallet.request.mock.calls.at(-1)![0].params).toEqual([{
     from: sender, chainId: "0x39", genesisHash: pins.genesisHash, action: "relay", to: pins.relay, value: "0x0", data,
   }]);
   for (const change of [{ relaySourceHash: hash.slice(2) }, { amount: "1" }, { nevmAddress: pins.vault }]) {
-    await expect(sendFrame(wallet, pins, sender, { action: "relay", data, intent: { ...relay, ...change } })).rejects.toThrow();
+    await expect(sendFrame(wallet, pins, sender, { action: "relay", data, preflight: ready, intent: { ...relay, ...change } })).rejects.toThrow();
   }
   expect(wallet.request).toHaveBeenCalledTimes(2);
 });

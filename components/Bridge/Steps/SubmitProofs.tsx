@@ -9,7 +9,7 @@ import { isSpvProof, useSubmitProof } from "../hooks/useSubmitProof";
 import NEVMStepWrapper from "../NEVMStepWrapepr";
 import useSyscoinSubmitProofs from "../hooks/useSyscoinSubmitProofs";
 import { useFeatureFlags } from "../hooks/useFeatureFlags";
-import { ProofSponsorshipUnavailableError } from "utils/proof-submission";
+import { ProofBlockExpiredError, ProofSponsorshipUnavailableError } from "utils/proof-submission";
 
 type Props = {
   successStatus: TransferStatus;
@@ -83,6 +83,10 @@ const SubmitProofs: React.FC<Props> = ({ successStatus }) => {
           : "Preparing proof submission. Confirm it in your NEVM wallet when prompted."}
       </Alert>
     );
+  }
+
+  if (isSignError && signError instanceof ProofBlockExpiredError) {
+    return <Alert severity="error">{signError.message}</Alert>;
   }
 
   if (isSignError) {
