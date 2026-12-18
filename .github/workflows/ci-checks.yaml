@@ -58,8 +58,8 @@ jobs:
     permissions:
       contents: read
     env:
-      SDK_REV: d4b7d634fa23c0bc88659175aa30373f13baad92
-      SDK_TREE: ed6088561739d9e40c1ae89384d850c4eca2be88
+      SDK_REV: c365bd97dc5695e29c8c82a3449b637cfd230095
+      SDK_TREE: ddf57d65b766676c11b6e7082e050203aec96bd6
     steps:
       - uses: actions/checkout@v4
         with:
