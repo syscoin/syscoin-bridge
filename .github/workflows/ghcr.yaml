@@ -20,10 +20,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Node.js v26.12.1
+      - name: Set up Node.js v26.15.1
         uses: actions/setup-node@v4
         with:
-          node-version: '26.12.1'
+          node-version: '26.15.1'
           cache: 'yarn'
 
       - name: Set up QEMU
@@ -188,8 +188,8 @@ jobs:
             test "$(sudo docker inspect --format "{{.Config.Image}}" "$container_id")" = "$BRIDGE_IMAGE"
             sudo docker exec "$container_id" node -e '
               const [major, minor, patch] = process.versions.node.split(".").map(Number);
-              if (major !== 26 || minor < 12 || (minor === 12 && patch < 1)) {
-                throw new Error("Node.js >=26.12.1 <27 is required");
+              if (major !== 26 || minor < 15 || (minor === 15 && patch < 1)) {
+                throw new Error("Node.js >=26.15.1 <27 is required");
               }
               console.log(`Node.js ${process.versions.node}`);
             '

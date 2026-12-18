@@ -227,16 +227,16 @@ instances is unsupported.
 
 ### Prerequisites
 
-- Node.js 26.12.1 or newer 26.x (recommended to use `nvm` to install Node.js)
+- Node.js 26.15.1 or newer 26.x (recommended to use `nvm` to install Node.js)
 - Yarn (recommended to use `npm install -g yarn` to install Yarn)
 
 ### Node Version Management with nvm
 
-This project uses Node.js v26.12.1. We recommend using [nvm](https://github.com/nvm-sh/nvm) to manage Node versions:
+This project uses Node.js v26.15.1. We recommend using [nvm](https://github.com/nvm-sh/nvm) to manage Node versions:
 
 Vercel currently offers only Node.js 24 for this project's managed builds. The
-package engine range also permits patched Node.js 24.22.1 or newer 24.x for that
-platform; local development, CI, and Docker remain on Node.js 26.12.1 or newer 26.x.
+package engine range also permits patched Node.js 24.24.0 or newer 24.x for that
+platform; local development, CI, and Docker remain on Node.js 26.15.1 or newer 26.x.
 
 ```bash
 # Install nvm (if not already installed)
@@ -249,9 +249,9 @@ source ~/.bashrc  # or ~/.zshrc
 nvm install
 nvm use
 
-# Or manually install Node v26.12.1
-nvm install 26.12.1
-nvm use 26.12.1
+# Or manually install Node v26.15.1
+nvm install 26.15.1
+nvm use 26.15.1
 ```
 
 ### Install dependencies
