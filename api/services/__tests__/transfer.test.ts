@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 
 const TransferModelMock = {
   create: jest.fn<any>(),
+  find: jest.fn<any>(),
   findOne: jest.fn<any>(),
   findOneAndUpdate: jest.fn<any>(),
 };
@@ -168,6 +169,31 @@ describe("TransferService write capabilities", () => {
       status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true, viewOnly: true,
     });
     expect(TransferModelMock.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("checks Core finality for the extra history row used to detect another page", async () => {
+    const rows = Array.from({ length: 51 }, (_, index) => ({
+      ...transfer, id: `return-${index}`, historyEvidence,
+      status: COMMON_STATUS.COMPLETED,
+    }));
+    const query: any = {};
+    for (const method of ["select", "sort", "skip", "limit"]) {
+      query[method] = jest.fn<any>().mockReturnValue(query);
+    }
+    query.maxTimeMS = jest.fn<any>().mockResolvedValue(rows);
+    TransferModelMock.find.mockReturnValue(query);
+    mockPendingReturnFinality.mockImplementation(async (checked: ITransfer[]) =>
+      checked.map((item) => item.id === rows[50].id));
+
+    const result = await new TransferService().getAll({ utxoAddress: transfer.utxoAddress });
+    expect(result).toHaveLength(51);
+    expect(result[50]).toMatchObject({
+      id: rows[50].id, status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true, viewOnly: true,
+    });
+    expect(mockPendingReturnFinality.mock.calls.flatMap(([checked]) =>
+      (checked as ITransfer[]).map((item) => item.id))).toEqual(rows.map((row) => row.id));
+    expect(mockPendingReturnFinality.mock.calls.map(([checked]) =>
+      (checked as ITransfer[]).length)).toEqual([50, 1]);
   });
 
   it("allows payout polling only for the eligible stage of a verified Syscoin burn", async () => {

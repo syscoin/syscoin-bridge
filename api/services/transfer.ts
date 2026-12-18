@@ -229,12 +229,16 @@ export class TransferService {
       .limit(TRANSFER_HISTORY_PAGE_SIZE + 1)
       .maxTimeMS(2500);
     const visible = transfers.slice(0, TRANSFER_HISTORY_PAGE_SIZE);
-    const [payouts, pending] = await Promise.all([
+    const [payouts, visiblePending, overflowPending] = await Promise.all([
       reconcileObservedPayouts(visible), pendingReturnFinality(visible),
+      pendingReturnFinality(transfers.slice(TRANSFER_HISTORY_PAGE_SIZE)),
     ]);
+    // Keep each Core request within the 100-txid limit while checking the extra
+    // history row that getAll returns for pagination.
+    const pending = [...visiblePending, ...overflowPending];
     return transfers.map((transfer, index) => withReturnFinality(
       applyObservedPayout(projectTransfer(transfer, { summary: true }), payouts.get(transfer.id), true),
-      pending[index] ?? false
+      pending[index] ?? (transfer.type === "nevm-to-sys" && transfer.status === COMMON_STATUS.COMPLETED)
     ));
   }
 
