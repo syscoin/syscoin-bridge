@@ -8,7 +8,7 @@ const manager = "0x2222222222222222222222222222222222222222";
 jest.mock("@constants", () => ({ ERC20_MANAGER_CONTRACT_ADDRESS: "0x2222222222222222222222222222222222222222" }));
 jest.mock("utils/get-web3", () => ({ __esModule: true, default: { eth: {
   get call() { return mockCall; }, get getBlockNumber() { return mockTip; }, get getChainId() { return mockChain; },
-  abi: new (jest.requireActual<any>("web3"))().eth.abi,
+  abi: new (jest.requireActual<typeof import("utils/web3")>("utils/web3").default)().eth.abi,
 } } }));
 
 const rules = { isTestnet: false, nextBlockHeight: 110, nevmStartHeight: 100, bridgeActivationHeight: 111,

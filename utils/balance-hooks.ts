@@ -1,6 +1,6 @@
 import { useConstants } from "@contexts/useConstants";
 import { isAddress as isValidEthereumAddress } from "ethers/address";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 
 import { useQuery } from "react-query";
 import { buildApiUrl } from "./api-base-url";

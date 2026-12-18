@@ -4,7 +4,7 @@ import {
   ITransfer,
 } from "@contexts/Transfer/types";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 
 const mockWeb3 = {

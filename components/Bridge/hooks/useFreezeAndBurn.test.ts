@@ -2,7 +2,7 @@ import * as frameSDK from "utils/frame-sdk";
 import { useReturnDepositsOpen } from "./useReturnDepositsOpen";
 import { requestTransferCreationAuthorization } from "../transfer-creation-authorization";
 import { afterEach, expect, it, jest } from "@jest/globals";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import abi from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import { ETH_TO_SYS_TRANSFER_STATUS, ITransfer } from "@contexts/Transfer/types";

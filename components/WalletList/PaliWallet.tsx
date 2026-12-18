@@ -6,7 +6,7 @@ import {
   usePaliWallet,
   usePaliWalletV2,
 } from "@contexts/PaliWallet/usePaliWallet";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { useState, useEffect } from "react";
 
 const InstallPaliWallet = () => {

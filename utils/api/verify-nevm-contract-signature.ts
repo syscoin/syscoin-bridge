@@ -1,5 +1,5 @@
 import { hashPersonalMessage } from "ethereumjs-util";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { withContractVerificationSlot } from "api/services/contract-verification-limit";
 import { normalizeEvmChainId } from "utils/network-config";
 

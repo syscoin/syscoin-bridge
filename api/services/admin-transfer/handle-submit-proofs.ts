@@ -2,7 +2,7 @@ import { AddSubmitProofsLogRequestPayload } from "api/types/admin/transfer/add-l
 import dbConnect from "lib/mongodb";
 import { NextApiResponse } from "next";
 import TransferModel from "models/transfer";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { RELAY_CONTRACT_ADDRESS } from "@constants";
 import {
   COMMON_STATUS,

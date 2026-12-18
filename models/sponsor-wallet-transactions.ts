@@ -135,14 +135,7 @@ SponsorWalletTransactionSchema.index(
   }
 );
 
-const generateModel = () =>
-  mongoose.model("SponsorWalletTransaction", SponsorWalletTransactionSchema);
-
-let model: ReturnType<typeof generateModel> =
-  mongoose.models.SponsorWalletTransaction;
-
-if (!model) {
-  model = generateModel();
-}
-
-export default model;
+export default mongoose.model<typeof SponsorWalletTransactionSchema>(
+  "SponsorWalletTransaction",
+  mongoose.models.SponsorWalletTransaction ? undefined : SponsorWalletTransactionSchema
+);

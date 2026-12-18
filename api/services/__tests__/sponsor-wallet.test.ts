@@ -596,7 +596,7 @@ describe("SponsorWalletService", () => {
           reservationExpiresAt: { $gt: expect.any(Date) },
         }),
         expect.any(Object),
-        { new: true }
+        { returnDocument: "after" }
       );
       expect(signTransaction).toHaveBeenCalledTimes(1);
       expect(mockWeb3.eth.sendSignedTransaction).not.toHaveBeenCalled();
@@ -1114,7 +1114,7 @@ describe("SponsorWalletService", () => {
             updatedAt: expect.any(Date),
           }),
         }),
-        { new: true }
+        { returnDocument: "after" }
       );
       expect(signTransaction).toHaveBeenCalledTimes(1);
     });
@@ -1421,7 +1421,7 @@ describe("SponsorWalletService", () => {
       expect(SponsorWalletTransactionsMock.findOneAndUpdate).toHaveBeenCalledWith(
         expect.objectContaining({ reservationOwner: "preparer", reservationPhase: "reserved" }),
         { $set: { reservationOwner: expect.any(String), reservationPhase: "signing" } },
-        { new: true }
+        { returnDocument: "after" }
       );
     });
 

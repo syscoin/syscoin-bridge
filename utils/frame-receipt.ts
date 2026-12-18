@@ -1,7 +1,7 @@
 import { historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import type { Log, Transaction, TransactionReceipt } from "web3-core";
-import type Web3 from "web3";
+import type Web3 from "utils/web3";
 import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import relayAbi from "@contexts/Transfer/relay-abi";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";

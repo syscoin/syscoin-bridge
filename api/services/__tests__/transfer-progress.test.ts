@@ -1,6 +1,6 @@
 import { historicalFreeze, historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { AbiItem } from "web3-utils";
 import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import relayAbi from "@contexts/Transfer/relay-abi";

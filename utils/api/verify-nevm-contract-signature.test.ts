@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { hashPersonalMessage } from "ethereumjs-util";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { withContractVerificationSlot } from "api/services/contract-verification-limit";
 import { TransferCreateLimitError } from "api/services/transfer-create-quota";
 import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";

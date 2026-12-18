@@ -6,7 +6,7 @@ import verifyNevmContractSignature from "utils/api/verify-nevm-contract-signatur
 import { withContractVerificationSlot } from "../contract-verification-limit";
 
 const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
-const budgets = () => mongoose.connection.db.collection("contractVerificationBudgets");
+const budgets = () => mongoose.connection.db!.collection("contractVerificationBudgets");
 const suite = mongoUrl ? describe : describe.skip;
 
 suite("shared contract verification budget on MongoDB", () => {

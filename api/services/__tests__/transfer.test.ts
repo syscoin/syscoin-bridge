@@ -249,7 +249,7 @@ describe("TransferService write capabilities", () => {
           writeTokenHash: expect.anything(),
         }),
       }),
-      { new: true }
+      { returnDocument: "after" }
     );
     expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(transfer, { ...transfer, historyPublic: false }, expect.any(Function), expect.any(Function), expect.any(Function));
   });
@@ -448,7 +448,7 @@ describe("TransferService write capabilities", () => {
     });
     expect(TransferModelMock.findOneAndUpdate).toHaveBeenCalledWith(
       { id: transfer.id, writeTokenHash, __v: 3 },
-      { $set: expect.objectContaining({ logs: canonical.logs, historyEvidence }), $inc: { __v: 1 } }, { new: true }
+      { $set: expect.objectContaining({ logs: canonical.logs, historyEvidence }), $inc: { __v: 1 } }, { returnDocument: "after" }
     );
   });
 
@@ -468,7 +468,7 @@ describe("TransferService write capabilities", () => {
     expect(TransferModelMock.findOneAndUpdate).toHaveBeenCalledWith(
       {id: transfer.id, writeTokenHash, __v: 2},
       expect.objectContaining({$set: expect.objectContaining({logs: canonical.logs, pendingOutboundBurnRaw: "aabb"})}),
-      {new: true}
+      {returnDocument: "after"}
     );
     expect(result.transfer).not.toHaveProperty("pendingOutboundBurnRaw");
   });
@@ -494,7 +494,7 @@ describe("TransferService write capabilities", () => {
     expect(TransferModelMock.findOneAndUpdate).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ $set: expect.objectContaining({ historyEvidence: previousEvidence }) }),
-      { new: true }
+      { returnDocument: "after" }
     );
   });
 

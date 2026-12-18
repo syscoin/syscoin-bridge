@@ -1,7 +1,7 @@
 import { historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { encodeRlp, toBeHex, toQuantity, keccak256 } from "ethers";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import relayAbi from "@contexts/Transfer/relay-abi";

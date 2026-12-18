@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { ETH_TO_SYS_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import { randomUUID, createHash } from "node:crypto";
 import mongoose from "mongoose";
 import { utils } from "syscoinjs-lib";
@@ -12,8 +13,9 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
   const token = "freeze-test-capability";
   const commitment = "12".repeat(32);
   const address = utils.paymentAddressFromCommitment(commitment, utils.syscoinNetworks.mainnet);
-  const transfer = { id: "freeze-transfer", version: "v2", type: "nevm-to-sys", status: "freeze-burn-sys",
-    progressStatus: "freeze-burn-sys", nevmAddress: "0x" + "11".repeat(20), paymentCommitment: commitment,
+  const transfer = { id: "freeze-transfer", version: "v2" as const, type: "nevm-to-sys" as const,
+    status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS as const,
+    progressStatus: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS as const, nevmAddress: "0x" + "11".repeat(20), paymentCommitment: commitment,
     utxoAddress: address, amount: "1", agreedToTerms: true, logs: [], writeTokenHash: createHash("sha256").update(token).digest("hex") };
   const first = "ab".repeat(16), second = "cd".repeat(16);
   const service = new TransferService();

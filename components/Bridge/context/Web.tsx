@@ -1,6 +1,6 @@
 import { useConstants } from "@contexts/useConstants";
 import { createContext, useContext, useEffect, useState } from "react";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 
 const Web3Context = createContext(new Web3());
 

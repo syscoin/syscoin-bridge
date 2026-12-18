@@ -558,7 +558,7 @@ export class TransferService {
         ...(Object.keys(unset).length ? { $unset: unset } : {}),
         $inc: { __v: 1 },
       },
-      { new: true, ...(existing.freezeAttemptId && { select: "+freezeAttemptId +freezeSubmittedHash" }) }
+      { returnDocument: "after", ...(existing.freezeAttemptId && { select: "+freezeAttemptId +freezeSubmittedHash" }) }
     );
     if (!updatedTransfer) {
       throw new TransferWriteConflictError();

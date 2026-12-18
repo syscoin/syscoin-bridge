@@ -26,7 +26,7 @@ const mockAssertSponsoredProofBurn = jest.fn<any>();
 jest.mock("@constants", () => ({
   RELAY_CONTRACT_ADDRESS: "0x1111111111111111111111111111111111111111",
 }));
-jest.mock("web3", () => ({
+jest.mock("utils/web3", () => ({
   __esModule: true,
   default: jest.fn().mockImplementation(() => ({
     eth: {

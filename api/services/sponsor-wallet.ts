@@ -1,3 +1,4 @@
+import { mongoNumberType } from "models/mongo-number-type";
 import burnSysx from "@contexts/Transfer/functions/burnSysx";
 import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
 import { reconcileWalletFundedBurn } from "./wallet-burn-recovery";
@@ -738,7 +739,7 @@ export class SponsorWalletService {
 
   private async prepareWalletBurn(transfer: ITransfer, status?: PaymentStatus, stored?: string) {
     const authorized = { sponsored: false, userFundingAuthorized: true, reason: "This outbound burn uses wallet funding" };
-    const filter = { transferId: transfer.id, action: UTXO_BURN_ACTION, status: "user-funded", walletBurnVersion: 1 };
+    const filter = { transferId: transfer.id, action: UTXO_BURN_ACTION, status: "user-funded", walletBurnVersion: 1 } as const;
     const blockbook = getUtxoBlockbookUrl();
     const network = getUtxoNetwork();
     if (stored) {
@@ -841,7 +842,7 @@ export class SponsorWalletService {
         "transaction.hash": { $exists: false },
       },
       { $set: { reservationOwner: randomUUID(), reservationPhase: "signing" } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!claimed) throw new SponsorshipInProgressError();
     return claimed;
@@ -1202,7 +1203,7 @@ export class SponsorWalletService {
           },
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!stored) {
       throw new SponsorshipInProgressError();
@@ -1572,7 +1573,7 @@ export class SponsorWalletService {
       _id: row._id, reservationPhase: { $exists: false }, status: { $in: ["pending", "success"] },
       "transaction.hash": hash,
     }, { $set: { reservationPhase: "submitted", utxoReservationKey: fee.key, reservationOwner: fee.reservationOwner } },
-      { new: true });
+      { returnDocument: "after" });
     if (!restored) throw new SponsorshipInProgressError();
     return restored;
   }
@@ -1706,7 +1707,7 @@ export class SponsorWalletService {
     // Only rows written under this send fence can prove their bytes never left the bridge.
     if (transaction.transaction.broadcastAttempted !== false || !transaction.utxoReservationKey) return false;
     const fence = {
-      _id: transaction._id, action: UTXO_BURN_ACTION, reservationPhase: "broadcasting",
+      _id: transaction._id, action: UTXO_BURN_ACTION, reservationPhase: "broadcasting" as const,
       reservationOwner: transaction.reservationOwner, "transaction.hash": transaction.transaction.hash,
       "transaction.broadcastAttempted": false,
     };
@@ -1753,7 +1754,7 @@ export class SponsorWalletService {
         reservationPhase: "conflicted",
         utxoBroadcastConflict: { ...conflict, sponsoredTxid: hash },
       } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!recorded) return false;
     return this.clearConflictedUtxoBroadcast(recorded);
@@ -1909,7 +1910,7 @@ export class SponsorWalletService {
           utxoReservationKey: "",
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
   }
 
@@ -1961,7 +1962,7 @@ export class SponsorWalletService {
           utxoReservationKey: "",
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
   }
 
@@ -1969,7 +1970,7 @@ export class SponsorWalletService {
     const unsafeRows = await SponsorWalletTransactions.countDocuments({
       walletId,
       "transaction.rawData": { $type: "string" },
-      "transaction.nonce": { $type: "number" },
+      "transaction.nonce": { $type: mongoNumberType },
       $or: [
         { action: { $exists: false } },
         {
@@ -2090,7 +2091,7 @@ export class SponsorWalletService {
           utxoReservationKey: "",
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!committed) {
@@ -2135,7 +2136,7 @@ export class SponsorWalletService {
           },
         },
       },
-      { new: true, writeConcern: SPONSOR_DURABLE_WRITE }
+      { returnDocument: "after", writeConcern: SPONSOR_DURABLE_WRITE }
     );
 
     if (!renewed) {
@@ -2153,7 +2154,7 @@ export class SponsorWalletService {
       { _id: placeholder._id, status: { $in: ["pending", "success"] }, reservationOwner: placeholder.reservationOwner,
         reservationPhase: { $in: ["broadcasting", "submitted"] }, "transaction.hash": transactionHash },
       { $set: { reservationPhase: "submitted" }, $unset: { reservationExpiresAt: "" } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!submitted) throw new SponsorshipInProgressError();
     return submitted;
@@ -2194,8 +2195,8 @@ export class SponsorWalletService {
       sourceTxHash: { $type: "string" },
       "transaction.rawData": { $type: "string" },
       "transaction.nonce": retry
-        ? { $type: "number", $gte: pendingNonce, $lte: retry.targetNonce }
-        : { $type: "number" },
+        ? { $type: mongoNumberType, $gte: pendingNonce, $lte: retry.targetNonce }
+        : { $type: mongoNumberType },
     }).sort({ "transaction.nonce": 1 });
     const pendingTransactions = await (retry ? queue.limit(MAX_PROOF_RECOVERY_BATCH) : queue);
 
@@ -2461,7 +2462,7 @@ export class SponsorWalletService {
     return {
       key: transaction.utxoReservationKey,
       transferId: transaction.transferId,
-      reservationOwner: { $in: [null, transaction.reservationOwner] },
+      reservationOwner: { $in: [null, transaction.reservationOwner ?? null] },
       $or: [
         { broadcastHash: transaction.transaction.hash },
         { broadcastHash: { $exists: false } },

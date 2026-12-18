@@ -4,6 +4,7 @@ import type { TransferHistoryEvidence } from "api/services/transfer-progress";
 
 export type Transfer = mongoose.Document &
   ITransfer & {
+    __v?: number;
     frameAuthorization?: string;
     writeTokenHash?: string;
     progressStatus?: ITransfer["status"];

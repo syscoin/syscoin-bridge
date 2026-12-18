@@ -10,7 +10,7 @@ import { syscoin, utils as syscoinUtils, UTXOTransaction } from "syscoinjs-lib";
 
 import { usePaliWallet, usePaliWalletV2 } from "../PaliWallet/usePaliWallet";
 import { UTXOInfo, NEVMInfo, UTXOWallet, NEVMWallet } from "./types";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { TransactionReceipt } from "web3-core";
 import { useRouter } from "next/router";
 import { useNEVM } from "./NEVMProvider";

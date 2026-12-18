@@ -4,7 +4,7 @@ import { connectFrame, type FrameWallet } from "components/Bridge/frame-wallet";
 import { getFramePins, sameFramePins, type FramePins } from "utils/frame-mode";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { TransactionConfig } from "web3-core";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { NEVMNetwork } from "../Transfer/constants";
 import { useQuery } from "react-query";
 import { useMetamask } from "@contexts/Metamask/Provider";

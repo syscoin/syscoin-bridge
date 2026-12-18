@@ -12,7 +12,7 @@ jest.mock("@constants", () => ({ ...jest.requireActual<any>("@constants"), ERC20
 jest.mock("utils/get-web3", () => ({ __esModule: true, default: { eth: {
   getChainId: jest.fn(async () => 57), getBlockNumber: jest.fn(async () => 100),
   get call() { return mockVaultCall; },
-  abi: new (jest.requireActual<any>("web3"))().eth.abi,
+  abi: new (jest.requireActual<typeof import("utils/web3")>("utils/web3").default)().eth.abi,
 } } }));
 jest.mock("lib/mongodb", () => ({ __esModule: true, default: jest.fn() }));
 

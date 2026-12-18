@@ -19,7 +19,9 @@ type VerificationBudget = {
 export async function withContractVerificationSlot(
   verify: (beforeRpc: () => AbortSignal) => Promise<boolean>
 ): Promise<boolean> {
-  const budget = mongoose.connection.db.collection<VerificationBudget>("contractVerificationBudgets");
+  const db = mongoose.connection.db;
+  if (!db) throw new Error("MongoDB is not connected");
+  const budget = db.collection<VerificationBudget>("contractVerificationBudgets");
   const token = randomUUID();
   const deadline = performance.now() + RPC_TIMEOUT_MS;
   // Mongo's clock and one atomic document give every API replica the same sliding window and leases.

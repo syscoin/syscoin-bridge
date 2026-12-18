@@ -7,7 +7,7 @@ import burnSysToSysx from "./burnSysToSysx";
 import burnSysx from "./burnSysx";
 import { addLog, TransferActions } from "../store/actions";
 import { COMMON_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "../types";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { Contract } from "web3-eth-contract";
 
 import { getProof } from "bitcoin-proof";

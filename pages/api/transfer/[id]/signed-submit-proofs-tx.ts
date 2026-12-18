@@ -21,7 +21,7 @@ import { getProof } from "bitcoin-proof";
 import dbConnect from "lib/mongodb";
 import { NextApiHandler, NextApiRequest, NextApiResponse } from "next";
 import { SPVProof } from "syscoinjs-lib";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { applyApiCors } from "utils/api/cors";
 import { getTransferWriteTokens } from "utils/api/transfer-write-capability";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";

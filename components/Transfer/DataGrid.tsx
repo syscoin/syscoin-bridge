@@ -5,7 +5,7 @@ import NextLink from "next/link";
 import { useRef, useState } from "react";
 import { useQuery } from "react-query";
 import { ObservedPayoutWatch, observedPayoutPollInterval } from "utils/transfer-progress";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { TRANSFER_COLUMNS } from "./columns";
 
 type TransferDataGridProps = {

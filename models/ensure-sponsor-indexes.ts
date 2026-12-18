@@ -1,3 +1,4 @@
+import { mongoNumberType } from "models/mongo-number-type";
 import { getV2ActivationBlock } from "api/services/sponsor-eligibility";
 import SponsorUtxoReservation from "./sponsor-utxo-reservation";
 import SponsorWalletTransactions from "./sponsor-wallet-transactions";
@@ -19,7 +20,7 @@ const hasMongoError = (
 /** Drop prior {action, sourceTxHash} index defs so V2 options can be installed. */
 const dropConflictingSourceTxHashIndexes = async () => {
   const collection = SponsorWalletTransactions.collection;
-  let indexes: Array<{ name?: string; key?: Record<string, number> }> = [];
+  let indexes: Awaited<ReturnType<typeof collection.indexes>>;
   try {
     indexes = await collection.indexes();
   } catch (error) {
@@ -59,7 +60,7 @@ const assertFoundationFundingCutoverIsSafe = async () => {
   const unsafeLegacySignedRows =
     await SponsorWalletTransactions.countDocuments({
       "transaction.rawData": { $type: "string" },
-      "transaction.nonce": { $type: "number" },
+      "transaction.nonce": { $type: mongoNumberType },
       $or: [
         { action: { $exists: false } },
         {
@@ -78,7 +79,7 @@ const assertFoundationFundingCutoverIsSafe = async () => {
         action: "submit-proofs",
         walletId: { $type: "string" },
         "transaction.rawData": { $type: "string" },
-        "transaction.nonce": { $type: "number" },
+        "transaction.nonce": { $type: mongoNumberType },
       },
     },
     {

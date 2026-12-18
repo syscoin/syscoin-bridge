@@ -23,12 +23,7 @@ const AdminSchema = new mongoose.Schema<IAdmin>({
 
 AdminSchema.set("timestamps", true);
 
-const generateModel = () => mongoose.model("Admin", AdminSchema);
-
-let adminModel: ReturnType<typeof generateModel> = mongoose.models.Admin;
-
-if (!adminModel) {
-  adminModel = generateModel();
-}
-
-export default adminModel;
+export default mongoose.model<typeof AdminSchema>(
+  "Admin",
+  mongoose.models.Admin ? undefined : AdminSchema
+);

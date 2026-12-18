@@ -2,7 +2,7 @@ import { AddFreezeAndBurnLogRequestPayload } from "api/types/admin/transfer/add-
 import dbConnect from "lib/mongodb";
 import { NextApiResponse } from "next";
 import TransferModel from "models/transfer";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import {
   COMMON_STATUS,
   ETH_TO_SYS_TRANSFER_STATUS,

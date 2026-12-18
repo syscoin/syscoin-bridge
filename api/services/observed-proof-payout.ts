@@ -5,7 +5,7 @@ import TransferModel, { type Transfer } from "models/transfer";
 import web3 from "utils/get-web3";
 import { configuredFramePins, type FramePins } from "utils/frame-mode";
 import { assertFrameNetwork, assertFramePlacement, framePayoutLog, frameRelayCall } from "utils/frame-receipt";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { getNevmPayoutPlacement, isPayoutLogInReceipt } from "utils/nevm-payout-finality";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { payoutMatches, relaySourceBurn, successfulRelayReceipt, unfreezeEvent } from "./transfer-completion";
