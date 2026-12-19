@@ -15,11 +15,18 @@ MONGO_CONFIG_VOLUME=bridge-config
 MONGO_BACKUP_VOLUME=bridge-backups
 BRIDGE_HOST_PORT=4000
 CORS_ALLOWED_ORIGIN=https://bridge.tanenbaum.io
+UTXO_CORE_RPC_URL=http://rpc-user:rpc-password@127.0.0.1:18370/
 SECRET_COOKIE_PASSWORD=at-least-32-characters-long-secret
 FOUNDATION_FUNDED=false
 EOF
 
 sh "$validator" "$test_dir/valid.env"
+
+sed '/^UTXO_CORE_RPC_URL=/d' "$test_dir/valid.env" > "$test_dir/missing-core-finality.env"
+if sh "$validator" "$test_dir/missing-core-finality.env" 2>/dev/null; then
+  echo "validator accepted return transfers without a Core finality endpoint" >&2
+  exit 1
+fi
 
 sed "s|^CORS_ALLOWED_ORIGIN=.*$|CORS_ALLOWED_ORIGIN=''|" \
   "$test_dir/valid.env" > "$test_dir/quoted-empty.env"
@@ -77,3 +84,29 @@ if sh "$validator" "$test_dir/missing-activation.env" 2>/dev/null; then
   echo "validator accepted funded mode without an activation block" >&2
   exit 1
 fi
+
+cp "$test_dir/valid.env" "$test_dir/frame.env"
+cat >> "$test_dir/frame.env" <<'PINS'
+CHAIN_ID=0x1644
+IS_TESTNET=true
+NEVM_RPC_URL=https://example.invalid
+NEVM_FRAME_GENESIS_HASH=0x5fb22cd4425cea75d2ddaf5fbafb247bb682f407575c599d954b811214c3617c
+RELAY_CONTRACT_ADDRESS=0x1111111111111111111111111111111111111111
+ERC20_MANAGER_CONTRACT_ADDRESS=0x2222222222222222222222222222222222222222
+PINS
+sh "$validator" "$test_dir/frame.env"
+for key in CHAIN_ID IS_TESTNET NEVM_RPC_URL RELAY_CONTRACT_ADDRESS ERC20_MANAGER_CONTRACT_ADDRESS; do
+  sed "/^${key}=/d" "$test_dir/frame.env" > "$test_dir/missing-$key.env"
+  if sh "$validator" "$test_dir/missing-$key.env" 2>/dev/null; then
+    echo "validator accepted Frame transfers without $key" >&2
+    exit 1
+  fi
+done
+for invalid in NEVM_FRAME_GENESIS_HASH=bad CHAIN_ID=57 FOUNDATION_FUNDED=true; do
+  cp "$test_dir/frame.env" "$test_dir/invalid-frame.env"
+  echo "$invalid" >> "$test_dir/invalid-frame.env"
+  if sh "$validator" "$test_dir/invalid-frame.env" 2>/dev/null; then
+    echo "validator accepted $invalid in testnet Frame mode" >&2
+    exit 1
+  fi
+done

@@ -1,3 +1,5 @@
+import { configuredFramePins } from "utils/frame-mode";
+import { frameCreationMessage, frameMessageHash, frameTxHash } from "utils/frame-transfer";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ITransfer } from "@contexts/Transfer/types";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
@@ -6,6 +8,7 @@ import { getSyscoinChainId, resolveExpectedEvmChainId } from "utils/network-conf
 import { verifySignature } from "./verify-signature";
 import verifyNevmContractSignature from "./verify-nevm-contract-signature";
 
+const FRAME_TTL_MS = 30 * 60 * 1000;
 const TTL_MS = 5 * 60 * 1000;
 const MAX_SIGNATURE_BYTES = 4096;
 const creationToken = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -47,6 +50,7 @@ const formatIntent = (
     `Initial step: ${transfer.status}`,
     `UTXO asset: ${transfer.utxoAssetType ?? "unspecified"}`,
     `Use SYSX: ${transfer.useSysx === true ? "yes" : "no"}`,
+    ...(transfer.paymentCommitment === undefined ? [] : [`Payment commitment: ${transfer.paymentCommitment}`]),
     `UTXO account commitment: ${digest(transfer.utxoXpub ?? "")}`,
     `Transfer credential commitment: ${digest(writeToken)}`,
     `Nonce: ${nonce}`,
@@ -54,11 +58,11 @@ const formatIntent = (
   ].join("\n");
 };
 
-const authenticate = (message: string) => {
+const authenticate = (message: string, frame = false) => {
   const secret = process.env.SECRET_COOKIE_PASSWORD;
   if (!secret || secret.length < 32) throw new Error("Transfer authorization is unavailable");
   return createHmac("sha256", secret)
-    .update(JSON.stringify(["syscoin-bridge-transfer-creation-v1", message]))
+    .update(JSON.stringify([frame ? "syscoin-bridge-frame-transfer-creation-v1" : "syscoin-bridge-transfer-creation-v1", message]))
     .digest();
 };
 
@@ -70,6 +74,13 @@ export const issueTransferCreationAuthorization = (
   now = Date.now()
 ) => {
   const nonce = randomBytes(32).toString("hex");
+  const frame = configuredFramePins();
+  if (frame) {
+    const expiresAt = now + FRAME_TTL_MS;
+    const message = frameCreationMessage(transfer, frame, origin, writeToken, nonce, expiresAt);
+    return { challenge: `${nonce}.${expiresAt}.${authenticate(message, true).toString("hex")}`, message, frame };
+  }
+  if (transfer.type === "nevm-to-sys") throw new Error("New NEVM deposits require an active Frame bridge.");
   const expiresAt = now + TTL_MS;
   const message = formatIntent(transfer, origin, writeToken, creationChainId(), nonce, expiresAt);
   return { challenge: `${nonce}.${expiresAt}.${authenticate(message).toString("hex")}`, message };
@@ -86,15 +97,31 @@ export const verifyTransferCreationAuthorization = async (
   if (!origin || !isTransferCreationToken(writeToken) || !authorization ||
       typeof authorization !== "object" || Array.isArray(authorization)) return false;
   const { challenge, signedMessage } = authorization as Record<string, unknown>;
-  if (typeof challenge !== "string" || typeof signedMessage !== "string" ||
-      signedMessage.length > 2 + MAX_SIGNATURE_BYTES * 2 ||
-      !/^0x(?:[0-9a-f]{2})*$/i.test(signedMessage)) return false;
+  if (typeof challenge !== "string") return false;
   const parts = /^([a-f0-9]{64})\.([0-9]{13})\.([a-f0-9]{64})$/.exec(challenge);
   if (!parts) return false;
 
   const [, nonce, expiry, mac] = parts;
   const expiresAt = Number(expiry);
-  if (expiresAt <= now || expiresAt > now + TTL_MS) return false;
+  const frame = configuredFramePins();
+  if (expiresAt <= now || expiresAt > now + (frame ? FRAME_TTL_MS : TTL_MS)) return false;
+  if (frame) {
+    const { frameTransactionHash } = authorization as Record<string, unknown>;
+    if (!frameTxHash(frameTransactionHash) || Object.keys(authorization).some(k =>
+        k !== "challenge" && k !== "frameTransactionHash")) return false;
+    let message;
+    try { message = frameCreationMessage(transfer, frame, origin, writeToken, nonce, expiresAt); }
+    catch { return false; }
+    if (!timingSafeEqual(Uint8Array.from(Buffer.from(mac, "hex")), Uint8Array.from(authenticate(message, true)))) return false;
+    await chargeContractVerification();
+    const { assertFrameAuthorization } = await import("api/services/frame-authorization");
+    await assertFrameAuthorization({ hash: frameTransactionHash, sender: transfer.nevmAddress!.toLowerCase(),
+      data: frameMessageHash(message), chainId: frame.chainId, genesisHash: frame.genesisHash });
+    return true;
+  }
+  if (transfer.type === "nevm-to-sys") return false;
+  if (typeof signedMessage !== "string" || signedMessage.length > 2 + MAX_SIGNATURE_BYTES * 2 ||
+      !/^0x(?:[0-9a-f]{2})*$/i.test(signedMessage)) return false;
   const chainId = creationChainId();
   const message = formatIntent(transfer, origin, writeToken, chainId, nonce, expiresAt);
   if (!timingSafeEqual(

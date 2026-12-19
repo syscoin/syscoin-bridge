@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import CompleteSysToNevm from "components/Bridge/Steps/CompleteSysToNevm";

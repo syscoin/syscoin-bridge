@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { ETH_TO_SYS_TRANSFER_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { utils as syscoinUtils } from "syscoinjs-lib";
 
 const mockGetToken = jest.fn<(id: string) => string | undefined>();
 const mockSendTransaction = jest.fn<() => Promise<{ tx: string }>>();
@@ -23,13 +24,15 @@ jest.mock("./context/Syscoin", () => ({ useSyscoin: () => "syscoin" }));
 jest.mock("./hooks/useFeatureFlags", () => ({
   useFeatureFlags: () => ({ isEnabled: () => false }),
 }));
+jest.mock("utils/wallet-burn-intent", () => ({ assertWalletBurnIntent: jest.fn() }));
 jest.mock("react-query", () => ({
   useMutation: (_key: unknown, options: unknown) => options,
 }));
 
 import { useBurnSys as burnSysHook } from "./hooks/useBurnSys";
 import {
-  NativeConversionBroadcast, readPendingNativeConversion, recordNativeConversion,
+  clearPendingNativeConversion, confirmNoConversionSent, nativeConversionState, NativeConversionBroadcast,
+  readPendingNativeConversion, recordNativeConversion, recoverNativeConversion, returnConversionId,
 } from "./pending-native-conversion";
 import { useBurnSysx as burnSysxHook } from "./hooks/useBurnSysx";
 import {
@@ -121,16 +124,28 @@ describe("transfer signing intent", () => {
     expect(mockSendTransaction).not.toHaveBeenCalled();
   });
 
-  it("rechecks the saved account and stage after building the transaction", async () => {
+  it("checks payment account agreement before asking Pali to sign a redacted transfer", async () => {
+    const payment = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 1), 2, "sys");
+    fetchMock.mockResolvedValue(response({ ...authorizedTransfer, utxoXpub: payment }));
+    await expect(runBurn()).rejects.toBeInstanceOf(TransferSigningIntentError);
+    expect(mockBuildBurn).not.toHaveBeenCalled();
+    expect(mockSendTransaction).not.toHaveBeenCalled();
+    const matching = { ...authorizedTransfer, utxoAddress: payment, utxoXpub: payment };
+    fetchMock.mockResolvedValue(response(matching));
+    await expect(verifyTransferSigningIntent({ ...publicTransfer, utxoAddress: payment })).resolves.toEqual(matching);
+  });
+
+  it("rechecks the saved account and stage after receiving the prepared transaction", async () => {
     fetchMock.mockResolvedValueOnce(response(authorizedTransfer));
+    fetchMock.mockResolvedValueOnce(response({ sponsored: false, userFundingAuthorized: true, psbt: { psbt: "prepared-burn", assets: "[]" } }));
     fetchMock.mockResolvedValueOnce(response({
       ...authorizedTransfer,
       utxoXpub: "different-account",
     }));
 
     await expect(runBurn()).rejects.toThrow("Transfer details changed");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(mockBuildBurn).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(mockBuildBurn).not.toHaveBeenCalled();
     expect(mockSendTransaction).not.toHaveBeenCalled();
   });
 
@@ -184,18 +199,102 @@ describe("transfer signing intent", () => {
     expect(mockSendTransaction).not.toHaveBeenCalled();
   });
 
-  it("uses the authorized recipient and private account for an unchanged transfer", async () => {
-    fetchMock.mockResolvedValue(response(authorizedTransfer));
+  it("recovers an acknowledged return burn only for the original verified intent", async () => {
+    const transfer: ITransfer = { ...publicTransfer, id: "return-burn", type: "nevm-to-sys",
+      status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX, utxoAssetType: "sys" };
+    const run = () => (burnSysxHook(transfer) as unknown as { mutationFn(): Promise<string> }).mutationFn();
+    const tx = "c".repeat(64);
+    fetchMock.mockResolvedValue(response({ ...transfer, utxoXpub: "account" }));
+    mockSendTransaction.mockResolvedValue({ tx });
+    const first = run();
+    await expect(run()).rejects.toThrow("already in progress");
+    await expect(first).resolves.toBe(tx);
+    clearPendingNativeConversion(returnConversionId(transfer.id, "mint-sysx"), tx);
+    clearPendingNativeConversion(returnConversionId(transfer.id, "burn-sysx"), "d".repeat(64));
+    await expect(run()).resolves.toBe(tx);
+    fetchMock.mockResolvedValueOnce(response({}, 401));
+    await expect(run()).rejects.toMatchObject({ name: "TransferAccessError" });
+    transfer.amount = "1";
+    await expect(run()).rejects.toThrow("Transfer details changed");
+    expect(mockBuildBurn).toHaveBeenCalledTimes(1);
+    expect(mockSendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["sys-to-nevm", "nevm-to-sys"] as const)(
+    "blocks blind %s retries after a lost broadcast response and only saves a checked ID", async type => {
+      const outbound = type === "sys-to-nevm";
+      const transfer: ITransfer = { ...publicTransfer, id: `lost-${type}`, type, utxoAssetType: "sys",
+        status: outbound ? SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS : ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX };
+      const id = outbound ? transfer.id : returnConversionId(transfer.id, "burn-sysx");
+      const run = () => ((outbound ? burnSysHook : burnSysxHook)(transfer) as unknown as {
+        mutationFn(): Promise<unknown>;
+      }).mutationFn();
+      const save = jest.fn();
+      const hash = "cd".repeat(32);
+      fetchMock.mockResolvedValue(response({ ...transfer, utxoXpub: "account" }));
+      mockSendTransaction.mockImplementationOnce(async () => {
+        expect(nativeConversionState(id)).toBe("busy");
+        recoverNativeConversion(id, hash, save);
+        confirmNoConversionSent(id);
+        throw new Error("The Pali mobile connection changed.");
+      });
+      await expect(run()).rejects.toThrow("connection changed");
+      expect(nativeConversionState(id)).toBe("review");
+      expect(nativeConversionState(returnConversionId(transfer.id, "mint-sysx"))).toBe("ready");
+      expect(nativeConversionState(id + "-other")).toBe("ready");
+      await expect(run()).rejects.toThrow("Check Pali");
+      for (const invalid of ["", "0x" + hash, hash.slice(1), hash.slice(1) + "x"]) {
+        recoverNativeConversion(id, invalid, save);
+      }
+      expect(save).not.toHaveBeenCalled();
+      recoverNativeConversion(id, "  " + hash.toUpperCase() + " ", save);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(save).toHaveBeenCalledWith(hash);
+      expect(readPendingNativeConversion(id)).toBeNull();
+      expect(nativeConversionState(id)).toBe("review");
+      expect(mockSendTransaction).toHaveBeenCalledTimes(1);
+      expect(mockBuildBurn).toHaveBeenCalledTimes(1);
+      clearPendingNativeConversion(id, hash);
+      expect(nativeConversionState(id)).toBe("ready");
+    }
+  );
+
+  it("leaves preflight failures retryable and requires a separate click after checking Pali", async () => {
+    const transfer: ITransfer = { ...publicTransfer, id: "checked-unsent", utxoAssetType: "sys",
+      status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS };
+    const run = () => (burnSysHook(transfer) as unknown as {
+      mutationFn(): Promise<NativeConversionBroadcast>;
+    }).mutationFn();
+    fetchMock.mockResolvedValue(response({ ...transfer, utxoXpub: "account" }));
+    mockBuildBurn.mockRejectedValueOnce(new Error("Insufficient SYS"));
+    await expect(run()).rejects.toThrow("Insufficient SYS");
+    expect(nativeConversionState(transfer.id)).toBe("ready");
+    mockSendTransaction.mockResolvedValueOnce({ tx: "missing" });
+    await expect(run()).rejects.toThrow("Invalid SYS");
+    expect(nativeConversionState(transfer.id)).toBe("review");
+    confirmNoConversionSent(transfer.id);
+    expect(nativeConversionState(transfer.id)).toBe("ready");
+    expect(mockSendTransaction).toHaveBeenCalledTimes(1);
+    const tx = "ee".repeat(32);
+    mockSendTransaction.mockResolvedValueOnce({ tx });
+    expect((await run()).tx).toBe(tx);
+    confirmNoConversionSent(transfer.id);
+    const save = jest.fn();
+    recoverNativeConversion(transfer.id, "ff".repeat(32), save);
+    expect(save).not.toHaveBeenCalled();
+    expect((await run()).tx).toBe(tx);
+    expect(mockSendTransaction).toHaveBeenCalledTimes(2);
+    clearPendingNativeConversion(transfer.id, tx);
+  });
+
+  it("opens the prepared outbound burn with the authorized private account", async () => {
+    const psbt = { psbt: "prepared-burn", assets: "[]" };
+    fetchMock.mockResolvedValueOnce(response(authorizedTransfer))
+      .mockResolvedValueOnce(response({ sponsored: false, userFundingAuthorized: true, psbt }))
+      .mockResolvedValueOnce(response(authorizedTransfer));
 
     await expect(runBurn()).resolves.toBe("transaction-id");
-    expect(mockBuildBurn).toHaveBeenCalledWith(
-      "syscoin",
-      authorizedTransfer.amount,
-      expect.any(String),
-      authorizedTransfer.utxoAddress,
-      authorizedTransfer.utxoXpub,
-      authorizedTransfer.nevmAddress.slice(2)
-    );
-    expect(mockSendTransaction).toHaveBeenCalledWith({ psbt: "prepared-burn" });
+    expect(mockBuildBurn).not.toHaveBeenCalled();
+    expect(mockSendTransaction).toHaveBeenCalledWith(psbt, authorizedTransfer.utxoXpub);
   });
 });

@@ -1,3 +1,5 @@
+import { getFramePins } from "utils/frame-mode";
+import { useConstants } from "@contexts/useConstants";
 import { isWatchingPayout, ObservedPayoutWatch, observedPayoutPollInterval, passivelyCheckingPayout } from "utils/transfer-progress";
 import { TransferAccessError } from "utils/transfer-access";
 import { COMMON_STATUS, ITransfer } from "@contexts/Transfer/types";
@@ -18,7 +20,8 @@ import {
   getOrCreateTransferWriteToken,
   getTransferWriteToken,
 } from "utils/transfer-write-token";
-import { clearPendingNativeConversion } from "../pending-native-conversion";
+import { acknowledgeFreezeBurn } from "../pending-freeze-burn";
+import { clearPendingNativeConversion, nativeConversionState, returnConversionId } from "../pending-native-conversion";
 import {
   requestTransferCreationAuthorization,
   TransferCreationAuthorization,
@@ -54,8 +57,9 @@ export const TransferContextProvider: React.FC<
   const [isRetryingSave, setIsRetryingSave] = useState(false);
   const creation = useRef<PendingCreation>();
   const payoutWatch = useRef<ObservedPayoutWatch>({ ids: new Set() });
-  const { expectedChainId } = useNEVM();
-  const { version, isEVMInjected, isBitcoinBased, switchTo } = usePaliWalletV2();
+  const { constants } = useConstants();
+  const { expectedChainId, frameWallet, frameMobile } = useNEVM();
+  const { version, isEVMInjected, isBitcoinBased, switchTo, assertMobilePolicy } = usePaliWalletV2();
   const queryClient = useQueryClient();
   const {
     data: transfer,
@@ -83,10 +87,23 @@ export const TransferContextProvider: React.FC<
       log.status === "burn-sys" && typeof log.payload?.data?.tx === "string"
     );
     if (submitted) clearPendingNativeConversion(transfer.id, submitted.payload.data.tx);
+    if (transfer.type === "nevm-to-sys") {
+      for (const { status, payload } of transfer.logs) {
+        const tx = payload?.data?.tx ?? payload?.data?.txid;
+        if ((status === "mint-sysx" || status === "burn-sysx") && typeof tx === "string") {
+          clearPendingNativeConversion(returnConversionId(transfer.id, status), tx);
+        }
+      }
+    }
+    if (transfer.version === "v2" && transfer.type === "nevm-to-sys") {
+      const burn = transfer.logs.find(log => log.status === "freeze-burn-sys")?.payload?.data;
+      if (burn) acknowledgeFreezeBurn(transfer.id, burn);
+    }
   }, [transfer]);
 
   const {
     mutate: saveTransfer,
+    reset: resetSave,
     isLoading: isSaving,
     isError: isSaveError,
     error: saveError,
@@ -109,6 +126,11 @@ export const TransferContextProvider: React.FC<
       let authorization: TransferCreationAuthorization | undefined;
       let pendingCreation: PendingCreation | undefined;
       if (creating && writeToken) {
+        // A reverse transfer may name an external payout address. Only an
+        // outbound transfer has the mobile wallet as its funding authority.
+        if (updatedTransfer.type === "sys-to-nevm") {
+          await assertMobilePolicy?.(updatedTransfer.utxoAddress, updatedTransfer.utxoXpub);
+        }
         if (creation.current?.payload !== payload || creation.current.writeToken !== writeToken) {
           creation.current = {
             payload,
@@ -118,8 +140,9 @@ export const TransferContextProvider: React.FC<
               url,
               writeToken,
               expectedChainId,
-              getWallet: () => window.ethereum,
-              switchToNevm: isPaliV2UtxoMode(version, isEVMInjected, isBitcoinBased)
+              frame: getFramePins(constants),
+              getWallet: () => constants?.frameDepositsOnly ? frameWallet : window.ethereum,
+              switchToNevm: !frameMobile?.state.connected && isPaliV2UtxoMode(version, isEVMInjected, isBitcoinBased)
                 ? () => switchTo("ethereum")
                 : undefined,
             }),
@@ -147,7 +170,16 @@ export const TransferContextProvider: React.FC<
             : {}),
         },
       };
-      const res = creating ? await fetch(url, request) : await patchTransferProgress(url, request);
+      let res = creating ? await fetch(url, request) : await patchTransferProgress(url, request);
+      // Only poll for the existing approval. Retain the same proof on transport
+      // failures and on manual retry so a slow block never triggers a second fee.
+      if (authorization && "frameTransactionHash" in authorization) {
+        for (let poll = 0; res.status === 425 && poll < 12 && creation.current === pendingCreation; ++poll) {
+          await new Promise(resolve => setTimeout(resolve, 15000));
+          if (creation.current !== pendingCreation) break;
+          res = await fetch(url, request);
+        }
+      }
       if (pendingCreation && creation.current === pendingCreation && res.status === 401) {
         // The challenge may have expired. The next explicit submit can sign
         // a fresh one. Transport failures retain the current authorization.
@@ -188,6 +220,10 @@ export const TransferContextProvider: React.FC<
     );
   }
 
+  const recoveryId = transfer?.type === "sys-to-nevm" && transfer.status === "burn-sys" &&
+    unsavedTransfer?.status === "confirm-burn-sys" ? transfer.id :
+    transfer?.type === "nevm-to-sys" && transfer.status === "burn-sysx" &&
+    unsavedTransfer?.status === "confirm-burn-sysx" ? returnConversionId(transfer.id, "burn-sysx") : undefined;
   const watchingPayout = isWatchingPayout(transfer, payoutWatch.current.ids);
   return (
     <TransferContext.Provider
@@ -221,6 +257,9 @@ export const TransferContextProvider: React.FC<
             : `Unable to save transfer: ${
                 saveError instanceof Error ? saveError.message : "Please retry."
               }`}
+          {isSaveError && !isSaving && recoveryId && nativeConversionState(recoveryId) === "review" && (
+            <Button onClick={() => resetSave()}>Edit transaction ID</Button>
+          )}
         </Alert>
       ) : (
         <>

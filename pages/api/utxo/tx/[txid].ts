@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import { applyApiCors } from "utils/api/cors";
+import { fetchPrevoutResponse } from "utils/prevout-response";
 import { firstConfiguredUtxoBlockbookUrl } from "utils/syscoin-urls";
 
 const firstQueryValue = (value: string | string[] | undefined) =>
@@ -37,7 +38,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 
   try {
-    const response = await fetch(`${blockbookUrl}/api/v2/tx/${txid}`, {
+    const response = await fetchPrevoutResponse(`${blockbookUrl}/api/v2/tx/${txid}`, {
       headers: { Accept: "application/json" },
     });
     if (!response.ok) {

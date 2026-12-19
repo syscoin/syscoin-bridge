@@ -1,3 +1,5 @@
+import { frameDeploymentConfigured } from "utils/frame-mode";
+import { BridgeActivationError, getBridgeActivation } from "api/services/bridge-activation";
 import { RELAY_CONTRACT_ADDRESS } from "@constants";
 import relayAbi from "@contexts/Transfer/relay-abi";
 import SponsorWalletService, {
@@ -19,12 +21,13 @@ import { getProof } from "bitcoin-proof";
 import dbConnect from "lib/mongodb";
 import { NextApiHandler, NextApiRequest, NextApiResponse } from "next";
 import { SPVProof } from "syscoinjs-lib";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { applyApiCors } from "utils/api/cors";
 import { getTransferWriteTokens } from "utils/api/transfer-write-capability";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 import {
-  assertProofBlockIsHistorical,
+  checkRelayWindow,
+  ProofBlockExpiredError,
   ProofBlockPendingError,
   ProofSponsorshipUnavailableError,
 } from "utils/proof-submission";
@@ -60,7 +63,7 @@ const handler: NextApiHandler = async (
   }
 
   try {
-    if (process.env.FOUNDATION_FUNDED !== "true") {
+    if (frameDeploymentConfigured() || process.env.FOUNDATION_FUNDED !== "true") {
       throw new ProofSponsorshipUnavailableError("Foundation funding is not available");
     }
     await dbConnect();
@@ -90,6 +93,9 @@ const handler: NextApiHandler = async (
       });
     }
 
+    if ((await getBridgeActivation()).bridgeRequiresP2MR) {
+      throw new ProofSponsorshipUnavailableError("Proof sponsorship closed at the P2MR activation.");
+    }
     const minimum = getSponsoredProofMinimum();
     const { proof } = await getCanonicalProof(submittedProof);
     assertSponsoredProofBurn(transfer, proof, minimum);
@@ -100,9 +106,10 @@ const handler: NextApiHandler = async (
     if (nevmBlock.number === null) {
       throw new Error("NEVM proof block has no block number");
     }
-    assertProofBlockIsHistorical(
+    await checkRelayWindow(
       nevmBlock.number,
-      await web3.eth.getBlockNumber()
+      () => web3.eth.getBlockNumber(),
+      (tip) => relayContract.methods.minimumNEVMBlockNumber().call({}, tip)
     );
     if (!proof.coinbase) {
       throw new Error(
@@ -150,6 +157,7 @@ const handler: NextApiHandler = async (
       },
     });
   } catch (e) {
+    if (e instanceof BridgeActivationError) return res.status(e.statusCode).json({ message: e.message });
     if (e instanceof TransferWriteUnauthorizedError) {
       return res.status(401).json({ message: e.message });
     }
@@ -159,7 +167,7 @@ const handler: NextApiHandler = async (
     if (e instanceof TransferValidationError) {
       return res.status(400).json({ message: e.message });
     }
-    if (e instanceof ProofSponsorshipUnavailableError) {
+    if (e instanceof ProofSponsorshipUnavailableError || e instanceof ProofBlockExpiredError) {
       return res.status(422).json({ code: e.code, message: e.message });
     }
     let message = "Unknown error";

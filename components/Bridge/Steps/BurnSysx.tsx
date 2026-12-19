@@ -1,8 +1,12 @@
-import { Alert, Box, Button, Typography } from "@mui/material";
+import { useState } from "react";
+import { Alert, Box, Button, TextField, Typography } from "@mui/material";
+import { nativeFeeTarget } from "./native-fee-target";
 import UTXOStepWrapper from "../UTXOStepWrapper";
-import { useTransfer } from "../context/TransferContext";
+import { returnConversionId } from "../pending-native-conversion";
+import NativeConversionRecovery from "./NativeConversionRecovery";
+import { useSysxSubmission } from "./useSysxSubmission";
 import {
-  ITransferLog,
+  ITransfer,
   SYS_TO_ETH_TRANSFER_STATUS,
   TransferStatus,
 } from "@contexts/Transfer/types";
@@ -16,35 +20,18 @@ type BurnSysProps = {
   successStatus: TransferStatus;
 };
 
-const BurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
-  const { transfer, saveTransfer } = useTransfer();
+const BurnSysx: React.FC<{
+  transfer: ITransfer;
+  onSignatureSuccess: (tx: string) => void;
+  mutation: ReturnType<typeof useBurnSysx>;
+}> = ({ transfer, onSignatureSuccess, mutation }) => {
+  const [existingHash, setExistingHash] = useState("");
   const {
     mutate: signBurnSys,
     isLoading: isSigning,
     isError: isSignError,
     error: signError,
-  } = useBurnSysx(transfer);
-
-  const onSignatureSuccess = (tx: string) => {
-    const updatedLogs: ITransferLog[] = [
-      ...transfer.logs,
-      {
-        date: Date.now(),
-        payload: {
-          data: {
-            tx,
-          },
-          message: "Burn SYSX",
-        },
-        status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX,
-      },
-    ];
-    saveTransfer({
-      ...transfer,
-      logs: updatedLogs,
-      status: successStatus,
-    });
-  };
+  } = mutation;
 
   const sign = () => {
     signBurnSys(undefined, {
@@ -63,10 +50,33 @@ const BurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
     if (isError(signError)) {
       errorMessage = signError.message;
     }
+    if (errorMessage === "INSUFFICIENT_FUNDS") {
+      const converted = transfer.logs.some(log => log.status === SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS &&
+        /^[a-f0-9]{64}$/i.test(log.payload?.data?.tx ?? ""));
+      errorMessage = transfer.type === "nevm-to-sys"
+        ? "Check that the receiving address has the required SYSX and native SYS for the conversion fee."
+        : (converted ? "Your SYS conversion is recorded. Do not convert SYS again. " : "") +
+          "If Pali already sent the SYSX burn, use Recover existing burn below. Otherwise, check your SYSX balance, " +
+          `add native SYS to ${nativeFeeTarget(transfer)} for the fee and retry only this SYSX burn.`;
+    } else {
+      errorMessage = `Unable to burn SYSX: ${errorMessage}`;
+    }
     return (
-      <Alert severity="error" action={<Button onClick={sign}>Retry</Button>}>
-        Unable to burn SYSX: {errorMessage}
-      </Alert>
+      <>
+        <Alert severity="error" sx={{ overflowWrap: "anywhere" }} action={<Button onClick={sign}>Retry</Button>}>
+          {errorMessage}
+        </Alert>
+        {transfer.type === "sys-to-nevm" && (
+          <Box sx={{ mt: 2 }}>
+            <TextField fullWidth label="Existing SYSX burn transaction ID" value={existingHash}
+              onChange={event => setExistingHash(event.target.value)} />
+            <Button disabled={!/^[a-f0-9]{64}$/i.test(existingHash.trim())}
+              onClick={() => onSignatureSuccess(existingHash.trim().toLowerCase())}>
+              Recover existing burn
+            </Button>
+          </Box>
+        )}
+      </>
     );
   }
 
@@ -85,10 +95,26 @@ const BurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
   );
 };
 
-const BridgeStepBurnSysx: React.FC<BurnSysProps> = (props) => (
-  <UTXOStepWrapper>
-    <BurnSysx {...props} />
-  </UTXOStepWrapper>
-);
+const BridgeStepBurnSysx: React.FC<BurnSysProps> = ({ successStatus }) => {
+  const { transfer, save, resume } = useSysxSubmission(SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX, successStatus);
+  const mutation = useBurnSysx(transfer);
+  if (resume) return resume;
+  const action = (
+    <UTXOStepWrapper>
+      <BurnSysx key={transfer.id} transfer={transfer} onSignatureSuccess={save} mutation={mutation} />
+    </UTXOStepWrapper>
+  );
+  if (transfer.type !== "nevm-to-sys" || transfer.status !== "burn-sysx") return action;
+  const id = returnConversionId(transfer.id, "burn-sysx");
+  return (
+    <NativeConversionRecovery preparing={mutation.isLoading} key={id} id={id} save={save}>
+      <Typography variant="body2" sx={{ mb: 1 }}>
+        The recipient must sign the final conversion in Pali. Keep native SYS at the receiving
+        address for fees unless this conversion is separately sponsored.
+      </Typography>
+      {action}
+    </NativeConversionRecovery>
+  );
+};
 
 export default BridgeStepBurnSysx;

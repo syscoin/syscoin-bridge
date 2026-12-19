@@ -7,7 +7,7 @@ const schema = new mongoose.Schema({
 });
 schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
-const createModel = () => mongoose.model("TransferCreateQuota", schema);
-const model: ReturnType<typeof createModel> = mongoose.models.TransferCreateQuota ?? createModel();
-
-export default model;
+export default mongoose.model<typeof schema>(
+  "TransferCreateQuota",
+  mongoose.models.TransferCreateQuota ? undefined : schema
+);

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "@jest/globals";
 import { utils as syscoinUtils } from "syscoinjs-lib";
-import { isValidUtxoAccount } from "./utxo-account";
+import { bech32 } from "bech32";
+import { getUtxoAccountKind, isValidSyscoinAddress, isValidUtxoAccount, matchesPaymentCommitment } from "./utxo-account";
 
 const versions = [
   { prefix: "xpub", isTestnet: false, public: 0x0488b21e, private: 0x0488ade4 },
@@ -28,6 +29,58 @@ afterEach(() => {
 });
 
 describe("UTXO public account validation", () => {
+  // Deriving the expected recipient with the installed SDK would hide a payment leaf change.
+  it.each([
+    ["sys", "sys1ztz77c8yxksj4v5vjagxj05l2jgxlesgu36q62shhfux83j70539svmdhes",
+      "sys1zp5arjpfl7gcalpsdj5sckhkej2ud9ssvktyhycpax6ua6hedgzxqc90umf"],
+    ["tsys", "tsys1zrw0ac6qa8we4jlmssegxzsqcvpw904n2yv6ckk8t38spyt0rgwaq40c5dd",
+      "tsys1z6aeg0g5v979rafyld4pxecg84h03pdcsuz90qndwwcs65f70v3vsgs0ju5"],
+  ])("matches the 0xc4 mint recipient and rejects its 0xc2 counterpart on %s", (prefix, recipient, retired) => {
+    const commitment = "da39f041063a0390f5346f958350043a6a31bb9e84936f51402d5f9ba5ce93a4";
+    expect(isValidSyscoinAddress(retired, prefix === "tsys")).toBe(true);
+    expect(matchesPaymentCommitment(recipient, commitment)).toBe(true);
+    expect(matchesPaymentCommitment(retired, commitment)).toBe(false);
+  });
+
+  it.each(["sys", "tsys"])("recognizes only a canonical v2/32 payment account on %s", (prefix) => {
+    const isTestnet = prefix === "tsys";
+    const root = Buffer.alloc(32, 17);
+    const codec = syscoinUtils.bitcoinjs.address;
+    const payment = codec.toBech32(root, 2, prefix);
+    expect(isValidSyscoinAddress(payment, isTestnet)).toBe(true);
+    expect(getUtxoAccountKind(payment, isTestnet)).toBe("address");
+    expect(isValidSyscoinAddress(payment, !isTestnet)).toBe(false);
+    expect(getUtxoAccountKind(payment, !isTestnet)).toBeUndefined();
+    for (const invalid of [
+      payment.toUpperCase(), payment[0].toUpperCase() + payment.slice(1),
+      payment.slice(0, -1) + (payment.endsWith("q") ? "p" : "q"),
+      payment + " ", payment + "/0", payment + "?details=tokens",
+      bech32.encode(prefix, [2, ...bech32.toWords(Uint8Array.from(root))]),
+      codec.toBech32(Buffer.alloc(31, 17), 2, prefix),
+      codec.toBech32(Buffer.alloc(33, 17), 2, prefix),
+      codec.toBech32(root, 3, prefix), codec.toBech32(root, 2, "bc"),
+    ]) {
+      expect(isValidSyscoinAddress(invalid, isTestnet)).toBe(false);
+      expect(getUtxoAccountKind(invalid, isTestnet)).toBeUndefined();
+    }
+  });
+
+  it.each([false, true])("preserves network-correct legacy destinations (testnet %s)", (isTestnet) => {
+    const network = isTestnet ? syscoinUtils.syscoinNetworks.testnet : syscoinUtils.syscoinNetworks.mainnet;
+    const codec = syscoinUtils.bitcoinjs.address;
+    const segwit = codec.toBech32(Buffer.alloc(20, 1), 0, network.bech32);
+    for (const destination of [
+      codec.toBase58Check(Buffer.alloc(20, 1), network.pubKeyHash),
+      codec.toBase58Check(Buffer.alloc(20, 1), network.scriptHash),
+      segwit, segwit.toUpperCase(), codec.toBech32(Buffer.alloc(32, 1), 0, network.bech32),
+      codec.toBech32(createAccount().publicKey.slice(1), 1, network.bech32),
+    ]) {
+      expect(isValidSyscoinAddress(destination, isTestnet)).toBe(true);
+      expect(isValidSyscoinAddress(destination, !isTestnet)).toBe(false);
+      expect(getUtxoAccountKind(destination, isTestnet)).toBeUndefined();
+    }
+  });
+
   it.each(versions)("accepts a valid $prefix on its network", (version) => {
     const account = createAccount(version).neutered().toBase58();
 

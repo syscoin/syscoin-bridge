@@ -1,7 +1,9 @@
+import PaliFrameMobile from "components/WalletList/PaliFrameMobile";
+import { useConstants } from "@contexts/useConstants";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { Alert, Button } from "@mui/material";
-import { isValidEthereumAddress } from "@sidhujag/sysweb3-utils";
+import { isAddress as isValidEthereumAddress } from "ethers/address";
 import { useTransfer } from "./context/TransferContext";
 import { useState } from "react";
 
@@ -15,22 +17,30 @@ const NEVMStepWrapper: React.FC<Props> = ({ children }) => {
 
   const {
     connect,
+    frameError,
+    frameMobile,
     account,
     expectedChainId,
     isExpectedChain,
     switchToMainnet,
   } = useNEVM();
   const { transfer } = useTransfer();
+  const { constants } = useConstants();
   const nevmAccount = account ?? transfer.nevmAddress ?? "";
   const hasNevmAccount = nevmAccount !== "";
   const [hasSwitched, setHasSwitched] = useState(false);
 
+  // The bridge RPC can observe already submitted Frames without asking
+  // either the original signer or a third-party payout observer to reconnect.
+  if (constants?.frameDepositsOnly && transfer.status !== "freeze-burn-sys" && transfer.status !== "submit-proofs") {
+    return <>{children}</>;
+  }
   if (!expectedChainId) {
     return <Alert severity="error">NEVM network is not configured.</Alert>;
   }
 
   // Only show switch button if we haven't switched yet and Pali is in UTXO mode
-  if (version === "v2" && isBitcoinBased && isEVMInjected && !hasSwitched) {
+  if (!frameMobile?.state.connected && version === "v2" && isBitcoinBased && isEVMInjected && !hasSwitched) {
     const handleSwitch = async () => {
       try {
         await switchTo("ethereum");
@@ -42,10 +52,18 @@ const NEVMStepWrapper: React.FC<Props> = ({ children }) => {
     };
 
     return (
-      <Button variant="contained" onClick={handleSwitch}>
+      <><Button variant="contained" onClick={handleSwitch}>
         Switch to Syscoin NEVM
-      </Button>
+      </Button><PaliFrameMobile /></>
     );
+  }
+
+  if (constants?.frameDepositsOnly && (!account || account.toLowerCase() !== transfer.nevmAddress?.toLowerCase())) {
+    return <>
+      {frameError && <Alert severity="error">{frameError}</Alert>}
+      <PaliFrameMobile />
+      <Button onClick={connect}>Connect the Pali Frame account for this transfer</Button>
+    </>;
   }
 
   if (!hasNevmAccount) {

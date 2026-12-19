@@ -1,4 +1,5 @@
 import { utils as syscoinUtils } from "syscoinjs-lib";
+import { fetchPrevoutResponse, PREVOUT_TIMEOUT_MS } from "./prevout-response";
 
 type RawTransactionResponse =
   | string
@@ -12,7 +13,7 @@ type RawTransactionFetcher = (
 
 const MAX_CONCURRENT_PREVOUT_FETCHES = 8;
 
-const equalBytes = (left: Uint8Array, right: Uint8Array) =>
+export const equalBytes = (left: Uint8Array, right: Uint8Array) =>
   left.length === right.length &&
   left.every((value, index) => value === right[index]);
 
@@ -50,9 +51,12 @@ const getRawTransactionHex = (response: RawTransactionResponse) => {
 export const fetchBridgeRawTransaction: RawTransactionFetcher = async (
   txid
 ) => {
-  const response = await fetch(
+  const response = await fetchPrevoutResponse(
     `/api/utxo/tx/${encodeURIComponent(txid)}`,
-    { headers: { Accept: "application/json" } }
+    {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(2 * PREVOUT_TIMEOUT_MS),
+    }
   );
   if (!response.ok) {
     throw new Error(`Unable to fetch PSBT prevout (${response.status})`);

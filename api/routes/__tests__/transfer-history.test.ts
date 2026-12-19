@@ -25,6 +25,22 @@ const request = (method: string, lookup: object) =>
 describe("transfer history", () => {
   beforeEach(() => { jest.restoreAllMocks(); });
 
+  it("finds payment account history from the verified address, including records without an account hash", async () => {
+    const payment = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 17), 2, "sys");
+    const fetched = jest.spyOn(TransferModel.collection, "find")
+      .mockImplementation((() => ({ toArray: async () => [] })) as any);
+    for (const lookup of [{ utxoXpub: payment }, { utxoAddress: payment, utxoXpub: payment }]) {
+      const res = response();
+      await handler(request("POST", lookup), res);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(fetched).toHaveBeenLastCalledWith({ $or: [{ "historyEvidence.utxoAddresses": payment }] }, expect.anything());
+    }
+    const res = response();
+    await handler(request("POST", { utxoAddress: utxo, utxoXpub: payment }), res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
   it("returns a bounded summary without xpub, diagnostic data or hidden fields", async () => {
     const fetched = jest.spyOn(TransferModel.collection, "find").mockImplementation(
       (() => ({ toArray: async () => Array.from({ length: 51 }, (_, i) => ({

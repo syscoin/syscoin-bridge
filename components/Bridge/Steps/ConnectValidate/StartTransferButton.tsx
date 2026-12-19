@@ -2,26 +2,22 @@ import { MIN_AMOUNT, MIN_GAS_AMOUNT } from "@constants";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
 import { CheckCircleOutline } from "@mui/icons-material";
-import { Box, Button, Typography } from "@mui/material";
-import {
-  isValidEthereumAddress,
-  isValidSYSAddress,
-} from "@sidhujag/sysweb3-utils";
+import { Alert, Box, Button, Typography } from "@mui/material";
+import { FRAME_RETURN_FEE_NOTICE } from "../native-fee-target";
+import { isValidNevmRecipient } from "utils/nevm-recipient";
+import { isP2mrPaymentAddress, matchesPaymentCommitment, isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { useFormContext } from "react-hook-form";
 import {
   useNevmBalanceBaseUnits,
   useUtxoBalanceBaseUnits,
 } from "utils/balance-hooks";
 import { useFeatureFlags } from "../../hooks/useFeatureFlags";
-import { getSelectedSourceAsset } from "../../connect-validate-draft";
+import { canOfferSysxSponsorship, getSelectedSourceAsset } from "../../connect-validate-draft";
 import { useConstants } from "@contexts/useConstants";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { isPaliV2UtxoMode } from "@contexts/PaliWallet/network-query-policy";
-import {
-  getSyscoinChainId,
-  resolveSyscoinIsTestnet,
-} from "utils/network-config";
+import { resolveSyscoinIsTestnet } from "utils/network-config";
 import {
   getTransferableSyscoinBaseUnits,
   toSyscoinBaseUnits,
@@ -40,8 +36,10 @@ export const ConnectValidateStartTransferButton: React.FC<{
   isSaving: boolean;
 }> = ({ isSaving, transfer }) => {
   const { constants } = useConstants();
-  const { isExpectedChain } = useNEVM();
-  const { supportsPartialUtxoSigning, version, isEVMInjected, isBitcoinBased } = usePaliWalletV2();
+  const { isExpectedChain, account } = useNEVM();
+  const frame = constants?.frameDepositsOnly;
+  const wallet = usePaliWalletV2();
+  const { version, isEVMInjected, isBitcoinBased } = wallet;
   const {
     watch,
     formState: { errors, isValid },
@@ -74,11 +72,13 @@ export const ConnectValidateStartTransferButton: React.FC<{
   }
 
   const goesToNevm = transfer.type === "sys-to-nevm";
-  const proofSponsored = goesToNevm && canSponsorProof(amount);
+  const proofSponsored = !frame && goesToNevm && canSponsorProof(amount);
+  const isTestnet = resolveSyscoinIsTestnet(constants);
+  const sysxReady = sysxBalance.isFetched && !sysxBalance.isError &&
+    BigInt(sysxBalance.data ?? "0") > BigInt(0);
   const utxoSponsorshipAvailable =
-    isEnabled("foundationFundingAvailable") &&
-    supportsPartialUtxoSigning &&
-    (transfer.type === "nevm-to-sys" || useSysx);
+    goesToNevm && !frame && isEnabled("foundationFundingAvailable") &&
+    useSysx && sysxReady && canOfferSysxSponsorship(wallet, isTestnet, utxoAddress, utxoXpub);
 
   const needsNevmGas = !proofSponsored && Boolean(nevmAddress);
   const hasNevmBalance = nevmBalance.data !== undefined;
@@ -93,6 +93,8 @@ export const ConnectValidateStartTransferButton: React.FC<{
       })
     ) < minimumGasBaseUnits;
 
+  const missingFeeBalance = goesToNevm && !utxoSponsorshipAvailable && utxoBalance.isFetched &&
+    (utxoBalance.isError || utxoBalance.data === undefined);
   const isUtxoNotEnoughGas =
     !utxoSponsorshipAvailable &&
     Boolean(utxoXpub) &&
@@ -110,26 +112,38 @@ export const ConnectValidateStartTransferButton: React.FC<{
   const canSwitchToNevm = isPaliV2UtxoMode(version, isEVMInjected, isBitcoinBased);
   const isNevmWrongNetwork = Boolean(nevmAddress) && !isExpectedChain && !canSwitchToNevm;
 
-  const isUtxoValid =
-    isValidSYSAddress(
-      utxoAddress,
-      getSyscoinChainId(resolveSyscoinIsTestnet(constants))
-    ) &&
-    !isUtxoNotEnoughGas &&
+  const framePaymentReady = isP2mrPaymentAddress(utxoAddress, isTestnet) && utxoXpub === utxoAddress;
+  const isUtxoValid = (!frame || framePaymentReady) &&
+    (goesToNevm || (frame && matchesPaymentCommitment(utxoAddress, watch("paymentCommitment")))) &&
+    isValidSyscoinAddress(utxoAddress, isTestnet) &&
+    isValidUtxoAccount(utxoXpub, isTestnet, utxoAddress) &&
+    !missingFeeBalance && !isUtxoNotEnoughGas &&
     !isSysxNotEnoughBalance &&
     sourceAsset !== undefined;
 
-  const isNevmValid =
-    isValidEthereumAddress(nevmAddress) &&
+  const isNevmValid = (!frame || (account && account.toLowerCase() === nevmAddress?.toLowerCase())) &&
+    isValidNevmRecipient(nevmAddress) &&
     !isNevmWrongNetwork &&
     !isNevmNotEnoughGas;
   const isAmountValid = errors.amount === undefined;
-  const balanceFetched = utxoBalance.isFetched && nevmBalance.isFetched;
+  const balanceFetched = utxoBalance.isFetched && nevmBalance.isFetched && (!useSysx || sysxReady);
   const isReady =
     isUtxoValid && isNevmValid && isAmountValid && balanceFetched &&
     (!needsNevmGas || hasNevmBalance) && isValid;
   return (
     <>
+      {frame && (
+        <Typography variant="body2" sx={{ mb: 2 }}>
+          {isSaving ? "Keep this page open while Pali authorizes your transfer and NEVM confirms it." :
+            "Use a Pali NEVM Frame account and a P2MR payment account. Authorization costs one extra NEVM fee and rotates your signing key. You will approve movement of funds separately."}
+        </Typography>
+      )}
+      {frame && !goesToNevm && !isSaving && (
+        <Alert severity="info" sx={{ mb: 2 }}>{FRAME_RETURN_FEE_NOTICE}</Alert>
+      )}
+      {frame && utxoAddress && !framePaymentReady && (
+        <ErrorMessage message="Select your P2MR payment address as the Syscoin fee account." />
+      )}
       {isReady && (
         <Box sx={{ display: "flex", mb: 2 }}>
           <Typography variant="body1">
@@ -138,7 +152,9 @@ export const ConnectValidateStartTransferButton: React.FC<{
           <CheckCircleOutline color="success" />
         </Box>
       )}
-      {isUtxoNotEnoughGas && (
+      {missingFeeBalance ? (
+        <ErrorMessage message="Unable to check the SYS fee balance." />
+      ) : isUtxoNotEnoughGas && (
         <ErrorMessage message="UTXO: Insufficient SYS for transaction fees" />
       )}
       {isSysxNotEnoughBalance && (
