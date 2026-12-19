@@ -59,6 +59,9 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
       ? "Checking the confirmed SYSX mint..." : "Submitting the SYSX mint..."}</Alert>;
   }
 
+  const errorMessage = isError(signError) ? signError.message : String(signError);
+  const needsTopUp = transfer.paymentCommitment && lastSubmission?.funding === "wallet" &&
+    errorMessage === "INSUFFICIENT_FUNDS";
   const walletAction = (
     <UTXOStepWrapper>
       <Button color="primary" variant="contained" onClick={() => submit("wallet")}>
@@ -83,8 +86,10 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
         </Typography>
       )}
       {isSignError && (
-        <Alert severity="error" sx={{ mb: 1 }}>
-          Unable to mint SYSX: {isError(signError) ? signError.message : String(signError)}
+        <Alert severity="error" sx={{ mb: 1, overflowWrap: "anywhere" }}>
+          {needsTopUp
+            ? `Add native SYS to the receiving address ${transfer.utxoAddress} for the mint and conversion fees, then retry the mint here. Do not deposit again.`
+            : `Unable to mint SYSX: ${errorMessage}`}
         </Alert>
       )}
       <details>

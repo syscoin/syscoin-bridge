@@ -7,6 +7,7 @@ import { useTransfer } from "../context/TransferContext";
 import { useFreezeAndBurn } from "../hooks/useFreezeAndBurn";
 import { FreezeRecoveryRequired } from "../pending-freeze-burn";
 import RecoverFreezeBurn from "./RecoverFreezeBurn";
+import { FRAME_RETURN_FEE_NOTICE } from "./native-fee-target";
 import { useIsMutating, useQueryClient } from "react-query";
 import {
   ETH_TO_SYS_TRANSFER_STATUS,
@@ -105,6 +106,10 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
     </>;
   }
 
+  const feeNotice = !pendingHash && !transfer.freezeSubmittedHash && (
+    <Alert severity="info" sx={{ mb: 2 }}>{FRAME_RETURN_FEE_NOTICE}</Alert>
+  );
+
   if (isSignError) {
     let errorMessage =
       typeof signError === "string" ? signError : JSON.stringify(signError);
@@ -113,9 +118,13 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
       errorMessage = signError.message;
     }
     return (
-      <><Alert severity="error" action={<NEVMStepWrapper><Button disabled={isRecovering} onClick={sign}>Retry</Button></NEVMStepWrapper>}>
-        Unable to freeze and burn SYS: {errorMessage}
-      </Alert><RecoverFreezeBurn transferId={transfer.id} savedHash={transfer.freezeSubmittedHash} /></>
+      <>
+        {feeNotice}
+        <Alert severity="error" action={<NEVMStepWrapper><Button disabled={isRecovering} onClick={sign}>Retry</Button></NEVMStepWrapper>}>
+          Unable to freeze and burn SYS: {errorMessage}
+        </Alert>
+        <RecoverFreezeBurn transferId={transfer.id} savedHash={transfer.freezeSubmittedHash} />
+      </>
     );
   }
 
@@ -127,6 +136,7 @@ const FreezeAndBurn: React.FC<Props> = ({ successStatus }) => {
       <Typography variant="h6" sx={{ mb: 2 }}>
         {transfer.amount} SYS
       </Typography>
+      {feeNotice}
       {pendingHash ? (
         <Button color="primary" variant="contained" disabled={isRecovering} onClick={sign}>Resume submitted burn</Button>
       ) : (

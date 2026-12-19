@@ -42,6 +42,13 @@ Keep native SYS on both networks for fees. Entering a payment address for anothe
 person requires the matching public payment commitment. That address must pay for
 the SYSX mint and conversion. Check who can complete those steps before depositing.
 
+On NEVM → Syscoin returns, the 0.001 SYS balance check is a starting minimum.
+Both UTXO transactions are wallet-funded. Their combined fee depends on the
+deposit proof and the number of inputs. For example, one 1 SYS test deposit in
+a block with 1,390 other transactions cost 0.00122430 SYS to mint and 0.00031700 SYS
+to convert at 10 sat/vB. If the balance falls short, add native SYS to the same
+receiving address and resume the existing transfer. Do not repeat the NEVM deposit.
+
 Approve sharing your Frame address. Review the network, amount, payment address and
 direction in Pali. Starting the transfer submits a **separate, zero-value NEVM
 transaction**. It costs one network fee and rotates the owner key. It commits the

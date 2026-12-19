@@ -84,6 +84,15 @@ describe("freeze controls while recovery is pending", () => {
     return require(name);
   }, freezeExports);
   beforeEach(() => { depositsOpen = true; count = 0; signError = false; freezeAttemptPending = false; pendingHash = undefined; freeze.mockClear(); });
+  it("explains return costs before a new deposit and skips the reminder on resume", () => {
+    const render = () => renderToStaticMarkup(freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" }));
+    expect(render()).toContain("mint SYSX and convert it to SYS");
+    signError = true;
+    expect(render()).toContain("mint SYSX and convert it to SYS");
+    signError = false;
+    pendingHash = "0x" + "12".repeat(32);
+    expect(render()).not.toContain("mint SYSX and convert it to SYS");
+  });
   it.each([false, true])("only offers transaction recovery while deposits are closed (saved hash=%s)", saved => {
     depositsOpen = false;
     if (saved) pendingHash = "0x" + "12".repeat(32);
@@ -92,15 +101,21 @@ describe("freeze controls while recovery is pending", () => {
     expect(renderToStaticMarkup(element)).not.toMatch(/>Confirm<|>Retry<|Resume submitted burn/);
     expect(freeze).not.toHaveBeenCalled();
   });
+  const signingButton = (element: React.ReactElement<any>) => {
+    const children = React.Children.toArray(element.props.children) as React.ReactElement<any>[];
+    const retry = children.find(child => child.props.action);
+    const wrapper = retry?.props.action ?? children.find(child => child.props.children?.props?.onClick);
+    return wrapper.props.children;
+  };
   it.each([false, true])("disables %s error-state signing and rechecks pending state before any signature", (error) => {
     signError = error; count = 1;
     const element = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
-    const button = (error ? element.props.children[0].props.action : element.props.children[2]).props.children;
+    const button = signingButton(element);
     expect(button.props.disabled).toBe(true); button.props.onClick();
     expect(freeze).not.toHaveBeenCalled();
     count = 0;
     const earlier = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
-    const earlierButton = (error ? earlier.props.children[0].props.action : earlier.props.children[2]).props.children;
+    const earlierButton = signingButton(earlier);
     count = 1; earlierButton.props.onClick();
     expect(freeze).not.toHaveBeenCalled();
   });
@@ -124,7 +139,7 @@ describe("freeze controls while recovery is pending", () => {
   it("retries signing without saving wallet errors as transfer progress", () => {
     signError = true;
     const element = freezeExports.TestFreeze({ successStatus: "confirm-freeze-burn-sys" });
-    element.props.children[0].props.action.props.children.props.onClick();
+    signingButton(element).props.onClick();
     expect(freeze).toHaveBeenCalledWith(undefined, { onSuccess: expect.any(Function), onError: expect.any(Function) });
   });
 });

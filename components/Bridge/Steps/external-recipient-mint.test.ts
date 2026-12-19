@@ -19,6 +19,7 @@ const mockOther = utils.paymentAddressFromCommitment("21".repeat(32), utils.sysc
 const mockSource = "0x" + "44".repeat(32);
 const mockPins = { chainId: 57, genesisHash: mockSource, vault: "0x" + "11".repeat(20), relay: "0x" + "77".repeat(20) };
 let mockFrame = false;
+let mockFunding: "wallet" | "recovery" | undefined;
 const mockTxid = "55".repeat(32);
 const mockTransfer = { id: "external-mint", type: "nevm-to-sys", amount: "1", status: "mint-sysx",
   utxoAddress: mockAccount, utxoXpub: mockAccount, paymentCommitment: mockCommitment, nevmAddress: "0x" + "33".repeat(20),
@@ -46,6 +47,7 @@ jest.mock("utils/psbt-prevouts", () => ({ exportPsbtWithPrevouts: (...args: any[
 jest.mock("../hooks/useUtxoTransaction", () => ({ useUtxoTransaction: (...args: any[]) => mockLookup(...args) }));
 jest.mock("react-query", () => ({ useMutation: (_key: unknown, fn: any) => ({
   execute: fn, mutate: mockMutate, isError: Boolean(mockError), error: mockError,
+  variables: mockFunding && { funding: mockFunding },
 }) }));
 
 const props = { successStatus: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_MINT_SYSX };
@@ -60,6 +62,7 @@ describe("external recipient SYSX mint", () => {
     clearPendingNativeConversion(returnConversionId(mockTransfer.id, "mint-sysx"), mockTxid);
     mockSelected = undefined; mockError = undefined; mockEnabled = true;
     mockFrame = false;
+    mockFunding = undefined;
     delete mockTransfer.paymentCommitment;
     jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...mockTransfer, mintSourceHash: mockSource } as any);
   });
@@ -107,6 +110,26 @@ describe("external recipient SYSX mint", () => {
     expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ ethtxid: mockSource }),
       expect.anything(), null, mockAccount, expect.anything(), mockAccount);
     expect(mockSend).toHaveBeenCalledWith({ psbt: "prepared-mint" }, mockAccount);
+  });
+
+  it("points an underfunded Frame mint back to its recipient without repeating the deposit", () => {
+    mockEnabled = false;
+    mockFunding = "wallet";
+    mockTransfer.paymentCommitment = mockCommitment;
+    mockError = new Error("INSUFFICIENT_FUNDS");
+    const html = renderMint();
+    expect(html).toContain("Add native SYS to the receiving address " + mockAccount);
+    expect(html).toContain("Do not deposit again");
+    expect(html).not.toContain("INSUFFICIENT_FUNDS");
+    mockFunding = "recovery";
+    expect(renderMint()).not.toContain("Do not deposit again");
+    mockFunding = "wallet";
+    mockError = new Error("RPC unavailable");
+    expect(renderMint()).toContain("RPC unavailable");
+    expect(renderMint()).not.toContain("Add native SYS");
+    mockError = new Error("INSUFFICIENT_FUNDS");
+    delete mockTransfer.paymentCommitment;
+    expect(renderMint()).not.toContain("Do not deposit again");
   });
 
   it("requires Frame proof support and the exact payment commitment for a wallet-funded return", async () => {

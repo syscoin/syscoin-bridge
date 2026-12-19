@@ -2,7 +2,8 @@ import { MIN_AMOUNT, MIN_GAS_AMOUNT } from "@constants";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
 import { CheckCircleOutline } from "@mui/icons-material";
-import { Box, Button, Typography } from "@mui/material";
+import { Alert, Box, Button, Typography } from "@mui/material";
+import { FRAME_RETURN_FEE_NOTICE } from "../native-fee-target";
 import { isValidNevmRecipient } from "utils/nevm-recipient";
 import { isP2mrPaymentAddress, matchesPaymentCommitment, isValidSyscoinAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { useFormContext } from "react-hook-form";
@@ -136,6 +137,9 @@ export const ConnectValidateStartTransferButton: React.FC<{
           {isSaving ? "Keep this page open while Pali authorizes your transfer and NEVM confirms it." :
             "Use a Pali NEVM Frame account and a P2MR payment account. Authorization costs one extra NEVM fee and rotates your signing key. You will approve movement of funds separately."}
         </Typography>
+      )}
+      {frame && !goesToNevm && !isSaving && (
+        <Alert severity="info" sx={{ mb: 2 }}>{FRAME_RETURN_FEE_NOTICE}</Alert>
       )}
       {frame && utxoAddress && !framePaymentReady && (
         <ErrorMessage message="Select your P2MR payment address as the Syscoin fee account." />

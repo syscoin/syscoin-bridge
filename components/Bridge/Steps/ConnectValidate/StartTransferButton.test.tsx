@@ -8,6 +8,7 @@ import { ConnectValidateStartTransferButton } from "./StartTransferButton";
 let recipient = "0x" + "11".repeat(20);
 let isTestnet = false;
 let mockFrame = false;
+let mockUtxoBalance = "100000000";
 let legacyAddress: string | undefined;
 const commitment = "42".repeat(32);
 const mainnetAddress = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
@@ -34,7 +35,7 @@ jest.mock("@contexts/PaliWallet/usePaliWallet", () => ({
   usePaliWalletV2: () => ({ version: "v2", isEVMInjected: false, isBitcoinBased: true }),
 }));
 jest.mock("utils/balance-hooks", () => ({
-  useUtxoBalanceBaseUnits: () => ({ isFetched: true, isError: false, data: "100000000" }),
+  useUtxoBalanceBaseUnits: () => ({ isFetched: true, isError: false, data: mockUtxoBalance }),
   useNevmBalanceBaseUnits: () => ({ isFetched: true, isError: false, data: "1000000000000000000" }),
 }));
 jest.mock("../../hooks/useFeatureFlags", () => ({
@@ -90,8 +91,33 @@ it("explains the extra fee and key rotation before starting a Frame transfer", (
   mockFrame = true;
   try {
     const html = renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, { transfer, isSaving: false }));
+    expect(html).not.toContain("mint SYSX and convert it to SYS");
     expect(html).toContain("extra NEVM fee");
     expect(html).toContain("rotates your signing key");
     expect(html).toContain("pay the proof submission fee");
   } finally { mockFrame = false; }
+});
+
+it.each([false, true])("explains both return fees at the start minimum on testnet=%s", testnet => {
+  isTestnet = testnet;
+  const render = () => renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, {
+    transfer: { ...transfer, type: "nevm-to-sys" }, isSaving: false,
+  }));
+  try {
+    mockFrame = true;
+    mockUtxoBalance = "100000";
+    const html = render();
+    expect(html).not.toMatch(/<button[^>]*disabled/);
+    expect(html).toContain("receiving P2MR address");
+    expect(html).toContain("mint SYSX and convert it to SYS");
+    expect(html).toContain("0.001 SYS minimum");
+    expect(html).toContain("top up");
+    mockUtxoBalance = "99999";
+    expect(render()).toMatch(/<button[^>]*disabled/);
+    mockFrame = false;
+    expect(render()).not.toContain("mint SYSX and convert it to SYS");
+  } finally {
+    mockFrame = false;
+    mockUtxoBalance = "100000000";
+  }
 });

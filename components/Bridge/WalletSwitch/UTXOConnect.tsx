@@ -89,7 +89,9 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
         <Typography variant="body2">
           Add at least {minAmount} SYS to{" "}
           {recipientPays ? "this receiving address" : addressOnly ? "this address" : "Pali Wallet"} for UTXO fees.
-          Combining many small inputs can cost more.
+          {recipientPays
+            ? " A larger deposit proof or extra inputs can increase the fees."
+            : " Combining many small inputs can cost more."}
           {canSponsorSysx && " Or select SYSX to request fee sponsorship."}
         </Typography>
       </Alert>

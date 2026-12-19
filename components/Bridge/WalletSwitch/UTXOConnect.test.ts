@@ -154,6 +154,7 @@ test.each(["mainnet", "testnet"] as const)("%s return fees follow the recipient 
   expect(html).toContain(recipient);
   expect(html).toContain("Receiving address balance");
   expect(html).toContain("0.001 SYS to this receiving address");
+  expect(html).toContain("larger deposit proof");
   expect(html).not.toContain("to Pali Wallet");
   expect(mockBalance.mock.calls[0]).toEqual([recipient]);
 
