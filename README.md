@@ -24,7 +24,7 @@ https://bridge.syscoin.org/
 ### NEVM to UTXO
 
 1. After activation and reopening, a Pali NEVM Frame account deposits native SYS through `freezeBurnP2MR` with the public commitment for the receiving P2MR address.
-2. Once the transaction is mined, the user can now use the transaction data to mint SYSX asset on UTXO chain by calling `assetAllocationMint` RPC call.
+2. After the required confirmations, the Frame SDK builds the deposit proof and the recipient signs the SYSX mint with Pali. Keep native SYS at the receiving address for fees.
 3. Once SYSX is minted, this again can be burned using `assetAllocationBurn` to get native SYS on UTXO.
 
 ### Bridge UI
@@ -85,10 +85,18 @@ challenge covering both addresses, the route, asset, amount, deployment and
 transfer credential during the pre-upgrade period. This signer controls the
 NEVM destination. The UTXO transaction later proves spending authority.
 
-For a previously submitted NEVM deposit, open the original authorized transfer
-and use **Recover existing transaction** with its confirmed transaction hash.
-Complete the legacy mint before activation. Unsigned legacy drafts cannot start
-a deposit. After the deployment switches to Frames, old transfers are read-only.
+**Drain legacy deposits on the previous compatible deployment before installing
+this build.** The bundled SDK can build proofs only for Frame deposits. Neither
+the recipient wallet nor the sponsor can create a legacy mint here, even before
+activation. If the Syscoin mint already confirmed, open the original authorized
+transfer and choose **Recover an already confirmed mint**. Provide its Syscoin
+transaction ID or let the bridge look up a recorded sponsored mint. Recovering
+the NEVM deposit hash alone does not complete a mint. For an unresolved deposit,
+retain both transaction references where available and contact bridge support.
+Do not send the deposit again. After cutover old transfers are read-only.
+
+For a Frame deposit, use **Recover existing transaction** with the original
+NEVM transaction hash if progress was interrupted.
 If the wallet returns a hash, the bridge records it privately for the same
 dispatched attempt before saving progress. Reopening the authorized transfer
 can present that hash for receipt verification. The recorded hash is not chain
@@ -160,7 +168,7 @@ frontend configuration.
 When `FOUNDATION_FUNDED=true`, the bridge can sponsor eligible destination-side transactions. Users still sign and pay the source-chain transaction.
 
 - `sys-to-nevm`: the configured NEVM sponsor wallet signs the final NEVM `submit-proofs` transaction, so the destination NEVM address does not need pre-existing gas to receive SYS.
-- For an outstanding `nevm-to-sys` deposit, the UTXO sponsor can sign and broadcast the SYSX mint before activation. The recipient must still sign the final SYSX-to-SYS conversion in Pali. That fee is sponsored separately only when the wallet supports partial signing and sponsor funds are available. Otherwise the recipient needs native SYS for the fee.
+- For a previous `nevm-to-sys` deposit, only an existing signed mint can be reconciled. The recipient still needs Pali to convert SYSX to SYS.
 - `sys-to-nevm` with existing SYSX: the same split-signature UTXO flow is attempted for the SYSX burn. If the SYSX input already carries native SYS, the bridge uses the normal user-funded Pali path so native change never crosses ownership boundaries.
 
 UTXO sponsorship reserves individual sponsor outputs by `txid:vout` in MongoDB before signing. Pre-split the UTXO sponsor wallet into multiple outputs to support concurrent users. The backend never gives a sponsor signature to the browser: it verifies the Pali-signed PSBT against the stored unsigned transaction, adds its signature last, and broadcasts atomically.
@@ -189,9 +197,7 @@ Fees and available outputs can change between steps. If the conversion already
 went through, check for an existing burn transaction before retrying the SYSX
 burn. You do not need to convert the SYS again.
 
-For an incoming sponsored mint, the sender can submit and monitor the mint to an external recipient
-without connecting that recipient’s wallet. Self-funded mints and later spends of
-the recipient’s SYSX require the corresponding wallet.
+An already confirmed sponsored mint can be checked without connecting the recipient’s wallet. Frame mints and later spends require the recipient’s wallet.
 
 Sponsorship is idempotent per transfer/action and source transaction inputs, so refreshing or aliasing a transfer cannot repeatedly spend sponsor outputs. If the sponsor is disabled or has no available output, the UI falls back to the existing user-funded flow.
 
@@ -342,7 +348,7 @@ so Compose never offers to recreate an existing Mongo data volume.
 | `FOUNDATION_FUNDED`             | Enable direct NEVM and UTXO transaction fee sponsorship | false   |
 | `NEVM_V2_ACTIVATION_BLOCK`      | First NEVM block eligible for V2 foundation-funded transactions; required when funding is enabled |         |
 | `NEVM_SPONSOR_PRIVATE_KEY`      | Private key for the NEVM sponsor wallet used to sign sponsored `submit-proofs` transactions |         |
-| `UTXO_SPONSOR_ADDRESS`          | Syscoin UTXO address used to fund sponsored mint and SYSX burn fees |         |
+| `UTXO_SPONSOR_ADDRESS`          | Syscoin UTXO address used to fund sponsored SYSX burn fees |         |
 | `UTXO_SPONSOR_WIF`              | WIF private key for the UTXO sponsor address    |         |
 | `NEXT_PUBLIC_API_BASE_URL`      | Base URL the frontend uses for API requests    |         |
 | `INTERNAL_API_BASE_URL`         | Trusted backend origin used by server-side admin requests |         |
@@ -442,9 +448,16 @@ commitment for every mint, including claims for earlier deposits.
    and contract identities in Pali. Core and the SDK require the vault proxy at
    `0x28bD37C0926575f2568ea8f297c0745EF16174Ab` on chains 57 and 5700.
    Keep deposits closed if the registry is empty.
-2. Stop new requests. Drain transfers, wallet requests and sponsor jobs. Settle
-   SYS-to-NEVM relays before calling `setPaused(true)`, which also stops payouts.
-   Complete every legacy mint by Syscoin height `A - 1`.
+2. Stop new requests on the old deployment. Keep its compatible wallet and SDK
+   available for the drain. Reconcile canonical vault deposits against confirmed
+   Syscoin mints by deposit transaction hash, including deposits outside the
+   bridge database. Resolve pending wallet requests and signed sponsor jobs.
+   Settle SYS-to-NEVM relays before calling `setPaused(true)`, which also stops
+   payouts. Recheck both chains through the finalized pause block for late
+   submissions. Record both chain tips and the matching transaction IDs.
+   Require zero outstanding transfers before upgrading the proxy or installing
+   this build. Complete every legacy mint by Syscoin height `A - 1`. If anything
+   remains outstanding, stop the cutover and reconcile on the old deployment.
 3. Upgrade the paused vault proxy to the Frame-only implementation. Verify
    that the proxy is still paused. Call `scheduleP2MRActivation(p2mrActivationBlock)`
    with at least two NEVM blocks of lead time. Keep the vault paused through

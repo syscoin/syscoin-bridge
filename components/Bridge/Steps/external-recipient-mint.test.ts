@@ -76,46 +76,39 @@ describe("external recipient SYSX mint", () => {
     expect(requestSponsoredUtxo).not.toHaveBeenCalled();
   });
 
-  it.each(["absent", "different", "recipient"])("exposes and executes a sponsored mint with %s Pali", async selected => {
+  it.each(["absent", "different", "recipient"])("keeps a legacy transfer recovery-only with %s Pali", async selected => {
     mockSelected = selected === "absent" ? undefined : selected === "different" ? mockOther : mockAccount;
-    expect(renderMint()).toContain("Confirm sponsored mint");
-    expect(renderMint()).toContain("may need native SYS at the receiving address");
-    expect(renderMint()).not.toContain("Mint with recipient wallet");
-    const screen = Mint(props) as React.ReactElement<any>;
-    const button = React.Children.toArray(screen.props.children).find(child =>
-      React.isValidElement<any>(child) && child.props.children === "Confirm sponsored mint") as React.ReactElement<any>;
-    button.props.onClick();
-    expect(mockMutate).toHaveBeenCalledWith({ transactionHash: mockSource, funding: "sponsor" }, { onSuccess: expect.any(Function) });
-    jest.mocked(requestSponsoredUtxo).mockResolvedValue({ sponsored: true, status: "success", txid: mockTxid });
-    await expect(run("sponsor")).resolves.toBe(mockTxid);
-    expect(verifyTransferSigningIntent).toHaveBeenCalledWith(mockTransfer);
-    expect(requestSponsoredUtxo).toHaveBeenCalledWith(mockTransfer.id, "mint");
-    expect(mockMint).not.toHaveBeenCalled(); expect(mockSend).not.toHaveBeenCalled();
+    const html = renderMint();
+    expect(html).toContain("cannot create a mint for a legacy deposit");
+    expect(html).toContain("Recover an already confirmed mint");
+    expect(html).not.toContain("Confirm sponsored mint");
+    expect(html).not.toContain("Mint with recipient wallet");
+    for (const funding of ["wallet", "sponsor"] as const) {
+      await expect(run(funding)).rejects.toThrow("cannot create a mint for a legacy deposit");
+    }
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(requestSponsoredUtxo).not.toHaveBeenCalled();
   });
 
-  it("only offers self-funding after a definitive decline and requires the recipient account", async () => {
-    jest.mocked(requestSponsoredUtxo).mockResolvedValue({ sponsored: false, reason: "No sponsor funds" });
-    try { await run("sponsor"); } catch (error) { mockError = error; }
+  it("offers only the recipient wallet for Frame mints even with the sponsorship flag", async () => {
+    authorizeFrame();
     expect(renderMint()).toContain("Connect Pali Wallet");
     mockSelected = mockOther;
     expect(renderMint()).toContain("Switch Account");
     expect(renderMint()).not.toContain("Mint with recipient wallet");
-    expect(mockMint).not.toHaveBeenCalled(); expect(mockSend).not.toHaveBeenCalled();
     mockSelected = mockAccount;
     expect(renderMint()).toContain("Mint with recipient wallet");
-    mockMint.mockResolvedValue({ psbt: "proof-psbt", assets: [] });
-    mockExport.mockResolvedValue({ psbt: "prepared-mint" });
-    mockSend.mockResolvedValue({ tx: mockTxid });
-    await expect(run("wallet")).resolves.toBe(mockTxid);
-    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ ethtxid: mockSource }),
-      expect.anything(), null, mockAccount, expect.anything(), mockAccount);
-    expect(mockSend).toHaveBeenCalledWith({ psbt: "prepared-mint" }, mockAccount);
+    expect(renderMint()).not.toContain("Confirm sponsored mint");
+    await expect(run("sponsor")).rejects.toThrow("Pali wallet funding");
+    expect(requestSponsoredUtxo).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
   });
 
   it("points an underfunded Frame mint back to its recipient without repeating the deposit", () => {
     mockEnabled = false;
     mockFunding = "wallet";
-    mockTransfer.paymentCommitment = mockCommitment;
+    authorizeFrame();
     mockError = new Error("INSUFFICIENT_FUNDS");
     const html = renderMint();
     expect(html).toContain("Add native SYS to the receiving address " + mockAccount);
@@ -129,18 +122,23 @@ describe("external recipient SYSX mint", () => {
     expect(renderMint()).not.toContain("Add native SYS");
     mockError = new Error("INSUFFICIENT_FUNDS");
     delete mockTransfer.paymentCommitment;
-    expect(renderMint()).not.toContain("Do not deposit again");
+    expect(renderMint()).not.toContain("Add native SYS to the receiving address");
   });
 
-  it("requires Frame proof support and the exact payment commitment for a wallet-funded return", async () => {
+  function authorizeFrame() {
     mockTransfer.paymentCommitment = mockCommitment;
     mockFrame = true;
-    mockSelected = mockAccount;
     const paymentStatus = { ...bridgeStatus.backend, chain: "main", p2mr: { ...bridgeStatus.backend.p2mr,
       bridgeRequiresP2MR: true, shrincsPaymentActive: true, nextBlockHeight: 101, paymentSignatureSuite: "shrincs-sha256-v1" } };
     jest.mocked(verifyTransferSigningIntent).mockResolvedValue({
       ...mockTransfer, mintSourceHash: mockSource, frame: mockPins, paymentStatus,
     } as any);
+    return paymentStatus;
+  }
+
+  it("requires Frame proof support and the exact payment commitment for a wallet-funded return", async () => {
+    mockSelected = mockAccount;
+    const paymentStatus = authorizeFrame();
     if (sdkVersion === "2.1.1") {
       await expect(run("wallet")).rejects.toThrow("Frame deposits require");
       expect(mockMint).not.toHaveBeenCalled();
@@ -179,25 +177,28 @@ describe("external recipient SYSX mint", () => {
     }
   );
 
-  it("shares the wallet reservation and acknowledged mint with sponsor retries even without onSuccess", async () => {
+  it("shares the Frame wallet reservation and acknowledged mint across retries even without onSuccess", async () => {
+    authorizeFrame();
+    mockSelected = mockAccount;
     mockMint.mockResolvedValue({ psbt: "proof-psbt", assets: [] });
     mockExport.mockResolvedValue({ psbt: "prepared-mint" });
     mockSend.mockResolvedValue({ tx: mockTxid });
     const first = run("wallet");
-    await expect(run("sponsor")).rejects.toThrow("already in progress");
+    await expect(run("wallet")).rejects.toThrow("already in progress");
     await expect(first).resolves.toBe(mockTxid);
-    await expect(run("sponsor")).resolves.toBe(mockTxid);
+    await expect(run("wallet")).resolves.toBe(mockTxid);
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(requestSponsoredUtxo).not.toHaveBeenCalled();
     jest.mocked(verifyTransferSigningIntent).mockResolvedValueOnce({ ...mockTransfer, mintSourceHash: "0x" + "ff".repeat(32) } as any);
     await expect(run("wallet")).rejects.toThrow("Mint source changed");
   });
 
-  it("reuses a sponsored mint acknowledgement before building a recipient-funded mint", async () => {
-    jest.mocked(requestSponsoredUtxo).mockResolvedValue({ sponsored: true, status: "success", txid: mockTxid });
-    await expect(run("sponsor")).resolves.toBe(mockTxid);
+  it("keeps a saved legacy mint ready to resume without opening the wallet", async () => {
+    recordNativeConversion(returnConversionId(mockTransfer.id, "mint-sysx"), mockTxid);
+    expect(renderMint()).toContain("Save it to continue");
     await expect(run("wallet")).resolves.toBe(mockTxid);
-    expect(requestSponsoredUtxo).toHaveBeenCalledTimes(1);
+    expect(requestSponsoredUtxo).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
     expect(mockMint).not.toHaveBeenCalled();
   });
 
@@ -228,12 +229,16 @@ describe("external recipient SYSX mint", () => {
     }
   );
 
-  it("stops wallet dispatch when the mint crosses the cutoff during proof construction", async () => {
-    const legacy = { ...mockTransfer, paymentCommitment: undefined, mintSourceHash: undefined };
-    jest.mocked(verifyTransferSigningIntent).mockResolvedValueOnce(legacy as any)
-      .mockRejectedValueOnce(new TransferSigningIntentError("Legacy SYSX mints closed", 422));
-    mockMint.mockResolvedValue({ psbt: "prepared-before-activation", assets: [] });
-    await expect(run("wallet")).rejects.toThrow("Legacy SYSX mints closed");
+  it("stops wallet dispatch when the authorized Frame mint changes during proof construction", async () => {
+    const paymentStatus = authorizeFrame();
+    mockSelected = mockAccount;
+    jest.mocked(verifyTransferSigningIntent).mockResolvedValueOnce({
+      ...mockTransfer, mintSourceHash: mockSource, frame: mockPins, paymentStatus,
+    } as any).mockRejectedValueOnce(new TransferSigningIntentError("Frame mint changed", 422));
+    mockMint.mockResolvedValue({ psbt: "prepared", assets: [] });
+    mockExport.mockResolvedValue({ psbt: "prepared-mint" });
+    await expect(run("wallet")).rejects.toThrow("Frame mint changed");
+    expect(mockMint).toHaveBeenCalledTimes(1);
     expect(mockSend).not.toHaveBeenCalled();
   });
 
@@ -287,6 +292,7 @@ describe("external recipient SYSX mint", () => {
   });
 
   it("keeps the self-funded path behind the wallet gate when sponsorship is disabled", () => {
+    authorizeFrame();
     mockEnabled = false;
     expect(renderMint()).toContain("Connect Pali Wallet");
     expect(renderMint()).not.toContain("Confirm sponsored mint");
@@ -294,14 +300,16 @@ describe("external recipient SYSX mint", () => {
     expect(renderMint()).toContain("Mint with recipient wallet");
   });
 
-  it("keeps an uncertain sponsor request retryable without offering a second funded mint", async () => {
-    jest.mocked(requestSponsoredUtxo).mockRejectedValue(new Error("RPC unavailable"));
-    try { await run("sponsor"); } catch (error) { mockError = error; }
+  it("leaves legacy recovery retryable after a lookup error without offering a new mint", async () => {
+    jest.mocked(requestSponsoredUtxo).mockRejectedValueOnce(new Error("RPC unavailable"));
+    try { await run("recovery"); } catch (error) { mockError = error; }
     mockSelected = mockAccount;
-    expect(renderMint()).toContain("Retry sponsored mint");
+    expect(renderMint()).toContain("Check confirmed mint");
+    expect(renderMint()).toContain("RPC unavailable");
     expect(renderMint()).not.toContain("Mint with recipient wallet");
     expect(mockSend).not.toHaveBeenCalled();
   });
+
 
   it("reads confirmation without Pali and still gates the following SYSX spend", () => {
     mockTransfer.logs.push({ status: ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX, payload: { data: { tx: mockTxid } } } as any);

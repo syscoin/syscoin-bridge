@@ -1,4 +1,4 @@
-import { verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
+import { LEGACY_MINT_CLOSED } from "utils/bridge-payment";
 import { Dispatch } from "react";
 import { TransactionReceipt } from "web3-core";
 import { SYSX_ASSET_GUID } from "../constants";
@@ -7,7 +7,6 @@ import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer } from "../types";
 import { syscoin, utils } from "syscoinjs-lib";
 import { SendUtxoTransaction } from "@contexts/ConnectedWallet/Provider";
 import burnSysx from "./burnSysx";
-import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import { assertMatchingPaymentAddress } from "utils/utxo-account";
 import { captureException } from "@sentry/nextjs";
 
@@ -61,77 +60,6 @@ const confirmFreezeAndBurnSys = async (
     );
     return Promise.reject(error);
   }
-};
-
-const mintSysx = async (
-  transfer: ITransfer,
-  syscoinInstance: syscoin,
-  dispatch: Dispatch<TransferActions>,
-  sendUtxoTransaction: SendUtxoTransaction
-) => {
-  const freezeBurnConfirmationLog = transfer.logs.find(
-    (log) => log.status === "confirm-freeze-burn-sys"
-  );
-  if (!freezeBurnConfirmationLog) {
-    return;
-  }
-  const receipt = freezeBurnConfirmationLog.payload.data as TransactionReceipt;
-  const intent = await verifyTransferSigningIntent(transfer);
-  if (intent.frame || intent.paymentCommitment) throw new Error("Use the Frame bridge to mint a P2MR deposit.");
-  if (intent.mintSourceHash && intent.mintSourceHash !== receipt.transactionHash.toLowerCase()) {
-    throw new Error("Mint source changed. Refresh the transfer.");
-  }
-
-  const feeRate = new utils.BN(10);
-  const txOpts = { rbf: true };
-  // web3 URL + ID and nevm burn txid
-  const assetOpts = {
-    web3url: process.env.NEXT_PUBLIC_NEVM_RPC_URL || "https://rpc.syscoin.org",
-    ethtxid: receipt.transactionHash,
-  };
-  // will be auto filled based on ethtxid eth-proof
-  const assetMap = null;
-  console.log("assetAllocationMint", {
-    assetOpts,
-    txOpts,
-    assetMap,
-    utxoAddress: transfer.utxoAddress,
-    feeRate,
-    fundingAccount: transfer.utxoXpub,
-  });
-  const res = await syscoinInstance.assetAllocationMint(
-    assetOpts,
-    txOpts,
-    assetMap,
-    transfer.utxoAddress,
-    feeRate,
-    transfer.utxoXpub
-  );
-  if (!res) {
-    dispatch(
-      addLog(
-        ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX,
-        "Unable to mint SYSX: insufficient SYS for fees",
-        res
-      )
-    );
-    return Promise.reject(
-      new Error("Unable to mint SYSX: insufficient SYS for fees")
-    );
-  }
-  console.log("assetAllocationMint received", {
-    res,
-  });
-  const transaction = await exportPsbtWithPrevouts(res.psbt, res.assets);
-  await verifyTransferSigningIntent(intent);
-  const mintSysxTransactionReceipt = await sendUtxoTransaction(transaction, intent.utxoXpub);
-  dispatch(
-    addLog(
-      ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX,
-      "Mint SYSX",
-      mintSysxTransactionReceipt
-    )
-  );
 };
 
 const burnSysxToSys = async (
@@ -195,7 +123,7 @@ const runWithNevmToSysStateMachine = async (
       return confirmFreezeAndBurnSys(transfer, confirmTransaction, dispatch);
     }
     case "mint-sysx": {
-      return mintSysx(transfer, syscoinInstance, dispatch, sendUtxoTransaction);
+      throw new Error(transfer.paymentCommitment ? "Use the Frame bridge to mint a P2MR deposit." : LEGACY_MINT_CLOSED);
     }
 
     case "confirm-mint-sysx": {

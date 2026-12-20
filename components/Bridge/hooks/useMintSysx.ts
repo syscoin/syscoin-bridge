@@ -1,5 +1,6 @@
+import { hasFrameProofSupport } from "utils/frame-sdk";
 import { getFramePins, sameFramePins } from "utils/frame-mode";
-import { paymentProofOptions } from "utils/bridge-payment";
+import { LEGACY_MINT_CLOSED, paymentProofOptions } from "utils/bridge-payment";
 import { ITransfer } from "@contexts/Transfer/types";
 import { useMutation } from "react-query";
 import { utils } from "syscoinjs-lib";
@@ -11,32 +12,20 @@ import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
 import { submitReturnConversion } from "../pending-native-conversion";
 import { type TransferSigningIntent, returnPaymentStatus, TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
-export class MintSponsorUnavailable extends Error {
-  constructor(reason: string) {
-    super(reason);
-    Object.setPrototypeOf(this, MintSponsorUnavailable.prototype);
-  }
-}
-
 export const useMintSysx = (transfer: ITransfer) => {
   const syscoinInstance = useSyscoin();
   const { constants } = useConstants();
   const wallet = usePaliWalletV2();
-  const mint = (intent: TransferSigningIntent, transactionHash: string, funding: "wallet" | "sponsor") =>
+  const mint = (intent: TransferSigningIntent, transactionHash: string, funding: "wallet") =>
     async (pending: () => string | undefined) => {
       if (!sameFramePins(getFramePins(constants), intent.frame)) throw new Error("The bridge signing mode changed. Reload and reconnect.");
-      if (intent.paymentCommitment && !intent.frame) throw new Error("P2MR mints require a verified Frame deposit.");
-      if (intent.frame && (funding !== "wallet" || typeof utils.buildFrameEthProof !== "function" ||
-          !constants?.rpc.nevm || !intent.paymentCommitment || intent.mintSourceHash !== transactionHash.toLowerCase())) {
+      if (!intent.frame) throw new Error(intent.paymentCommitment
+        ? "P2MR mints require a verified Frame deposit."
+        : LEGACY_MINT_CLOSED);
+      if (funding !== "wallet" || !hasFrameProofSupport() ||
+          !constants?.rpc.nevm || !intent.paymentCommitment || intent.mintSourceHash !== transactionHash.toLowerCase()) {
         throw new Error("Frame deposits require a verified mint source and Pali wallet funding.");
       }
-      if (funding === "sponsor") {
-        const sponsored = await requestSponsoredUtxo(transfer.id, "mint");
-        if (!sponsored.sponsored) throw new MintSponsorUnavailable(sponsored.reason);
-        if (!sponsored.txid) throw new Error("A sponsored SYSX mint is already in progress");
-        return sponsored.txid;
-      }
-
       if (!intent.utxoXpub) {
         throw new Error("UTXO account information is missing");
       }
@@ -44,17 +33,16 @@ export const useMintSysx = (transfer: ITransfer) => {
       const status = returnPaymentStatus(intent, wallet, syscoinInstance.network);
       const txOpts = { rbf: true, ...(status && { shrincsPayment: { status, addresses: [intent.utxoXpub] } }) };
       const assetOpts = {
-        web3url: constants?.rpc.nevm ?? "https://rpc.syscoin.org",
+        web3url: constants.rpc.nevm,
         ethtxid: transactionHash,
-        ...(intent.frame && { frameDepositsOnly: true }),
+        frameDepositsOnly: true,
         ...paymentProofOptions(intent),
       };
-      const assetMap = intent.frame ? undefined : null;
 
       const res = await syscoinInstance.assetAllocationMint(
         assetOpts,
         txOpts,
-        assetMap,
+        undefined,
         intent.utxoAddress,
         feeRate,
         intent.utxoXpub
@@ -78,7 +66,7 @@ export const useMintSysx = (transfer: ITransfer) => {
 
   return useMutation(
     ["mintSysx", transfer.id],
-    async ({ transactionHash, funding, txid }: { transactionHash: string; funding: "sponsor" | "wallet" | "recovery"; txid?: string }) => {
+    async ({ transactionHash, funding, txid }: { transactionHash: string; funding: "wallet" | "recovery"; txid?: string }) => {
       const recover = async () => {
         const result = await requestSponsoredUtxo(transfer.id, "recover-mint", undefined, txid);
         return result.txid && /^[0-9a-f]{64}$/.test(result.txid) ? result.txid : undefined;

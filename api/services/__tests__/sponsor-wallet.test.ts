@@ -1344,68 +1344,31 @@ describe("SponsorWalletService", () => {
       );
     });
 
-    it("reserves the direct deposit transaction and builds its mint", async () => {
-      const sourceKey = "0xfreeze";
+    it.each([null, { transaction: {}, sourceTxHash: "0xfreeze" }])(
+      "refuses a new legacy mint before reserving sponsor funds (%p)", async existing => {
+        const service = new SponsorWalletService() as any;
+        jest.spyOn(require("../bridge-activation"), "checkBridgeMintPayout").mockResolvedValue({});
+        jest.spyOn(service, "getExistingUtxoSponsorship").mockResolvedValue(existing);
+        const claim = jest.spyOn(service, "claimUtxoSponsorPlaceholder");
+        const reserve = jest.spyOn(service, "reserveSponsorUtxo");
+        const config = jest.spyOn(service, "getUtxoSponsorConfig");
+        await expect(service.sponsorUtxoMint(transfer, "0xfreeze")).rejects.toMatchObject({
+          statusCode: 422, message: expect.stringContaining("legacy deposit"),
+        });
+        expect(service.getExistingUtxoSponsorship).toHaveBeenCalledWith(transfer.id, "mint-sysx", "0xfreeze");
+        expect(claim).not.toHaveBeenCalled();
+        expect(reserve).not.toHaveBeenCalled();
+        expect(config).not.toHaveBeenCalled();
+      }
+    );
+
+    it("will not resume a saved sponsored mint for a different deposit", async () => {
       const service = new SponsorWalletService() as any;
-      const placeholder = {
-        _id: "placeholder-id",
-        sourceTxHash: sourceKey,
-        reservationOwner: "owner",
-        reservationExpiresAt: new Date(Date.now() + 60_000),
-        transaction: {},
-      };
-      const signed = { txid: "mint-txid", rawTransaction: "00" };
       jest.spyOn(require("../bridge-activation"), "checkBridgeMintPayout").mockResolvedValue({});
-      const order: string[] = [];
-
-      jest.spyOn(service, "getUtxoSponsorConfig").mockReturnValue({
-        sponsorAddress: "sys1sponsor",
-        sponsorWif: "sponsor-wif",
-      });
-      jest
-        .spyOn(service, "getExistingUtxoSponsorship")
-        .mockResolvedValue(null);
-      jest
-        .spyOn(service, "claimUtxoSponsorPlaceholder")
-        .mockResolvedValue(placeholder);
-      jest.spyOn(service, "reserveSponsorUtxo").mockResolvedValue({
-        key: "sponsor-txid:0",
-        utxo: { txid: "sponsor-txid", vout: 0, value: "10000" },
-      });
-      jest
-        .spyOn(service, "prepareSponsoredMint")
-        .mockResolvedValue({ psbt: {} });
-      jest.spyOn(service, "signPreparedUtxo").mockResolvedValue(signed);
-      const begin = jest
-        .spyOn(service, "beginUtxoSponsorBroadcast")
-        .mockImplementation(async () => {
-          order.push("persist");
-          return placeholder;
-        });
-      const lock = jest
-        .spyOn(service, "markSponsorUtxoBroadcasting")
-        .mockImplementation(async () => {
-          order.push("lock");
-        });
-      jest.spyOn(service, "broadcastPreparedUtxo").mockResolvedValue(undefined);
-      jest.spyOn(service, "markSponsorUtxoSpent").mockResolvedValue(undefined);
-      jest
-        .spyOn(service, "recordUtxoSponsorSubmission")
-        .mockResolvedValue(placeholder);
-
-      await service.sponsorUtxoMint(transfer, sourceKey);
-      expect(service.getExistingUtxoSponsorship).toHaveBeenCalledWith(transfer.id, "mint-sysx", sourceKey);
-      expect(service.prepareSponsoredMint).toHaveBeenCalledWith(
-        transfer, sourceKey, { address: "sys1sponsor", compressed: false }, expect.anything()
-      );
-
-      expect(order).toEqual(["persist", "lock"]);
-      expect(begin).toHaveBeenCalledWith(
-        placeholder,
-        signed,
-        "sponsor-txid:0"
-      );
-      expect(lock).toHaveBeenCalledWith(placeholder);
+      jest.spyOn(service, "getExistingUtxoSponsorship").mockResolvedValue({ sourceTxHash: "0xother", transaction: { hash: "mint-txid" } });
+      const recover = jest.spyOn(service, "recoverUtxoSponsorBroadcast");
+      await expect(service.sponsorUtxoMint(transfer, "0xfreeze")).rejects.toThrow("different deposit");
+      expect(recover).not.toHaveBeenCalled();
     });
 
     it("uses a compare-and-set claim to keep two signed submissions from sharing the preparation lease", async () => {

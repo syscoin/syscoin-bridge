@@ -6,8 +6,10 @@ import {
   TransferStatus,
 } from "@contexts/Transfer/types";
 
-import { useFeatureFlags } from "../hooks/useFeatureFlags";
-import { MintSponsorUnavailable, useMintSysx } from "../hooks/useMintSysx";
+import { hasFrameProofSupport } from "utils/frame-sdk";
+import { useConstants } from "@contexts/useConstants";
+import { LEGACY_MINT_CLOSED } from "utils/bridge-payment";
+import { useMintSysx } from "../hooks/useMintSysx";
 import { TransactionReceipt } from "web3-core";
 
 const isError = (error: unknown): error is Error => {
@@ -20,8 +22,8 @@ type Props = {
 
 const MintSysx: React.FC<Props> = ({ successStatus }) => {
   const { transfer, save: onSignatureSuccess, resume } = useSysxSubmission(ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX, successStatus);
-  const { isEnabled } = useFeatureFlags();
-  const sponsorEnabled = isEnabled("foundationFundingAvailable");
+  const { constants } = useConstants();
+  const canMint = Boolean(transfer.paymentCommitment && constants?.frameDepositsOnly && hasFrameProofSupport());
 
   const freezeBurnConfirmationLog = transfer.logs.find(
     (log) => log.status === "confirm-freeze-burn-sys"
@@ -45,7 +47,7 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
     );
   }
 
-  const submit = (funding: "wallet" | "sponsor" | "recovery", txid?: string) => {
+  const submit = (funding: "wallet" | "recovery", txid?: string) => {
     if (!transactionReceipt) {
       return;
     }
@@ -69,21 +71,16 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
       </Button>
     </UTXOStepWrapper>
   );
-  const sponsorAction = (
-    <Button color="primary" variant="contained" onClick={() => submit("sponsor")}>
-      {isSignError ? "Retry sponsored mint" : "Confirm sponsored mint"}
-    </Button>
-  );
-
   return (
     <Box>
       <Typography variant="body2" sx={{ mb: 1 }}>Mint SYSX</Typography>
       <Typography variant="h6" sx={{ mb: 2 }}>{transfer.amount} SYSX</Typography>
-      {sponsorEnabled && !resume && (
-        <Typography variant="body2" sx={{ mb: 2 }}>
-          A sponsored mint leaves one more step. The recipient still needs Pali to convert SYSX to SYS
-          and may need native SYS at the receiving address for that fee.
-        </Typography>
+      {!resume && !canMint && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          {transfer.paymentCommitment
+            ? "Frame minting is unavailable. Check the original transfer with bridge support before retrying."
+            : LEGACY_MINT_CLOSED}
+        </Alert>
       )}
       {isSignError && (
         <Alert severity="error" sx={{ mb: 1, overflowWrap: "anywhere" }}>
@@ -106,8 +103,7 @@ const MintSysx: React.FC<Props> = ({ successStatus }) => {
         </form>
       </details>
       {resume}
-      {!resume && sponsorEnabled && sponsorAction}
-      {!resume && (!sponsorEnabled || signError instanceof MintSponsorUnavailable || lastSubmission?.funding === "wallet") && walletAction}
+      {!resume && canMint && walletAction}
     </Box>
   );
 };

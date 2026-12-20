@@ -287,7 +287,7 @@ describe("mixed-owner sponsored PSBT signing", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it.each([true, false, "mismatch", "invalid"] as const)("sizes both sponsor paths from the configured P2PKH key (%s)", async mode => {
+  it.each([true, false, "mismatch", "invalid"] as const)("sizes only sponsored burns from the configured P2PKH key (%s)", async mode => {
     const key = ECPair.fromPrivateKey(new Uint8Array(32).fill(2), { network, compressed: mode !== false });
     const pubkey = mode === "mismatch" ? ECPair.fromPrivateKey(new Uint8Array(32).fill(3)).publicKey : key.publicKey;
     const address = syscoinUtils.bitcoinjs.payments.p2pkh({ pubkey, network }).address;
@@ -308,11 +308,10 @@ describe("mixed-owner sponsored PSBT signing", () => {
     const stop = new Error("stop before proof lookup or signing");
     const mint = jest.spyOn(syscoin.prototype, "assetAllocationMint").mockRejectedValue(stop);
     const burn = jest.spyOn(syscoin.prototype, "assetAllocationBurn").mockRejectedValue(stop);
-    await expect(service.sponsorUtxoMint(transfer, "source")).rejects.toBe(stop);
+    await expect(service.sponsorUtxoMint(transfer, "source")).rejects.toThrow("legacy deposit");
+    expect(mint).not.toHaveBeenCalled();
     await expect(service.prepareSponsoredUtxoBurn(transfer)).rejects.toBe(stop);
-    for (const builder of [mint, burn]) {
-      expect(builder.mock.calls[0][1]).toEqual({ rbf: true, p2pkhFunding: { address, compressed: mode === true } });
-    }
+    expect(burn.mock.calls[0][1]).toEqual({ rbf: true, p2pkhFunding: { address, compressed: mode === true } });
   });
 
   it("preserves Pali's finalized user input and signs the sponsor input", async () => {

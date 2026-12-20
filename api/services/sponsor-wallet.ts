@@ -3,7 +3,7 @@ import burnSysx from "@contexts/Transfer/functions/burnSysx";
 import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
 import { reconcileWalletFundedBurn } from "./wallet-burn-recovery";
 import { findWalletBurnSpend } from "./wallet-burn-spend";
-import { paymentProofOptions } from "utils/bridge-payment";
+import { LEGACY_MINT_CLOSED } from "utils/bridge-payment";
 import { ETH_TO_SYS_TRANSFER_STATUS, ITransfer } from "@contexts/Transfer/types";
 import { verifyConfirmedTransferMint } from "./transfer-progress";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
@@ -385,18 +385,14 @@ export class SponsorWalletService {
       }
       throw error;
     }
-    const { sponsorAddress, sponsorWif } = this.getUtxoSponsorConfig();
     const existing = await this.getExistingUtxoSponsorship(
       transfer.id,
       UTXO_MINT_ACTION,
       transactionHash
     );
-    const checkSource = (row?: ISponsorWalletTransaction | null) => {
-      if (row?.sourceTxHash && row.sourceTxHash.toLowerCase() !== transactionHash.toLowerCase()) {
-        throw new SponsorNonceRecoveryError("Saved mint sponsorship belongs to a different deposit transaction");
-      }
-    };
-    checkSource(existing);
+    if (existing?.sourceTxHash && existing.sourceTxHash.toLowerCase() !== transactionHash.toLowerCase()) {
+      throw new SponsorNonceRecoveryError("Saved mint sponsorship belongs to a different deposit transaction");
+    }
     if (existing?.transaction?.hash) {
       const confirmed = await this.recoverUtxoSponsorBroadcast(existing, transfer);
       return {
@@ -406,55 +402,11 @@ export class SponsorWalletService {
       };
     }
 
-    const placeholder = await this.claimUtxoSponsorPlaceholder(
-      transfer.id,
-      UTXO_MINT_ACTION,
-      sponsorAddress,
-      transactionHash,
-      existing
-    );
-    checkSource(placeholder);
-    if (placeholder.transaction?.hash) {
-      const confirmed = await this.recoverUtxoSponsorBroadcast(placeholder, transfer);
-      return {
-        sponsored: true,
-        status: confirmed ? "success" : "pending",
-        txid: placeholder.transaction.hash,
-      };
-    }
-    let reservation: { key: string; utxo: SponsorUtxo } | undefined;
-    let broadcastStarted = false;
-    try {
-      reservation = await this.reserveSponsorUtxo(
-        sponsorAddress,
-        placeholder
-      );
-      const prepared = await this.prepareSponsoredMint(
-        transfer,
-        transactionHash,
-        sponsorFunding(sponsorAddress, sponsorWif),
-        reservation.utxo
-      );
-      const signed = await this.signPreparedUtxo(prepared.psbt, sponsorWif);
-      const broadcasting = await this.beginUtxoSponsorBroadcast(
-        placeholder,
-        signed,
-        reservation.key
-      );
-      broadcastStarted = true;
-      await this.markSponsorUtxoBroadcasting(broadcasting);
-      await this.finishUtxoSponsorBroadcast(broadcasting, transfer);
-      return { sponsored: true, status: "pending", txid: signed.txid };
-    } catch (error) {
-      if (!broadcastStarted) {
-        await this.failSponsorReservation(placeholder);
-      }
-      throw error;
-    } finally {
-      if (reservation && !broadcastStarted) {
-        await this.releaseSponsorUtxoReservation(reservation.key, placeholder);
-      }
-    }
+    // The bundled SDK only builds Frame proofs. Keep existing signed jobs
+    // recoverable without reserving funds or creating a new legacy claim.
+    throw new BridgeActivationError(422, transfer.paymentCommitment
+      ? "Frame mints require the recipient wallet."
+      : LEGACY_MINT_CLOSED);
   }
 
   public async prepareSponsoredUtxoBurn(
@@ -934,51 +886,6 @@ export class SponsorWalletService {
       throw new SponsorshipInProgressError();
     }
     return result.transaction;
-  }
-
-  private async prepareSponsoredMint(
-    transfer: ITransfer,
-    sourceTxHash: string,
-    p2pkhFunding: ReturnType<typeof sponsorFunding>,
-    sponsorUtxo: SponsorUtxo
-  ) {
-    const sponsorAddress = p2pkhFunding.address;
-    const syscoinInstance = new syscoin(
-      null,
-      getUtxoBlockbookUrl(),
-      getUtxoNetwork()
-    );
-    let result;
-    try {
-      result = await syscoinInstance.assetAllocationMint(
-        {
-          web3url:
-            process.env.NEVM_RPC_URL ??
-            process.env.NEXT_PUBLIC_NEVM_RPC_URL ??
-            "https://rpc.syscoin.org",
-          ethtxid: sourceTxHash,
-          ...paymentProofOptions(transfer),
-        },
-        { rbf: true, p2pkhFunding },
-        null,
-        sponsorAddress,
-        new syscoinUtils.BN(DEFAULT_UTXO_FEE_RATE),
-        sponsorAddress,
-        {
-          utxos: [{ ...sponsorUtxo, address: sponsorAddress }],
-          assets: [],
-        }
-      );
-    } catch (error) {
-      if (isInsufficientFundsError(error)) {
-        throw new SponsorUnavailableError("UTXO sponsor has insufficient funds");
-      }
-      throw error;
-    }
-    if (!result?.psbt) {
-      throw new SponsorUnavailableError("Unable to fund sponsored mint");
-    }
-    return { syscoinInstance, psbt: result.psbt };
   }
 
   private async buildSponsoredBurn(

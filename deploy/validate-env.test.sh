@@ -6,6 +6,11 @@ validator="$script_dir/validate-env.sh"
 test_dir=$(mktemp -d)
 trap 'rm -rf "$test_dir"' EXIT
 
+example="$script_dir/../.env.example"
+grep -qx 'IS_TESTNET=true' "$example"
+grep -qx 'CHAIN_ID=0x1644' "$example"
+grep -Eq '^UTXO_CORE_RPC_URL=http://[^/]+:18370/$' "$example"
+
 cat > "$test_dir/valid.env" <<'EOF'
 MONGO_ROOT_USER=user
 MONGO_ROOT_PASSWORD=password
