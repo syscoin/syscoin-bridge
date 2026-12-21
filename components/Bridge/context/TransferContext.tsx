@@ -22,7 +22,7 @@ import {
 } from "utils/transfer-write-token";
 import { acknowledgeFreezeBurn } from "../pending-freeze-burn";
 import { PendingBurnRecovery } from "../Steps/WalletBurnRecovery";
-import { clearPendingNativeConversion, nativeConversionState, readPendingNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
+import { clearPendingNativeConversion, nativeConversionState, pendingConversionId, sysxSubmissionId } from "../pending-native-conversion";
 import {
   requestTransferCreationAuthorization,
   TransferCreationAuthorization,
@@ -263,10 +263,10 @@ export const TransferContextProvider: React.FC<
               }`}
           {isSaveError && !isSaving && recoveryId && transfer?.type === "sys-to-nevm" &&
             transfer.status === "burn-sysx" && typeof pendingBurn === "string" &&
-            readPendingNativeConversion(recoveryId)?.tx === pendingBurn && (
+            pendingConversionId(recoveryId) === pendingBurn && (
             <PendingBurnRecovery key={pendingBurn} transfer={transfer} txid={pendingBurn}
               onRecovered={() => {
-                if (readPendingNativeConversion(recoveryId)?.tx === pendingBurn) saveTransfer(unsavedTransfer);
+                if (pendingConversionId(recoveryId) === pendingBurn) saveTransfer(unsavedTransfer);
               }} />
           )}
           {isSaveError && !isSaving && recoveryId && nativeConversionState(recoveryId) === "review" && (

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";
 import {
   clearPendingNativeConversion, confirmNoConversionSent, nativeConversionState, readPendingNativeConversion,
-  recordNativeConversion, recoverSavedBurn, sysxSubmissionId, submitNativeConversion,
+  recordNativeConversion, recoverNativeConversion, recoverSavedBurn, sysxSubmissionId, submitNativeConversion,
 } from "../pending-native-conversion";
 import BurnSys from "./BurnSys";
 import BurnSysx from "./BurnSysx";
@@ -165,4 +165,58 @@ it("serializes explicit recovery across tabs and never clears a receipt while sa
   } finally {
     clearPendingNativeConversion(key, tx);
   }
+});
+
+it("keeps a pasted burn editable across reload without treating it as a wallet broadcast", async () => {
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+  }}});
+  const id = "manual-reload";
+  const key = sysxSubmissionId(id, "burn-sysx");
+  mockTransfer = { id, type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX,
+    utxoAddress: "source", nevmAddress: "0x" + "11".repeat(20), amount: "0.1", logs: [],
+    version: "v2", createdAt: 1, agreedToTerms: true };
+  const reconcile = jest.fn(async () => {});
+  recoverNativeConversion(key, "  " + tx.toUpperCase() + "  ", mockSave);
+  expect(mockSave).toHaveBeenCalledWith(tx);
+  const html = renderToStaticMarkup(React.createElement(BurnSysx, {
+    successStatus: SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYSX,
+  }));
+  expect(html).toContain(tx);
+  expect(html).toContain("Verify and save");
+  expect(mockSign).not.toHaveBeenCalled();
+  jest.resetModules();
+  const reopened = await import("../pending-native-conversion");
+  expect(reopened.nativeConversionState(key)).toBe("review");
+  expect(reopened.readPendingNativeConversion(key)).toBeNull();
+  await expect(reopened.submitNativeConversion(key, async () => tx, "burn-sysx")).rejects.toThrow("Check Pali");
+  await expect(reopened.recoverSavedBurn("unrelated", tx, reconcile)).rejects.toThrow("changed");
+  await reopened.recoverSavedBurn(id, tx, reconcile);
+  const corrected = "cd".repeat(32);
+  reopened.recoverNativeConversion(key, corrected, mockSave);
+  clearPendingNativeConversion(key, tx);
+  await expect(recoverSavedBurn(id, tx, reconcile)).rejects.toThrow("changed");
+  await recoverSavedBurn(id, corrected, reconcile);
+  reopened.clearPendingNativeConversion(key, corrected);
+  await expect(recoverSavedBurn(id, corrected, reconcile)).rejects.toThrow("changed");
+  expect(reopened.nativeConversionState(key)).toBe("ready");
+  expect(reconcile).toHaveBeenCalledTimes(2);
+  confirmNoConversionSent(key);
+  expect(store.size).toBe(0);
+});
+
+it("supports explicit recovery with storage disabled and forgets a withdrawn candidate", async () => {
+  const id = "manual-no-storage";
+  const key = sysxSubmissionId(id, "burn-sysx");
+  const reconcile = jest.fn(async () => {});
+  recoverNativeConversion(key, "invalid", mockSave);
+  expect(mockSave).not.toHaveBeenCalled();
+  recoverNativeConversion(key, tx, mockSave);
+  await recoverSavedBurn(id, tx, reconcile);
+  confirmNoConversionSent(key);
+  await expect(recoverSavedBurn(id, tx, reconcile)).rejects.toThrow("changed");
+  expect(reconcile).toHaveBeenCalledTimes(1);
 });

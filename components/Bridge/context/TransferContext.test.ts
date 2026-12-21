@@ -610,18 +610,20 @@ describe("transfer save recovery", () => {
     expect(mockClearPending).toHaveBeenCalledWith(sysxSubmissionId(persisted.id, "burn-sysx"), tx);
   });
 
-  it("offers recovery only for the matching unsaved outbound receipt and repeats the exact PATCH", () => {
+  it.each(["wallet", "pasted"])("offers recovery for the matching %s burn ID and repeats the exact PATCH", origin => {
     const tx = "db".repeat(32);
     const id = sysxSubmissionId(persisted.id, "burn-sysx");
     cachedTransfer = { ...persisted, type: "sys-to-nevm", status: "burn-sysx", logs: [] };
     const saved = { ...persisted, type: "sys-to-nevm", status: "confirm-burn-sysx",
       logs: [{ status: "burn-sysx", payload: { data: { tx } } }] };
     mutation = { isError: true, variables: saved, error: new Error("Still waiting") };
-    recordNativeConversion(id, tx);
+    if (origin === "wallet") recordNativeConversion(id, tx);
+    else recoverNativeConversion(id, tx.toUpperCase(), jest.fn());
     try {
       const provider = renderProvider(newTransfer);
       const html = renderToStaticMarkup(provider);
       expect(html).toContain("Recover saved burn");
+      expect(html.includes("Edit transaction ID")).toBe(origin === "pasted");
       expect(html).toContain("Retry save");
       expect(html).not.toContain("Sign and resubmit");
       const action = provider.props.children.props.children.find((e: React.ReactElement<any>) => e?.props?.onRecovered);

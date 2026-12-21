@@ -8,6 +8,8 @@ const storageKey = (id: string) => `bridge-native-conversion-${id}`;
 const submitting = new Set<string>();
 const unconfirmed = new Set<string>();
 const reviewKey = (id: string) => `bridge-review-conversion-${id}`;
+const pastedKey = (id: string) => `bridge-pasted-burn-${id}`;
+const unsavedIds = new Map<string, string>();
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach(listener => listener());
 
@@ -29,16 +31,38 @@ function needsReview(id: string) {
   }
 }
 
-// A disconnected wallet can have sent the transaction even if its reply is
-// discarded. Persist only the need to check Pali, never a retired reply.
-function setReview(id: string, value: boolean) {
+// An ID copied from Activity is editable evidence for the server to check.
+// It must never satisfy the wallet callback or authorize a new burn.
+export function pendingConversionId(id: string): string | undefined {
+  const receipt = readPendingNativeConversion(id);
+  if (receipt) return receipt.tx;
+  if (!id.endsWith(":burn-sysx") || !needsReview(id)) return;
+  const unsaved = unsavedIds.get(id);
+  if (unsaved) return unsaved;
+  try {
+    const pasted = window.localStorage.getItem(pastedKey(id));
+    if (pasted && /^[a-f0-9]{64}$/.test(pasted)) return pasted;
+  } catch {
+    // No readable candidate. The user can still paste the ID again.
+  }
+}
+
+// A disconnected wallet may have sent a transaction. Keep the existing
+// review marker independent of an optional, explicitly entered ID.
+function setReview(id: string, value: boolean, pasted?: string) {
   if (value) unconfirmed.add(id);
   else unconfirmed.delete(id);
+  unsavedIds.delete(id);
   try {
     if (value) window.localStorage.setItem(reviewKey(id), "1");
     else window.localStorage.removeItem(reviewKey(id));
+    if (id.endsWith(":burn-sysx")) {
+      if (pasted) window.localStorage.setItem(pastedKey(id), pasted);
+      else window.localStorage.removeItem(pastedKey(id));
+    }
   } catch {
-    // Keep the guard across remounts even if storage is blocked.
+    // Keep the guard and candidate across remounts if storage is blocked.
+    if (pasted) unsavedIds.set(id, pasted);
   }
   changed();
 }
@@ -55,7 +79,7 @@ export function recoverNativeConversion(id: string, input: string, save: (tx: st
   if (!/^[0-9a-f]{64}$/.test(tx) || (state !== "ready" && state !== "review")) return;
   // Keep signing blocked during verification. Only a server-acknowledged
   // conversion can clear this marker without the user checking Pali.
-  setReview(id, true);
+  setReview(id, true, id.endsWith(":burn-sysx") ? tx : undefined);
   save(tx);
 }
 
@@ -94,7 +118,7 @@ export const recordNativeConversion = (id: string, tx: string): NativeConversion
 
 export const clearPendingNativeConversion = (id: string, tx: string): void => {
   const key = storageKey(id);
-  const receipt = readPendingNativeConversion(id);
+  const pending = pendingConversionId(id);
   if (broadcasts.get(id)?.tx.toLowerCase() === tx.toLowerCase()) broadcasts.delete(id);
   try {
     const stored = JSON.parse(window.localStorage.getItem(key) ?? "null");
@@ -102,7 +126,7 @@ export const clearPendingNativeConversion = (id: string, tx: string): void => {
   } catch {
     // The server has already acknowledged this submission.
   }
-  if (!receipt || receipt.tx.toLowerCase() === tx.toLowerCase()) setReview(id, false);
+  if (!pending || pending.toLowerCase() === tx.toLowerCase()) setReview(id, false);
 };
 
 type SysxStage = "mint-sysx" | "burn-sysx";
@@ -135,7 +159,7 @@ export async function recoverSavedBurn<T>(transferId: string, txid: string, reco
   const id = sysxSubmissionId(transferId, "burn-sysx");
   if (submitting.has(id)) throw new Error("This burn is already being recovered.");
   return withConversionLock(id, true, async () => {
-    if (readPendingNativeConversion(id)?.tx !== txid) {
+    if (pendingConversionId(id) !== txid) {
       throw new Error("The saved burn has changed. Refresh the transfer.");
     }
     return recover();

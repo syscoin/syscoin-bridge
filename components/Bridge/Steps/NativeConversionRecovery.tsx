@@ -6,6 +6,7 @@ import {
   nativeConversionState,
   readPendingNativeConversion,
   recoverNativeConversion,
+  pendingConversionId,
   subscribeNativeConversion,
 } from "../pending-native-conversion";
 
@@ -21,7 +22,7 @@ type Props = {
 export default function NativeConversionRecovery({ id, save, children, preparing }: Props) {
   const { transfer, isSaving } = useTransfer();
   const [editing, setEditing] = useState(false);
-  const [input, setInput] = useState("");
+  const [edited, setInput] = useState<string>();
   const state = useSyncExternalStore(subscribeNativeConversion,
     () => nativeConversionState(id), () => nativeConversionState(id));
   if (transfer.viewOnly) return null;
@@ -49,6 +50,7 @@ export default function NativeConversionRecovery({ id, save, children, preparing
       </Button>
     </>;
   }
+  const input = edited ?? (outboundBurn ? pendingConversionId(id) : undefined) ?? "";
   const tx = input.trim().toLowerCase();
   const valid = /^[0-9a-f]{64}$/.test(tx);
   return <Box>
