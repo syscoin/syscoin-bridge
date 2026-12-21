@@ -330,7 +330,13 @@ any separate frontend promotion (including Vercel) independently.
 4. Dispatch **Build bridge image or promote one backend** from `main` for
    that single network. Review the exact commit before approval. The job
    checks clearance before host access and verifies the image's revision
-   before starting Compose. For manual Compose validation, set `BRIDGE_IMAGE`
+   before starting Compose. The host needs Python 3 and Docker Compose with
+   JSON output. Before running a service, promotion checks the effective
+   service environment, including any `BRIDGE_ENV_FILE` override. Set
+   `CHAIN_ID` and `IS_TESTNET` to `57` and `false` on mainnet or `5700` and
+   `true` on Tanenbaum. The published loopback port must be 3000 or 4000,
+   respectively. If configured, the Frame genesis must match that chain.
+   For manual Compose validation, set `BRIDGE_IMAGE`
    to the approved `ghcr.io/syscoin/syscoin-bridge@sha256:<digest>`.
    Remove the clearance after promotion or if the pause, ledger or candidate
    changes. Leave the bridge closed until the separate activation checks pass.

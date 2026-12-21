@@ -121,7 +121,7 @@ jobs:
           host: ${{ secrets.HETZNER_HOST || secrets.HETZNER_STAGING_HOST }}
           username: ubuntu
           key: ${{ secrets.HETZNER_SSH_KEY }}
-          source: deploy/docker-compose.yaml,deploy/restore-mongo-env.sh,deploy/validate-env.sh
+          source: deploy/docker-compose.yaml,deploy/restore-mongo-env.sh,deploy/validate-env.sh,deploy/validate-target.py
           target: ${{ steps.clearance.outputs.compose_dir }}
           strip_components: 1
           overwrite: true
@@ -131,6 +131,7 @@ jobs:
         env:
           BRIDGE_IMAGE: ${{ steps.clearance.outputs.image }}
           BRIDGE_REVISION: ${{ github.sha }}
+          EXPECTED_TESTNET: ${{ steps.clearance.outputs.expected_testnet }}
           BRIDGE_PORT: ${{ steps.clearance.outputs.bridge_port }}
           COMPOSE_DIR: ${{ steps.clearance.outputs.compose_dir }}
           GHCR_TOKEN: ${{ github.token }}
@@ -139,7 +140,7 @@ jobs:
           host: ${{ secrets.HETZNER_HOST || secrets.HETZNER_STAGING_HOST }}
           username: ubuntu
           key: ${{ secrets.HETZNER_SSH_KEY }}
-          envs: BRIDGE_IMAGE,BRIDGE_REVISION,BRIDGE_PORT,COMPOSE_DIR,GHCR_TOKEN,GHCR_USER
+          envs: BRIDGE_IMAGE,BRIDGE_REVISION,BRIDGE_PORT,EXPECTED_TESTNET,COMPOSE_DIR,GHCR_TOKEN,GHCR_USER
           script: |
             set -eu
             echo "$GHCR_TOKEN" | sudo docker login ghcr.io --username "$GHCR_USER" --password-stdin >/dev/null
@@ -150,7 +151,7 @@ jobs:
             cd "$COMPOSE_DIR"
             sh ./restore-mongo-env.sh .env "$COMPOSE_DIR"
             sh ./validate-env.sh .env
-            sudo env BRIDGE_IMAGE="$BRIDGE_IMAGE" docker-compose config --quiet
+            python3 ./validate-target.py "$EXPECTED_TESTNET" "$BRIDGE_PORT"
             db_container_id=$(sudo env BRIDGE_IMAGE="$BRIDGE_IMAGE" docker-compose ps -q db)
             if [ -n "$db_container_id" ]; then
               sudo env BRIDGE_IMAGE="$BRIDGE_IMAGE" docker-compose run --rm --no-deps \
