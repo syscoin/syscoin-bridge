@@ -153,7 +153,7 @@ export const canonicalizeTransferProgress = async (
         return new Set<string>();
       }
     };
-    const rawTransactions = new Map<string, Promise<UtxoTransaction>>();
+    const rawTransactions = new Map<string, Promise<UtxoTransaction | null>>();
     const validatedTransactions = new Map<string, Promise<UtxoTransaction>>();
     const nevmTransactions = new Map<string, ReturnType<typeof web3.eth.getTransaction>>();
     const nevmReceipts = new Map<string, ReturnType<typeof web3.eth.getTransactionReceipt>>();
@@ -185,9 +185,17 @@ export const canonicalizeTransferProgress = async (
           await reconcileMint(hash, (await freezeReceipt()).transactionHash);
         }
         if (!rawTransactions.has(hash)) rawTransactions.set(hash,
-          syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as Promise<UtxoTransaction>);
+          syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as Promise<UtxoTransaction | null>);
         const tx = await rawTransactions.get(hash)!;
-        requireEvidence(tx && tx.txid?.toLowerCase() === hash && Number.isSafeInteger(tx.confirmations) &&
+        if (tx == null) {
+          // Blockbook can lag a successful broadcast. A 503 retries the saved PATCH without signing again.
+          if (stage === "burn-sysx") {
+            throw new TransferValidationError(
+              "The SYSX burn is not visible yet. Retry saving this transfer without signing again.", 503);
+          }
+          throw new TransferValidationError("Transfer transaction is not available on Syscoin; retry saving once it propagates");
+        }
+        requireEvidence(tx.txid?.toLowerCase() === hash && Number.isSafeInteger(tx.confirmations) &&
           tx.confirmations >= 0 && Array.isArray(tx.vin) && Array.isArray(tx.vout) && typeof tx.hex === "string",
         "Transfer transaction is not available on Syscoin; retry saving once it propagates");
         const raw = syscoinUtils.bitcoinjs.Transaction.fromHex(tx.hex);

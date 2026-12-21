@@ -411,6 +411,28 @@ describe("transfer save recovery", () => {
     }));
   });
 
+  it("only retries the saved PATCH when Blockbook has not indexed the SYSX burn", async () => {
+    jest.useFakeTimers();
+    const tx = "b".repeat(64);
+    const saved = { ...createdTransfer, status: "confirm-burn-sysx",
+      logs: [{ date: Date.now(), status: "burn-sysx", payload: { data: { tx }, message: "Burn SYSX" } }] };
+    mockGetWriteToken.mockReturnValue("original-capability");
+    const fetchMock = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json(saved));
+    renderProvider();
+
+    const saving = saveTransfer(saved);
+    await jest.advanceTimersByTimeAsync(999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    await expect(saving).resolves.toEqual(saved);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "PATCH", body: JSON.stringify(saved) });
+    expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+    expect(mockAuthorizeCreation).not.toHaveBeenCalled();
+  });
+
   it("waits for a rate limit then saves the exact burn without requesting another signature", async () => {
     jest.useFakeTimers();
     const tx = "b".repeat(64);

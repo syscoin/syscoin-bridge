@@ -551,6 +551,25 @@ describe("canonical transfer progress", () => {
     }))).rejects.toThrow("SYS conversion does not match");
   });
 
+  it("retries the same submitted SYSX burn while Blockbook catches up", async () => {
+    const burn = wireTransaction("burn-sysx-nevm");
+    const value = transfer({ status: "confirm-burn-sysx", logs: [log("burn-sysx", { tx: burn.txid })] });
+    installUtxo(burn);
+    mockFetchRawTx.mockResolvedValueOnce(null);
+
+    await expect(canonicalizeTransferProgress(value)).rejects.toMatchObject({ status: 503 });
+    await expect(canonicalizeTransferProgress(value)).resolves.toEqual(value);
+    expect(mockFetchRawTx.mock.calls.map(([, hash]) => hash)).toEqual([burn.txid, burn.txid]);
+  });
+
+  it("keeps a mismatched Blockbook transaction terminal", async () => {
+    const burn = wireTransaction("burn-sysx-nevm");
+    mockFetchRawTx.mockResolvedValueOnce({ ...burn, txid: "ff".repeat(32) });
+    await expect(canonicalizeTransferProgress(transfer({
+      status: "confirm-burn-sysx", logs: [log("burn-sysx", { tx: burn.txid })],
+    }))).rejects.toMatchObject({ status: 400 });
+  });
+
   it("accepts zero-conf SYSX burn while the UI is waiting for confirmation", async () => {
     const burn = wireTransaction("burn-sysx-nevm");
     installUtxo(burn);
