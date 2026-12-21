@@ -30,11 +30,11 @@ import {
   TransferCreationAuthorization,
 } from "../transfer-creation-authorization";
 
-function burnIdChanged(update?: ITransfer): boolean {
-  if (update?.type !== "sys-to-nevm" || update.status !== "confirm-burn-sysx") return false;
-  const tx = update.logs.find(log => log.status === "burn-sysx")?.payload?.data?.tx;
-  const current = pendingConversionId(sysxSubmissionId(update.id, "burn-sysx"));
-  return typeof tx === "string" && current !== undefined && tx.toLowerCase() !== current.toLowerCase();
+function outboundBurnId(detail?: ITransfer): string | undefined {
+  if (detail?.type !== "sys-to-nevm") return;
+  const data = detail.logs?.find(log => log.status === "burn-sysx")?.payload?.data;
+  const tx = data?.tx ?? data?.txid;
+  return typeof tx === "string" ? tx.toLowerCase() : undefined;
 }
 
 export interface ITransferContext {
@@ -66,6 +66,7 @@ export const TransferContextProvider: React.FC<
 > = ({ children, transfer: initialData }) => {
   const [isRetryingSave, setIsRetryingSave] = useState(false);
   const creation = useRef<PendingCreation>();
+  const trackedBurn = useRef<{ id: string; tx: string } | null>(null);
   const payoutWatch = useRef<ObservedPayoutWatch>({ ids: new Set() });
   const { constants } = useConstants();
   const { expectedChainId, frameWallet, frameMobile } = useNEVM();
@@ -108,6 +109,21 @@ export const TransferContextProvider: React.FC<
       if (burn) acknowledgeFreezeBurn(transfer.id, burn);
     }
   }, [transfer]);
+
+  // A corrected ID can be acknowledged and removed by another tab entirely
+  // between attempts. A save that never had a local ID can still retry.
+  const burnIdChanged = (update?: ITransfer, track = false) => {
+    if (update?.status !== "confirm-burn-sysx") return false;
+    const tx = outboundBurnId(update);
+    if (!tx) return false;
+    const { id } = update;
+    const current = pendingConversionId(sysxSubmissionId(id, "burn-sysx"))?.toLowerCase();
+    if (track && current !== undefined) trackedBurn.current = { id, tx };
+    const saved = outboundBurnId(queryClient.getQueryData<ITransfer>(["transfer", id]));
+    if (saved && saved !== tx) return true;
+    if (current !== undefined) return current !== tx;
+    return trackedBurn.current?.id === id && trackedBurn.current.tx === tx;
+  };
 
   const {
     mutate: saveTransfer,
@@ -180,7 +196,7 @@ export const TransferContextProvider: React.FC<
       };
       // A correction in another tab can arrive during propagation backoff.
       let res = creating ? await fetch(url, request) : await patchTransferProgress(url, request, () => {
-        if (burnIdChanged(updatedTransfer)) throw new Error("The saved burn ID changed. Review the updated ID.");
+        if (burnIdChanged(updatedTransfer, true)) throw new Error("The saved burn ID changed. Review the updated ID.");
       });
       // Only poll for the existing approval. Retain the same proof on transport
       // failures and on manual retry so a slow block never triggers a second fee.
@@ -262,6 +278,7 @@ export const TransferContextProvider: React.FC<
               onClick={() => {
                 if (checkBurn()) {
                   resetSave();
+                  void refetchTransfer();
                   return;
                 }
                 setIsRetryingSave(true);
@@ -281,12 +298,12 @@ export const TransferContextProvider: React.FC<
             : `Unable to save transfer: ${
                 saveError instanceof Error ? saveError.message : "Please retry."
               }`}
-          {isSaveError && !isSaving && recoveryId && transfer?.type === "sys-to-nevm" &&
+          {!staleBurn && isSaveError && !isSaving && recoveryId && transfer?.type === "sys-to-nevm" &&
             transfer.status === "burn-sysx" && typeof pendingBurn === "string" &&
             pendingConversionId(recoveryId) === pendingBurn && (
             <PendingBurnRecovery key={pendingBurn} transfer={transfer} txid={pendingBurn}
               onRecovered={() => {
-                if (pendingConversionId(recoveryId) === pendingBurn) saveTransfer(unsavedTransfer);
+                if (!checkBurn() && pendingConversionId(recoveryId) === pendingBurn) saveTransfer(unsavedTransfer);
               }} />
           )}
           {!staleBurn && isSaveError && !isSaving && recoveryId && nativeConversionState(recoveryId) === "review" && (

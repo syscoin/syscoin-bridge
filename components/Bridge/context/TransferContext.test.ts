@@ -38,6 +38,7 @@ let refetchInterval: (detail?: unknown) => number | false;
 let saveTransfer: (transfer: unknown) => Promise<unknown>;
 let cachedTransfer: unknown;
 const creationCache = { current: undefined as unknown };
+const trackedBurn = { current: null as unknown };
 const payoutWatch = { current: { query: undefined as object | undefined, ids: new Set<string>() } };
 let detailQuery: { state: { error?: unknown } };
 const persisted = { id: "transfer-1", status: "finalizing", logs: [] };
@@ -73,7 +74,8 @@ const componentExports: Record<string, any> = {};
 const testRequire = (name: string): unknown => {
   if (name === "@contexts/useConstants") return { useConstants: () => ({ constants: frameConfig }) };
   if (name === "react") return {
-    ...React, useState: () => [retrying, mockSetRetrying], useRef: (initial: unknown) => initial ? payoutWatch : creationCache,
+    ...React, useState: () => [retrying, mockSetRetrying],
+    useRef: (initial: unknown) => initial === null ? trackedBurn : initial ? payoutWatch : creationCache,
     useEffect: (effect: () => void) => effect(),
     useSyncExternalStore: (_: unknown, snapshot: () => unknown) => snapshot(),
   };
@@ -95,7 +97,7 @@ const testRequire = (name: string): unknown => {
       refetchInterval = (detail) => options.refetchInterval(detail, detailQuery);
       return { data: cachedTransfer, error: transferReadError, refetch: mockRefetch };
     },
-    useQueryClient: () => ({ setQueryData: mockSetQueryData }),
+    useQueryClient: () => ({ setQueryData: mockSetQueryData, getQueryData: () => cachedTransfer }),
     useMutation: (_key: unknown, mutationFn: typeof saveTransfer, options: unknown) => {
       saveTransfer = mutationFn;
       mutationOptions = options;
@@ -125,6 +127,7 @@ describe("transfer save recovery", () => {
     retrying = false;
     transferReadError = undefined;
     creationCache.current = undefined;
+    trackedBurn.current = null;
     payoutWatch.current = { query: undefined, ids: new Set() };
     detailQuery = { state: {} };
     cachedTransfer = persisted;
@@ -433,6 +436,68 @@ describe("transfer save recovery", () => {
     expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
     expect(mockAuthorizeCreation).not.toHaveBeenCalled();
   });
+
+  it.each(["clear", "save correction", "refetch correction", "unchanged", "no local ID"])(
+    "rechecks the original burn before automatic and manual save retries after %s", async scenario => {
+      jest.useFakeTimers();
+      const store = new Map<string, string>();
+      const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+      Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => store.set(key, value),
+        removeItem: (key: string) => store.delete(key),
+      } } });
+      let other!: typeof import("../pending-native-conversion");
+      jest.isolateModules(() => { other = jest.requireActual("../pending-native-conversion"); });
+      const id = sysxSubmissionId(persisted.id, "burn-sysx");
+      const tx = "aa".repeat(32), corrected = "bb".repeat(32);
+      const detail = { ...createdTransfer, type: "sys-to-nevm", status: "burn-sysx" };
+      const update = (tx: string) => ({ ...detail, status: "confirm-burn-sysx",
+        logs: [{ status: "burn-sysx", payload: { data: { tx } } }] });
+      const fetchMock = jest.spyOn(global, "fetch").mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValue(Response.json(update(tx)));
+      cachedTransfer = detail;
+      try {
+        if (scenario !== "no local ID") recoverNativeConversion(id, tx, jest.fn());
+        renderProvider();
+        const save = saveTransfer(update(tx));
+        await jest.advanceTimersByTimeAsync(500);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        if (scenario === "unchanged" || scenario === "no local ID") {
+          await jest.advanceTimersByTimeAsync(600);
+          await expect(save).resolves.toEqual(update(tx));
+          expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+          return;
+        }
+        const rejected = expect(save).rejects.toThrow("burn ID changed");
+        if (scenario === "clear") other.confirmNoConversionSent(id);
+        if (scenario === "save correction") {
+          other.recoverNativeConversion(id, corrected, jest.fn());
+          other.clearPendingNativeConversion(id, corrected);
+        }
+        if (scenario === "refetch correction") cachedTransfer = update(corrected);
+        await jest.advanceTimersByTimeAsync(600);
+        await rejected;
+        const reset = jest.fn();
+        mutation = { isError: true, variables: update(tx), reset };
+        const view = renderProvider();
+        const html = renderToStaticMarkup(view);
+        expect(html).toContain("Review updated burn ID");
+        expect(html).not.toContain("Retry save");
+        expect(html).not.toContain(tx);
+        expect(html).not.toContain("Recover saved burn");
+        view.props.children.props.action.props.onClick();
+        expect(reset).toHaveBeenCalledTimes(1);
+        expect(mockSave).not.toHaveBeenCalled();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      } finally {
+        confirmNoConversionSent(id);
+        other.confirmNoConversionSent(id);
+        if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);
+        else Reflect.deleteProperty(globalThis, "window");
+      }
+    }
+  );
 
   it("stops a delayed PATCH retry when another tab corrects the burn ID", async () => {
     jest.useFakeTimers();

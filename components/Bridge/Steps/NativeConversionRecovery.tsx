@@ -45,7 +45,7 @@ export default function NativeConversionRecovery({ id, save, children, preparing
       If Pali already sent it and this page keeps waiting, reload to recover the transaction ID.
     </Alert>;
   }
-  if (state === "ready" && !editing) {
+  if (state === "ready" && !editing && edit === undefined) {
     return <>
       {children}
       <Button onClick={() => setEditing(true)}>

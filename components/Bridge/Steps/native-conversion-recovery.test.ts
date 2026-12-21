@@ -277,6 +277,22 @@ it("observes a corrected burn ID while still in review and refuses a stale click
     expect(mockSave).not.toHaveBeenCalled();
     conflict.conflict.props.onClick();
     expect(render().input.value).toBe(tx);
+    // A second tab clearing the ID changes review to ready. The local
+    // edit must stay visible until the user decides to discard it.
+    render().input.onChange({ target: { value: "ab".repeat(32) } });
+    confirmNoConversionSent(key);
+    expect(nativeConversionState(key)).toBe("ready");
+    const cleared = render();
+    expect(cleared.input.value).toBe("ab".repeat(32));
+    expect(cleared.submit.disabled).toBe(true);
+    cleared.submit.onClick();
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(cleared.conflict.props.children).toBe("Discard edit");
+    cleared.conflict.props.onClick();
+    expect(draft).toBeUndefined();
+    state.mockReturnValueOnce([false, jest.fn()]).mockReturnValueOnce([draft, jest.fn()]);
+    const ready = NativeConversionRecovery({ id: key, preparing: false, save: mockSave, children: "Normal flow" });
+    expect(renderToStaticMarkup(ready!)).toContain("Normal flow");
     expect(mockSign).not.toHaveBeenCalled();
   } finally {
     confirmNoConversionSent(key);
