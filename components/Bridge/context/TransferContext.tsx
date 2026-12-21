@@ -6,7 +6,7 @@ import { COMMON_STATUS, ITransfer } from "@contexts/Transfer/types";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { isPaliV2UtxoMode } from "@contexts/PaliWallet/network-query-policy";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, Button } from "@mui/material";
 import { UseMutateFunction, useMutation, useQuery, useQueryClient } from "react-query";
 import isTransfer from "utils/isTransfer";
@@ -22,11 +22,20 @@ import {
 } from "utils/transfer-write-token";
 import { acknowledgeFreezeBurn } from "../pending-freeze-burn";
 import { PendingBurnRecovery } from "../Steps/WalletBurnRecovery";
-import { clearPendingNativeConversion, nativeConversionState, pendingConversionId, sysxSubmissionId } from "../pending-native-conversion";
+import {
+  clearPendingNativeConversion, nativeConversionState, pendingConversionId, subscribeNativeConversion, sysxSubmissionId,
+} from "../pending-native-conversion";
 import {
   requestTransferCreationAuthorization,
   TransferCreationAuthorization,
 } from "../transfer-creation-authorization";
+
+function burnIdChanged(update?: ITransfer): boolean {
+  if (update?.type !== "sys-to-nevm" || update.status !== "confirm-burn-sysx") return false;
+  const tx = update.logs.find(log => log.status === "burn-sysx")?.payload?.data?.tx;
+  const current = pendingConversionId(sysxSubmissionId(update.id, "burn-sysx"));
+  return typeof tx === "string" && current !== undefined && tx.toLowerCase() !== current.toLowerCase();
+}
 
 export interface ITransferContext {
   transfer: ITransfer;
@@ -169,7 +178,10 @@ export const TransferContextProvider: React.FC<
             : {}),
         },
       };
-      let res = creating ? await fetch(url, request) : await patchTransferProgress(url, request);
+      // A correction in another tab can arrive during propagation backoff.
+      let res = creating ? await fetch(url, request) : await patchTransferProgress(url, request, () => {
+        if (burnIdChanged(updatedTransfer)) throw new Error("The saved burn ID changed. Review the updated ID.");
+      });
       // Only poll for the existing approval. Retain the same proof on transport
       // failures and on manual retry so a slow block never triggers a second fee.
       if (authorization && "frameTransactionHash" in authorization) {
@@ -205,6 +217,9 @@ export const TransferContextProvider: React.FC<
       },
     }
   );
+
+  const checkBurn = () => burnIdChanged(unsavedTransfer);
+  const staleBurn = useSyncExternalStore(subscribeNativeConversion, checkBurn, checkBurn);
 
   if (
     initialData.status !== COMMON_STATUS.INITIALIZE &&
@@ -245,6 +260,10 @@ export const TransferContextProvider: React.FC<
             <Button
               disabled={isSaving}
               onClick={() => {
+                if (checkBurn()) {
+                  resetSave();
+                  return;
+                }
                 setIsRetryingSave(true);
                 // Retry persistence only, never the transaction-signing step.
                 saveTransfer(unsavedTransfer, {
@@ -252,12 +271,13 @@ export const TransferContextProvider: React.FC<
                 });
               }}
             >
-              Retry save
+              {staleBurn ? "Review updated burn ID" : "Retry save"}
             </Button>
           }
         >
           {isSaving
             ? "Saving transfer..."
+            : staleBurn ? "The saved burn ID changed in another tab."
             : `Unable to save transfer: ${
                 saveError instanceof Error ? saveError.message : "Please retry."
               }`}
@@ -269,10 +289,10 @@ export const TransferContextProvider: React.FC<
                 if (pendingConversionId(recoveryId) === pendingBurn) saveTransfer(unsavedTransfer);
               }} />
           )}
-          {isSaveError && !isSaving && recoveryId && nativeConversionState(recoveryId) === "review" && (
+          {!staleBurn && isSaveError && !isSaving && recoveryId && nativeConversionState(recoveryId) === "review" && (
             <Button onClick={() => resetSave()}>Edit transaction ID</Button>
           )}
-          {typeof pendingBurn === "string" && /^[a-f0-9]{64}$/i.test(pendingBurn) && !isSaving && (
+          {!staleBurn && typeof pendingBurn === "string" && /^[a-f0-9]{64}$/i.test(pendingBurn) && !isSaving && (
             <div style={{ overflowWrap: "anywhere" }}>Save this burn ID. Do not burn again. {pendingBurn}</div>
           )}
         </Alert>

@@ -75,6 +75,7 @@ const testRequire = (name: string): unknown => {
   if (name === "react") return {
     ...React, useState: () => [retrying, mockSetRetrying], useRef: (initial: unknown) => initial ? payoutWatch : creationCache,
     useEffect: (effect: () => void) => effect(),
+    useSyncExternalStore: (_: unknown, snapshot: () => unknown) => snapshot(),
   };
   if (name === "../pending-native-conversion") return {
     ...jest.requireActual<typeof import("../pending-native-conversion")>(name), clearPendingNativeConversion: mockClearPending,
@@ -431,6 +432,57 @@ describe("transfer save recovery", () => {
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "PATCH", body: JSON.stringify(saved) });
     expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
     expect(mockAuthorizeCreation).not.toHaveBeenCalled();
+  });
+
+  it("stops a delayed PATCH retry when another tab corrects the burn ID", async () => {
+    jest.useFakeTimers();
+    const id = sysxSubmissionId(persisted.id, "burn-sysx");
+    const tx = "aa".repeat(32);
+    const corrected = "bb".repeat(32);
+    const detail = { ...persisted, type: "sys-to-nevm", status: "burn-sysx" };
+    cachedTransfer = detail;
+    const saved = { ...detail, status: "confirm-burn-sysx",
+      logs: [{ status: "burn-sysx", payload: { data: { tx } } }] };
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValue(new Response(JSON.stringify(saved)));
+    try {
+      recoverNativeConversion(id, tx, jest.fn());
+      renderProvider();
+      const saving = expect(saveTransfer(saved)).rejects.toThrow("burn ID changed");
+      await jest.advanceTimersByTimeAsync(500);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      recoverNativeConversion(id, corrected, jest.fn());
+      await jest.advanceTimersByTimeAsync(1000);
+      await saving;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      confirmNoConversionSent(id);
+    }
+  });
+
+  it("reopens review instead of retrying a burn ID corrected in another tab", () => {
+    const id = sysxSubmissionId(persisted.id, "burn-sysx");
+    const tx = "ad".repeat(32);
+    const corrected = "be".repeat(32);
+    const detail = { ...persisted, type: "sys-to-nevm", status: "burn-sysx" };
+    cachedTransfer = detail;
+    const reset = jest.fn();
+    mutation = { isError: true, reset, variables: { ...detail, status: "confirm-burn-sysx",
+      logs: [{ status: "burn-sysx", payload: { data: { tx } } }] } };
+    try {
+      recoverNativeConversion(id, tx, jest.fn());
+      const retry = renderProvider().props.children.props.action;
+      recoverNativeConversion(id, corrected, jest.fn());
+      retry.props.onClick();
+      expect(mockSave).not.toHaveBeenCalled();
+      expect(reset).toHaveBeenCalledTimes(1);
+      const html = renderToStaticMarkup(renderProvider());
+      expect(html).toContain("Review updated burn ID");
+      expect(html).not.toContain(tx);
+      expect(html).not.toContain("Retry save");
+    } finally {
+      confirmNoConversionSent(id);
+    }
   });
 
   it("waits for a rate limit then saves the exact burn without requesting another signature", async () => {

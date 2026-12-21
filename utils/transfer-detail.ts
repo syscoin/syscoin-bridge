@@ -14,8 +14,11 @@ export const buildTransferPath = (id: string) => {
 
 // Reuse the serialized progress update, including its original transaction ID.
 // Wallet requests and transfer creation are outside this retry loop.
-export const patchTransferProgress = async (url: string, request: RequestInit): Promise<Response> => {
+export const patchTransferProgress = async (
+  url: string, request: RequestInit, beforeAttempt?: () => void,
+): Promise<Response> => {
   for (let attempt = 0; ; attempt++) {
+    beforeAttempt?.();
     let delay = 1000 * 2 ** attempt;
     try {
       const response = await fetch(url, request);

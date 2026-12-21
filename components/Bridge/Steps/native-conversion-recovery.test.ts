@@ -6,6 +6,7 @@ import {
   clearPendingNativeConversion, confirmNoConversionSent, nativeConversionState, readPendingNativeConversion,
   recordNativeConversion, recoverNativeConversion, recoverSavedBurn, sysxSubmissionId, submitNativeConversion,
 } from "../pending-native-conversion";
+import NativeConversionRecovery from "./NativeConversionRecovery";
 import BurnSys from "./BurnSys";
 import BurnSysx from "./BurnSysx";
 
@@ -219,4 +220,65 @@ it("supports explicit recovery with storage disabled and forgets a withdrawn can
   confirmNoConversionSent(key);
   await expect(recoverSavedBurn(id, tx, reconcile)).rejects.toThrow("changed");
   expect(reconcile).toHaveBeenCalledTimes(1);
+});
+
+it("observes a corrected burn ID while still in review and refuses a stale click", () => {
+  const key = sysxSubmissionId("another-tab", "burn-sysx");
+  const corrected = "fe".repeat(32);
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: {
+    getItem: (name: string) => store.get(name) ?? null,
+    setItem: (name: string, value: string) => store.set(name, value),
+    removeItem: (name: string) => store.delete(name),
+  }}});
+  mockTransfer = { id: "another-tab", type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX,
+    utxoAddress: "source", nevmAddress: "0x" + "11".repeat(20), amount: "0.1", logs: [],
+    version: "v2", createdAt: 1, agreedToTerms: true };
+  const snapshots: (() => unknown)[] = [];
+  jest.spyOn(React, "useSyncExternalStore").mockImplementation((_, snapshot) => {
+    snapshots.push(snapshot);
+    return snapshot();
+  });
+  let draft: unknown;
+  const state = jest.spyOn(React, "useState");
+  const render = () => {
+    state.mockReturnValueOnce([false, jest.fn()]).mockReturnValueOnce([draft, value => { draft = value; }]);
+    const form = NativeConversionRecovery({ id: key, preparing: false, save: mockSave, children: null });
+    const controls = React.Children.toArray(form!.props.children) as React.ReactElement<any>[];
+    return {
+      input: controls.find(el => el.props.label)!.props,
+      submit: controls.find(el => el.props.children === "Verify and save")!.props,
+      conflict: controls.find(el => el.props.action)?.props.action,
+    };
+  };
+  try {
+    recoverNativeConversion(key, tx, jest.fn());
+    const first = render();
+    const original = snapshots.map(get => get());
+    expect(first.input.value).toBe(tx);
+    store.set("bridge-pasted-burn-" + key, corrected);
+    expect(nativeConversionState(key)).toBe("review");
+    // A storage event must change a subscribed snapshot even if the status is unchanged.
+    expect(snapshots.map(get => get())).not.toEqual(original);
+    first.submit.onClick();
+    expect(mockSave).not.toHaveBeenCalled();
+    const current = render();
+    expect(current.input.value).toBe(corrected);
+    current.submit.onClick();
+    expect(mockSave).toHaveBeenCalledWith(corrected);
+    mockSave.mockClear();
+
+    current.input.onChange({ target: { value: "dc".repeat(32) } });
+    store.set("bridge-pasted-burn-" + key, tx);
+    const conflict = render();
+    expect(conflict.input.value).toBe("dc".repeat(32));
+    expect(conflict.submit.disabled).toBe(true);
+    conflict.submit.onClick();
+    expect(mockSave).not.toHaveBeenCalled();
+    conflict.conflict.props.onClick();
+    expect(render().input.value).toBe(tx);
+    expect(mockSign).not.toHaveBeenCalled();
+  } finally {
+    confirmNoConversionSent(key);
+  }
 });
