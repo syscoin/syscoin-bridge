@@ -56,7 +56,9 @@ if [ "${#cookie_password}" -lt 32 ]; then
   exit 1
 fi
 
+frame_mode=unset
 if [ -n "$(env_value NEVM_FRAME_GENESIS_HASH)" ]; then
+  frame_mode=required
   for key in CHAIN_ID IS_TESTNET NEVM_RPC_URL NEVM_FRAME_GENESIS_HASH RELAY_CONTRACT_ADDRESS ERC20_MANAGER_CONTRACT_ADDRESS; do
     require_env "$key"
   done
@@ -84,4 +86,9 @@ if [ "$(env_value FOUNDATION_FUNDED)" = "true" ]; then
   do
     require_env "$key"
   done
+fi
+
+# Report only whether the host explicitly selected Frame deposits.
+if [ "${2:-}" = "--frame-mode" ]; then
+  printf '%s\n' "$frame_mode"
 fi

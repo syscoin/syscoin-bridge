@@ -335,7 +335,11 @@ any separate frontend promotion (including Vercel) independently.
    service environment, including any `BRIDGE_ENV_FILE` override. Set
    `CHAIN_ID` and `IS_TESTNET` to `57` and `false` on mainnet or `5700` and
    `true` on Tanenbaum. The published loopback port must be 3000 or 4000,
-   respectively. If configured, the Frame genesis must match that chain.
+   respectively. If the host selects a Frame genesis, the service must keep
+   it. A Frame configuration must match the chain, enable SYS5 and Pali NEVM,
+   keep foundation funding off, supply a nonempty NEVM RPC URL and use distinct
+   nonzero relay and vault addresses. Promotion checks these settings before
+   replacing the backend. A pre-Frame deployment can leave the genesis unset.
    For manual Compose validation, set `BRIDGE_IMAGE`
    to the approved `ghcr.io/syscoin/syscoin-bridge@sha256:<digest>`.
    Remove the clearance after promotion or if the pause, ledger or candidate

@@ -79,9 +79,11 @@ it("a push can build but cannot deploy or update the default main image", () => 
   expect(deploy).toContain("EXPECTED_TESTNET: ${{ steps.clearance.outputs.expected_testnet }}");
   expect(deploy).toContain("BRIDGE_PORT: ${{ steps.clearance.outputs.bridge_port }}");
   expect(deploy).toMatch(/envs: .*BRIDGE_PORT,EXPECTED_TESTNET,/);
-  const preflight = deploy.indexOf('python3 ./validate-target.py "$EXPECTED_TESTNET" "$BRIDGE_PORT"');
+  const host = deploy.indexOf('frame_mode=$(sh ./validate-env.sh .env --frame-mode)');
+  expect(host).toBeGreaterThan(validate);
+  const preflight = deploy.indexOf('python3 ./validate-target.py "$EXPECTED_TESTNET" "$BRIDGE_PORT" "$frame_mode"');
   expect(preflight).toBeGreaterThan(deploy.indexOf('test "$revision" = "$BRIDGE_REVISION"'));
-  expect(preflight).toBeGreaterThan(deploy.indexOf("sh ./validate-env.sh .env"));
+  expect(preflight).toBeGreaterThan(host);
   for (const action of ["docker-compose run ", "docker-compose up "]) {
     expect(deploy.indexOf(action)).toBeGreaterThan(preflight);
   }

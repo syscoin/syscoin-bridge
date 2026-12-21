@@ -150,8 +150,8 @@ jobs:
             test "$revision" = "$BRIDGE_REVISION"
             cd "$COMPOSE_DIR"
             sh ./restore-mongo-env.sh .env "$COMPOSE_DIR"
-            sh ./validate-env.sh .env
-            python3 ./validate-target.py "$EXPECTED_TESTNET" "$BRIDGE_PORT"
+            frame_mode=$(sh ./validate-env.sh .env --frame-mode)
+            python3 ./validate-target.py "$EXPECTED_TESTNET" "$BRIDGE_PORT" "$frame_mode"
             db_container_id=$(sudo env BRIDGE_IMAGE="$BRIDGE_IMAGE" docker-compose ps -q db)
             if [ -n "$db_container_id" ]; then
               sudo env BRIDGE_IMAGE="$BRIDGE_IMAGE" docker-compose run --rm --no-deps \

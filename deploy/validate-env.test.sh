@@ -100,6 +100,8 @@ RELAY_CONTRACT_ADDRESS=0x1111111111111111111111111111111111111111
 ERC20_MANAGER_CONTRACT_ADDRESS=0x2222222222222222222222222222222222222222
 PINS
 sh "$validator" "$test_dir/frame.env"
+test "$(sh "$validator" "$test_dir/frame.env" --frame-mode)" = required
+test "$(sh "$validator" "$test_dir/valid.env" --frame-mode)" = unset
 for key in CHAIN_ID IS_TESTNET NEVM_RPC_URL RELAY_CONTRACT_ADDRESS ERC20_MANAGER_CONTRACT_ADDRESS; do
   sed "/^${key}=/d" "$test_dir/frame.env" > "$test_dir/missing-$key.env"
   if sh "$validator" "$test_dir/missing-$key.env" 2>/dev/null; then
