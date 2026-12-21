@@ -6,6 +6,7 @@ import walletBurn from "api/services/__tests__/fixtures/pali-p2mr-wallet-burn.js
 import burnSysToSysx, { SmallerNativeConversion } from "@contexts/Transfer/functions/burnSysToSysx";
 import { assertWalletBurnIntent } from "utils/wallet-burn-intent";
 import burnSysx from "@contexts/Transfer/functions/burnSysx";
+import { clearPendingNativeConversion, readPendingNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
 import { useBurnSys as burnSysHook } from "./useBurnSys";
 import { useBurnSysx as burnSysxHook } from "./useBurnSysx";
 
@@ -43,6 +44,9 @@ const parent = (tag: number, value: number, output = script) => {
 
 describe("user-paid outbound P2MR burn", () => {
   afterEach(() => {
+    const id = sysxSubmissionId(transfer.id, "burn-sysx");
+    const pending = readPendingNativeConversion(id);
+    if (pending) clearPendingNativeConversion(id, pending.tx);
     jest.restoreAllMocks();
     jest.clearAllMocks();
     mockWallet = {};
@@ -444,8 +448,9 @@ describe("user-paid outbound P2MR burn", () => {
       throw new Error(`Unexpected fixture request ${url}`);
     });
     mockPartialSignature.mockResolvedValue({ psbt: "signed", assets: "[]" } as never);
-    mockSend.mockResolvedValue({ tx: "user-burn" });
-    await expect(run()).resolves.toBe("user-burn");
+    const tx = "bd".repeat(32);
+    mockSend.mockResolvedValue({ tx });
+    await expect(run()).resolves.toBe(tx);
     expect(mockPartialSignature).toHaveBeenCalledTimes(crossesFork ? 1 : 0);
     expect(actions).toEqual(crossesFork ? ["prepare-burn", "submit-burn", "prepare-burn", "prepare-wallet-burn"] : ["prepare-burn", "prepare-wallet-burn"]);
     expect(intents[intents.length - 1]).toBe(true);
@@ -532,6 +537,27 @@ describe("user-paid outbound P2MR burn", () => {
     await expect(run()).rejects.toThrow(message);
     expect(mockSend).not.toHaveBeenCalled();
     expect(mockPartialSignature).not.toHaveBeenCalled();
+  });
+
+  it("keeps one outbound burn through a failed save, concurrent click and subsequent retry", async () => {
+    mockFundingEnabled = false;
+    const tx = "cb".repeat(32);
+    const id = sysxSubmissionId(transfer.id, "burn-sysx");
+    const prepared = jest.fn();
+    jest.spyOn(global, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).endsWith("/signing-intent")) return Response.json({ ...transfer, bridgeRequiresP2MR: true });
+      prepared(JSON.parse(String(init?.body)).action);
+      return Response.json({ sponsored: false, userFundingAuthorized: true, psbt: walletBurn });
+    });
+    mockSend.mockResolvedValue({ tx });
+    const first = run();
+    await expect(run()).rejects.toThrow("already in progress");
+    await expect(first).resolves.toBe(tx);
+    expect(readPendingNativeConversion(id)?.tx).toBe(tx);
+    clearPendingNativeConversion(id, "de".repeat(32));
+    await expect(run()).resolves.toBe(tx);
+    expect(prepared.mock.calls).toEqual([["prepare-wallet-burn"]]);
+    expect(mockSend).toHaveBeenCalledTimes(1);
   });
 
   it("resumes a wallet broadcast whose acknowledgement was lost without sending it twice", async () => {

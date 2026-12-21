@@ -1,7 +1,7 @@
 import { Alert, Button } from "@mui/material";
 import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS, TransferStatus } from "@contexts/Transfer/types";
 import { useTransfer } from "../context/TransferContext";
-import { readPendingNativeConversion, returnConversionId } from "../pending-native-conversion";
+import { readPendingNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
 
 export function useSysxSubmission(
   status: ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX | SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX,
@@ -9,8 +9,8 @@ export function useSysxSubmission(
 ) {
   const { transfer, saveTransfer } = useTransfer();
   const mint = status === "mint-sysx";
-  const pending = () => transfer.type === "nevm-to-sys" && !transfer.viewOnly && transfer.status === status
-    ? readPendingNativeConversion(returnConversionId(transfer.id, status)) : null;
+  const pending = () => !transfer.viewOnly && transfer.status === status
+    ? readPendingNativeConversion(sysxSubmissionId(transfer.id, status)) : null;
   const save = (tx: string) => {
     const receipt = pending();
     saveTransfer({

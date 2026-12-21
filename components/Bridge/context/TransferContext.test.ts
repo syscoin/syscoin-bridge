@@ -5,7 +5,7 @@ import { join } from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { confirmNoConversionSent, recoverNativeConversion, returnConversionId } from "../pending-native-conversion";
+import { confirmNoConversionSent, recoverNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
 import { id } from "ethers";
 import { utils } from "syscoinjs-lib";
 import { ETH_TO_SYS_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";
@@ -590,6 +590,26 @@ describe("transfer save recovery", () => {
     expect(mockSave).not.toHaveBeenCalled();
   });
 
+  it("shows only Retry save for a broadcast SYSX burn even when the page started as a draft", () => {
+    const tx = "b1".repeat(32);
+    cachedTransfer = { ...persisted, type: "sys-to-nevm", status: "burn-sysx", logs: [] };
+    const saved = { ...persisted, type: "sys-to-nevm", status: "confirm-burn-sysx",
+      logs: [{ status: "burn-sysx", payload: { data: { tx } } }] };
+    mutation = { isError: true, variables: saved, error: new Error("Still waiting") };
+    const provider = renderProvider(newTransfer);
+    const html = renderToStaticMarkup(provider);
+    expect(html).toContain("Retry save");
+    expect(html).toContain(tx);
+    expect(html).toContain("Do not burn again");
+    expect(html).not.toContain("Transaction step");
+    provider.props.children.props.action.props.onClick();
+    expect(mockSave).toHaveBeenCalledWith(saved, expect.anything());
+    expect(mockClearPending).not.toHaveBeenCalled();
+    cachedTransfer = saved;
+    renderProvider();
+    expect(mockClearPending).toHaveBeenCalledWith(sysxSubmissionId(persisted.id, "burn-sysx"), tx);
+  });
+
   it.each(intermediateStatuses)("shows failed %s saves without rerunning the transaction step", (status) => {
     mutation = { isError: true, error: new Error("Transaction evidence is not available yet"), variables: { ...pending, status } };
     const element = renderProvider();
@@ -629,7 +649,7 @@ describe("transfer save recovery", () => {
   it.each(["sys-to-nevm", "nevm-to-sys"])("permits correcting an unverified %s conversion ID", type => {
     const outbound = type === "sys-to-nevm";
     const status = outbound ? "burn-sys" : "burn-sysx";
-    const id = outbound ? persisted.id : returnConversionId(persisted.id, "burn-sysx");
+    const id = outbound ? persisted.id : sysxSubmissionId(persisted.id, "burn-sysx");
     const detail = { ...persisted, type, status };
     cachedTransfer = detail;
     const reset = jest.fn();

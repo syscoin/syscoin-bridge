@@ -179,6 +179,14 @@ provides a matching SHA-256 payment commitment and explicitly reports
 `supportsPartialPsbt: true`. Current Pali SHRINCS accounts fund the SYSX burn
 and its fee from the same payment address.
 
+If Pali sent a SYSX burn to NEVM and the transfer failed to save, copy its
+Syscoin transaction ID. **Retry save** resends the same transfer record.
+After a reload, open the original transfer and choose **Save** if the browser
+kept the ID. Otherwise use **Recover existing burn** and paste the ID from
+Pali Activity. Saving an existing burn never requires a new burn signature.
+If Pali shows several different burn IDs, keep all of them and contact support.
+Each confirmed burn has a separate proof and payout.
+
 If a wallet request was interrupted during a SYS-to-SYSX or SYSX-to-SYS
 conversion, check the selected account’s activity in Pali before signing again.
 Open the same transfer in the original browser profile and recover the existing

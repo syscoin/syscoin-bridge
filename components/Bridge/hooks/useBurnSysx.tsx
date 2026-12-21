@@ -8,7 +8,7 @@ import { useFeatureFlags } from "./useFeatureFlags";
 import { getBurnSigningIntentOrConfirmedTxid, requestSponsoredUtxo } from "./sponsored-utxo";
 import { assertOutboundBurnPayload, assertWalletBurnIntent } from "utils/wallet-burn-intent";
 import { utils as syscoinUtils } from "syscoinjs-lib";
-import { submitReturnConversion } from "../pending-native-conversion";
+import { submitSysxConversion } from "../pending-native-conversion";
 import { type TransferSigningIntent, returnPaymentStatus, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 export const useBurnSysx = (transfer: ITransfer) => {
@@ -88,6 +88,8 @@ export const useBurnSysx = (transfer: ITransfer) => {
       await verifyTransferSigningIntent(intent);
       const saved = pending();
       if (saved) return saved;
+      // Outbound inputs are reserved by the server. A lost wallet reply can be
+      // reconciled against that exact PSBT. Only a local conversion needs manual review.
       if (intent.type === "sys-to-nevm") assertWalletBurnIntent(psbt, intent, syscoinInstance.network);
       else beforeSend();
       const { tx, error } = await sendTransaction(psbt, intent.utxoXpub);
@@ -101,8 +103,10 @@ export const useBurnSysx = (transfer: ITransfer) => {
   return useMutation(["burnSyx", transfer.id], {
     mutationFn: async () => {
       const intent = await getBurnSigningIntentOrConfirmedTxid(transfer);
-      if (typeof intent === "string") return intent;
-      return submitReturnConversion(intent, "burn-sysx", burn(intent));
+      if (typeof intent === "string") {
+        return submitSysxConversion(transfer, "burn-sysx", async () => intent);
+      }
+      return submitSysxConversion(intent, "burn-sysx", burn(intent));
     },
   });
 };

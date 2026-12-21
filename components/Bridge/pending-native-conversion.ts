@@ -105,15 +105,15 @@ export const clearPendingNativeConversion = (id: string, tx: string): void => {
   if (!receipt || receipt.tx.toLowerCase() === tx.toLowerCase()) setReview(id, false);
 };
 
-type ReturnStage = "mint-sysx" | "burn-sysx";
-export const returnConversionId = (id: string, stage: ReturnStage) => `${id}:${stage}`;
+type SysxStage = "mint-sysx" | "burn-sysx";
+export const sysxSubmissionId = (id: string, stage: SysxStage) => `${id}:${stage}`;
 
 type Submit = (pending: () => string | undefined, beforeSend: () => void) => Promise<string>;
 
 // Reserve by transfer and stage through preparation and dispatch. An interrupted
 // wallet-funded conversion also needs an explicit review before another attempt.
 export async function submitNativeConversion(
-  id: string, submit: Submit, stage: ReturnStage | "burn-sys",
+  id: string, submit: Submit, stage: SysxStage | "burn-sys",
 ): Promise<NativeConversionBroadcast> {
   const asset = stage === "burn-sys" ? "SYS" : "SYSX";
   const pending = () => readPendingNativeConversion(id)?.tx;
@@ -156,10 +156,12 @@ export async function submitNativeConversion(
   }
 }
 
-export async function submitReturnConversion(
-  intent: TransferSigningIntent, stage: ReturnStage, submit: Submit,
+export async function submitSysxConversion(
+  intent: Pick<TransferSigningIntent, "id" | "type" | "status">, stage: SysxStage, submit: Submit,
 ): Promise<string> {
-  if (intent.type === "sys-to-nevm" && stage === "burn-sysx") return submit(() => undefined, () => {});
-  if (intent.type !== "nevm-to-sys" || intent.status !== stage) throw new Error("Invalid SYSX transfer stage.");
-  return (await submitNativeConversion(returnConversionId(intent.id, stage), submit, stage)).tx;
+  const outboundBurn = intent.type === "sys-to-nevm" && stage === "burn-sysx";
+  if (intent.status !== stage || (intent.type !== "nevm-to-sys" && !outboundBurn)) {
+    throw new Error("Invalid SYSX transfer stage.");
+  }
+  return (await submitNativeConversion(sysxSubmissionId(intent.id, stage), submit, stage)).tx;
 }

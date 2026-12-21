@@ -46,7 +46,8 @@ it.each([true, false])("guides a top-up without a public xpub (fixed address=%s)
   expect(second).toContain("Do not convert SYS again");
   expect(second).toContain("add native SYS to the selected " + target);
   expect(second).toContain("retry only this SYSX burn");
-  expect(second).toContain("Existing SYSX burn transaction ID");
+  expect(second).toContain("Recover existing burn");
+  expect(second).toContain("Do not sign again");
   expect(mockSubmit).not.toHaveBeenCalled();
 });
 

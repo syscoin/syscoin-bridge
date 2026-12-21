@@ -9,7 +9,7 @@ import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { useConstants } from "@contexts/useConstants";
 import { requestSponsoredUtxo } from "./sponsored-utxo";
 import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
-import { submitReturnConversion } from "../pending-native-conversion";
+import { submitSysxConversion } from "../pending-native-conversion";
 import { type TransferSigningIntent, returnPaymentStatus, TransferSigningIntentError, verifyTransferSigningIntent } from "../transfer-signing-intent";
 
 export const useMintSysx = (transfer: ITransfer) => {
@@ -89,7 +89,7 @@ export const useMintSysx = (transfer: ITransfer) => {
       if (intent.mintSourceHash && intent.mintSourceHash !== transactionHash.toLowerCase()) {
         throw new Error("Mint source changed. Refresh the transfer.");
       }
-      return submitReturnConversion(intent, "mint-sysx", mint(intent, transactionHash, funding));
+      return submitSysxConversion(intent, "mint-sysx", mint(intent, transactionHash, funding));
     }
   );
 };

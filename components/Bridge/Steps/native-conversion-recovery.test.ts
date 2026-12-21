@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";
 import {
   clearPendingNativeConversion, confirmNoConversionSent, nativeConversionState, readPendingNativeConversion,
-  recordNativeConversion, returnConversionId, submitNativeConversion,
+  recordNativeConversion, sysxSubmissionId, submitNativeConversion,
 } from "../pending-native-conversion";
 import BurnSys from "./BurnSys";
 import BurnSysx from "./BurnSysx";
@@ -33,7 +33,7 @@ it.each(["sys-to-nevm", "nevm-to-sys"] as const)(
     const successStatus = outbound ? SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYS : ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX;
     mockTransfer = { id: type, type, status, utxoAddress: "recipient-address", amount: "2", logs: [],
       version: "v2", createdAt: 1, agreedToTerms: true };
-    const id = outbound ? type : returnConversionId(type, "burn-sysx");
+    const id = outbound ? type : sysxSubmissionId(type, "burn-sysx");
     const render = () => renderToStaticMarkup(React.createElement(outbound ? BurnSys : BurnSysx, { successStatus }));
     expect(render()).toContain("Disconnected");
     expect(render()).toContain("Recover an existing");
@@ -57,6 +57,39 @@ it.each(["sys-to-nevm", "nevm-to-sys"] as const)(
     clearPendingNativeConversion(id, tx);
   }
 );
+
+it("offers the outbound SYSX burn ID before signing and saves a returned ID after reload without Pali", async () => {
+  const writes = new Map<string, string>();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: {
+    getItem: (key: string) => writes.get(key) ?? null,
+    setItem: (key: string, value: string) => writes.set(key, value),
+    removeItem: (key: string) => writes.delete(key),
+  }}});
+  const id = "outbound-before-save";
+  const key = sysxSubmissionId(id, "burn-sysx");
+  mockTransfer = { id, type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX,
+    utxoAddress: "source", nevmAddress: "0x" + "11".repeat(20), amount: "0.1", logs: [],
+    version: "v2", createdAt: 1, agreedToTerms: true };
+  const render = () => renderToStaticMarkup(React.createElement(BurnSysx, {
+    successStatus: SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYSX,
+  }));
+  expect(render()).toContain("Recover existing burn");
+  const prior = recordNativeConversion(id, "cc".repeat(32));
+  expect(render()).toContain("Disconnected");
+  recordNativeConversion(key, tx);
+  expect(render()).toContain("Save it to continue");
+  expect(render()).not.toContain("Disconnected");
+  jest.resetModules();
+  const reopened = await import("../pending-native-conversion");
+  expect(reopened.readPendingNativeConversion(key)?.tx).toBe(tx);
+  expect(reopened.readPendingNativeConversion(id)).toEqual(prior);
+  mockTransfer.viewOnly = true;
+  expect(render()).not.toContain("Save it to continue");
+  expect(mockSign).not.toHaveBeenCalled();
+  expect(mockSave).not.toHaveBeenCalled();
+  clearPendingNativeConversion(key, tx);
+  clearPendingNativeConversion(id, prior.tx);
+});
 
 it("reopens a lost response across reloads and never queues a prompt behind an active tab", async () => {
   const writes = new Map<string, string>();

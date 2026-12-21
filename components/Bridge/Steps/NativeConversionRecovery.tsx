@@ -25,7 +25,8 @@ export default function NativeConversionRecovery({ id, save, children, preparing
   const state = useSyncExternalStore(subscribeNativeConversion,
     () => nativeConversionState(id), () => nativeConversionState(id));
   if (transfer.viewOnly) return null;
-  const conversion = transfer.type === "sys-to-nevm" ? "SYS to SYSX" : "SYSX to SYS";
+  const outboundBurn = transfer.type === "sys-to-nevm" && transfer.status === "burn-sysx";
+  const conversion = outboundBurn ? "SYSX burn" : transfer.type === "sys-to-nevm" ? "SYS to SYSX" : "SYSX to SYS";
   if (state === "submitted") {
     return <Alert severity="info" action={<Button disabled={isSaving} onClick={() => {
       const receipt = readPendingNativeConversion(id);
@@ -43,7 +44,9 @@ export default function NativeConversionRecovery({ id, save, children, preparing
   if (state === "ready" && !editing) {
     return <>
       {children}
-      <Button onClick={() => setEditing(true)}>Recover an existing {conversion} transaction</Button>
+      <Button onClick={() => setEditing(true)}>
+        {outboundBurn ? "Recover existing burn" : `Recover an existing ${conversion} transaction`}
+      </Button>
     </>;
   }
   const tx = input.trim().toLowerCase();
@@ -54,10 +57,11 @@ export default function NativeConversionRecovery({ id, save, children, preparing
     </Alert>}
     <Typography variant="body2" sx={{ overflowWrap: "anywhere", mb: 1 }}>
       In Pali Wallet, find the {conversion} transaction for {transfer.amount}{" "}
-      {transfer.type === "sys-to-nevm" ? "SYS" : "SYSX"} at {transfer.utxoAddress}.
+      {outboundBurn ? `SYSX to ${transfer.nevmAddress}` :
+        `${transfer.type === "sys-to-nevm" ? "SYS" : "SYSX"} at ${transfer.utxoAddress}`}.
       Paste its Syscoin transaction ID to verify and save it without sending another transaction.
     </Typography>
-    <TextField fullWidth label="Existing conversion transaction ID" value={input}
+    <TextField fullWidth label={outboundBurn ? "Existing SYSX burn transaction ID" : "Existing conversion transaction ID"} value={input}
       onChange={event => setInput(event.target.value)} disabled={isSaving}
       error={Boolean(input) && !valid} helperText="Enter 64 hexadecimal characters." />
     <Button disabled={!valid || isSaving} onClick={() => {

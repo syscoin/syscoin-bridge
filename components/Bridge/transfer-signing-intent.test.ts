@@ -32,7 +32,7 @@ jest.mock("react-query", () => ({
 import { useBurnSys as burnSysHook } from "./hooks/useBurnSys";
 import {
   clearPendingNativeConversion, confirmNoConversionSent, nativeConversionState, NativeConversionBroadcast,
-  readPendingNativeConversion, recordNativeConversion, recoverNativeConversion, returnConversionId,
+  readPendingNativeConversion, recordNativeConversion, recoverNativeConversion, sysxSubmissionId,
 } from "./pending-native-conversion";
 import { useBurnSysx as burnSysxHook } from "./hooks/useBurnSysx";
 import {
@@ -78,7 +78,7 @@ describe("transfer signing intent", () => {
     fetchMock = jest.spyOn(global, "fetch");
     mockGetToken.mockReturnValue(undefined);
     mockBuildBurn.mockResolvedValue({ psbt: "prepared-burn" });
-    mockSendTransaction.mockResolvedValue({ tx: "transaction-id" });
+    mockSendTransaction.mockResolvedValue({ tx: "af".repeat(32) });
   });
 
   afterEach(() => { jest.restoreAllMocks(); });
@@ -209,8 +209,8 @@ describe("transfer signing intent", () => {
     const first = run();
     await expect(run()).rejects.toThrow("already in progress");
     await expect(first).resolves.toBe(tx);
-    clearPendingNativeConversion(returnConversionId(transfer.id, "mint-sysx"), tx);
-    clearPendingNativeConversion(returnConversionId(transfer.id, "burn-sysx"), "d".repeat(64));
+    clearPendingNativeConversion(sysxSubmissionId(transfer.id, "mint-sysx"), tx);
+    clearPendingNativeConversion(sysxSubmissionId(transfer.id, "burn-sysx"), "d".repeat(64));
     await expect(run()).resolves.toBe(tx);
     fetchMock.mockResolvedValueOnce(response({}, 401));
     await expect(run()).rejects.toMatchObject({ name: "TransferAccessError" });
@@ -225,7 +225,7 @@ describe("transfer signing intent", () => {
       const outbound = type === "sys-to-nevm";
       const transfer: ITransfer = { ...publicTransfer, id: `lost-${type}`, type, utxoAssetType: "sys",
         status: outbound ? SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS : ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX };
-      const id = outbound ? transfer.id : returnConversionId(transfer.id, "burn-sysx");
+      const id = outbound ? transfer.id : sysxSubmissionId(transfer.id, "burn-sysx");
       const run = () => ((outbound ? burnSysHook : burnSysxHook)(transfer) as unknown as {
         mutationFn(): Promise<unknown>;
       }).mutationFn();
@@ -240,7 +240,7 @@ describe("transfer signing intent", () => {
       });
       await expect(run()).rejects.toThrow("connection changed");
       expect(nativeConversionState(id)).toBe("review");
-      expect(nativeConversionState(returnConversionId(transfer.id, "mint-sysx"))).toBe("ready");
+      expect(nativeConversionState(sysxSubmissionId(transfer.id, "mint-sysx"))).toBe("ready");
       expect(nativeConversionState(id + "-other")).toBe("ready");
       await expect(run()).rejects.toThrow("Check Pali");
       for (const invalid of ["", "0x" + hash, hash.slice(1), hash.slice(1) + "x"]) {
@@ -293,7 +293,7 @@ describe("transfer signing intent", () => {
       .mockResolvedValueOnce(response({ sponsored: false, userFundingAuthorized: true, psbt }))
       .mockResolvedValueOnce(response(authorizedTransfer));
 
-    await expect(runBurn()).resolves.toBe("transaction-id");
+    await expect(runBurn()).resolves.toBe("af".repeat(32));
     expect(mockBuildBurn).not.toHaveBeenCalled();
     expect(mockSendTransaction).toHaveBeenCalledWith(psbt, authorizedTransfer.utxoXpub);
   });

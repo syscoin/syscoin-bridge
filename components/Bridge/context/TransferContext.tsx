@@ -21,7 +21,7 @@ import {
   getTransferWriteToken,
 } from "utils/transfer-write-token";
 import { acknowledgeFreezeBurn } from "../pending-freeze-burn";
-import { clearPendingNativeConversion, nativeConversionState, returnConversionId } from "../pending-native-conversion";
+import { clearPendingNativeConversion, nativeConversionState, sysxSubmissionId } from "../pending-native-conversion";
 import {
   requestTransferCreationAuthorization,
   TransferCreationAuthorization,
@@ -87,12 +87,10 @@ export const TransferContextProvider: React.FC<
       log.status === "burn-sys" && typeof log.payload?.data?.tx === "string"
     );
     if (submitted) clearPendingNativeConversion(transfer.id, submitted.payload.data.tx);
-    if (transfer.type === "nevm-to-sys") {
-      for (const { status, payload } of transfer.logs) {
-        const tx = payload?.data?.tx ?? payload?.data?.txid;
-        if ((status === "mint-sysx" || status === "burn-sysx") && typeof tx === "string") {
-          clearPendingNativeConversion(returnConversionId(transfer.id, status), tx);
-        }
+    for (const { status, payload } of transfer.logs) {
+      const tx = payload?.data?.tx ?? payload?.data?.txid;
+      if ((status === "mint-sysx" || status === "burn-sysx") && typeof tx === "string") {
+        clearPendingNativeConversion(sysxSubmissionId(transfer.id, status), tx);
       }
     }
     if (transfer.version === "v2" && transfer.type === "nevm-to-sys") {
@@ -220,10 +218,15 @@ export const TransferContextProvider: React.FC<
     );
   }
 
+  // Routing can leave the draft page mounted after the wallet has sent
+  // the burn. Keep the failed save and its ID in front of the signing step.
+  const pendingBurn = unsavedTransfer?.status === "confirm-burn-sysx" && unsavedTransfer.id === initialData.id
+    ? unsavedTransfer.logs.find(log => log.status === "burn-sysx")?.payload?.data?.tx : undefined;
+  const showCreationForm = initialData.status === COMMON_STATUS.INITIALIZE && !pendingBurn;
   const recoveryId = transfer?.type === "sys-to-nevm" && transfer.status === "burn-sys" &&
     unsavedTransfer?.status === "confirm-burn-sys" ? transfer.id :
-    transfer?.type === "nevm-to-sys" && transfer.status === "burn-sysx" &&
-    unsavedTransfer?.status === "confirm-burn-sysx" ? returnConversionId(transfer.id, "burn-sysx") : undefined;
+    transfer?.status === "burn-sysx" &&
+    unsavedTransfer?.status === "confirm-burn-sysx" ? sysxSubmissionId(transfer.id, "burn-sysx") : undefined;
   const watchingPayout = isWatchingPayout(transfer, payoutWatch.current.ids);
   return (
     <TransferContext.Provider
@@ -233,7 +236,7 @@ export const TransferContextProvider: React.FC<
       !passivelyCheckingPayout(transfer, watchingPayout) &&
       (isSaving || isSaveError || isRetryingSave) &&
       unsavedTransfer &&
-      initialData.status !== COMMON_STATUS.INITIALIZE ? (
+      !showCreationForm ? (
         <Alert
           severity={isSaving ? "info" : "error"}
           sx={{ mt: 10, mx: 3 }}
@@ -248,7 +251,7 @@ export const TransferContextProvider: React.FC<
                 });
               }}
             >
-              Retry
+              Retry save
             </Button>
           }
         >
@@ -260,10 +263,13 @@ export const TransferContextProvider: React.FC<
           {isSaveError && !isSaving && recoveryId && nativeConversionState(recoveryId) === "review" && (
             <Button onClick={() => resetSave()}>Edit transaction ID</Button>
           )}
+          {typeof pendingBurn === "string" && /^[a-f0-9]{64}$/i.test(pendingBurn) && !isSaving && (
+            <div style={{ overflowWrap: "anywhere" }}>Save this burn ID. Do not burn again. {pendingBurn}</div>
+          )}
         </Alert>
       ) : (
         <>
-          {isSaveError && initialData.status === COMMON_STATUS.INITIALIZE && (
+          {isSaveError && showCreationForm && (
             <Alert severity="error" sx={{ mb: 2 }}>
               {saveError instanceof Error ? saveError.message : "Unable to start the transfer. Please try again."}
             </Alert>

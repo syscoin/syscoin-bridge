@@ -5,7 +5,7 @@ import { utils } from "syscoinjs-lib";
 import { version as sdkVersion } from "syscoinjs-lib/package.json";
 import bridgeStatus from "api/services/__tests__/fixtures/blockbook-bridge-status.json";
 import Mint from "./MintSysx";
-import { clearPendingNativeConversion, recordNativeConversion, returnConversionId } from "../pending-native-conversion";
+import { clearPendingNativeConversion, recordNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
 import Confirm from "./ConfirmUTXOTransaction";
 import Burn from "./BurnSysx";
 import { TransferSigningIntentError, verifyTransferSigningIntent, returnPaymentStatus } from "../transfer-signing-intent";
@@ -59,7 +59,7 @@ const run = (funding: "sponsor" | "wallet" | "recovery", txid?: string) => (mint
 describe("external recipient SYSX mint", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    clearPendingNativeConversion(returnConversionId(mockTransfer.id, "mint-sysx"), mockTxid);
+    clearPendingNativeConversion(sysxSubmissionId(mockTransfer.id, "mint-sysx"), mockTxid);
     mockSelected = undefined; mockError = undefined; mockEnabled = true;
     mockFrame = false;
     mockFunding = undefined;
@@ -194,7 +194,7 @@ describe("external recipient SYSX mint", () => {
   });
 
   it("keeps a saved legacy mint ready to resume without opening the wallet", async () => {
-    recordNativeConversion(returnConversionId(mockTransfer.id, "mint-sysx"), mockTxid);
+    recordNativeConversion(sysxSubmissionId(mockTransfer.id, "mint-sysx"), mockTxid);
     expect(renderMint()).toContain("Save it to continue");
     await expect(run("wallet")).resolves.toBe(mockTxid);
     expect(requestSponsoredUtxo).not.toHaveBeenCalled();
@@ -205,7 +205,7 @@ describe("external recipient SYSX mint", () => {
   it.each([ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX, ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX] as const)(
     "saves the received %s hash after a wallet change without another quote or signature", status => {
       const original = mockTransfer.status;
-      const id = returnConversionId(mockTransfer.id, status);
+      const id = sysxSubmissionId(mockTransfer.id, status);
       const receipt = recordNativeConversion(id, mockTxid);
       try {
         mockTransfer.status = status;
