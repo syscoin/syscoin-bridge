@@ -27,7 +27,14 @@ compose_config() {
   fi
 }
 
-BRIDGE_ENV_FILE="$test_dir/backend.env" \
+unset BRIDGE_IMAGE
+export BRIDGE_ENV_FILE="$test_dir/backend.env"
+if compose_config --env-file "$BRIDGE_ENV_FILE" -f "$script_dir/docker-compose.yaml" config --quiet 2>/dev/null; then
+  echo "Managed Compose must not select an image implicitly" >&2
+  exit 1
+fi
+BRIDGE_IMAGE="ghcr.io/syscoin/syscoin-bridge@sha256:$(printf '%064d' 1)"
+export BRIDGE_IMAGE
   compose_config \
     --env-file "$test_dir/backend.env" \
     -f "$script_dir/docker-compose.yaml" \
@@ -38,6 +45,9 @@ BRIDGE_ENV_FILE="$test_dir/backend.env" \
     process.stdin.on("data", (chunk) => { input += chunk; });
     process.stdin.on("end", () => {
       const config = JSON.parse(input);
+      if (config.services["syscoin-bridge"].image !== process.env.BRIDGE_IMAGE) {
+        throw new Error("Managed Compose lost the reviewed image digest");
+      }
       const bridge = config.services["syscoin-bridge"].environment;
       if (bridge.MONGODB_URI !== "") {
         throw new Error("Managed Compose retained a stale MongoDB URI");

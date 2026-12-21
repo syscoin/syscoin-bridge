@@ -295,6 +295,46 @@ yarn build
 docker build -t syscoin/bridge .
 ```
 
+### Promote one backend after the legacy drain
+
+A push to `main` builds a candidate image tagged `sha-<full revision>`.
+The workflow records its digest in the build summary. Publishing the image
+leaves both running backends untouched. Keep the old compatible deployment
+available until the drain in step 2 of the cutover below is complete. Hold
+any separate frontend promotion (including Vercel) independently.
+
+1. Protect the `staging` (Tanenbaum) and `production` (mainnet) GitHub
+   environments with required reviewers and restrict promotions to `main`.
+   Keep the host credentials and clearance in the corresponding environment.
+   Do not set a repository or organization default for the clearance.
+2. Reconcile both chains through the finalized pause, including transactions
+   made outside the app. Retain the per-transfer ledger privately. An operator
+   must verify its contents, pinned block hashes, pause state and image against
+   the intended release. The workflow checks the operator's summary and
+   cannot establish chain inclusion or completeness by itself.
+3. Set that environment's `LEGACY_BRIDGE_CLEARANCE` variable to one JSON object.
+   Supply the following fields. Use JSON numbers for counts, heights and chain
+   IDs. Keep customer data, transaction lists and secrets out of the summary.
+
+   | Fields | Required values |
+   | --- | --- |
+   | `chainId` | 5700 for Tanenbaum or 57 for mainnet |
+   | `revision` | Full 40-character lowercase Git SHA on main |
+   | `imageSha256`, `ledgerSha256` | Published image digest and SHA-256 of the approved ledger |
+   | `finalizedPauseHeight`, `finalizedPauseHash` | Finalized NEVM pause block height and hash |
+   | `syscoinHeight`, `syscoinBlockHash` | Corresponding reconciled Core height and hash |
+   | `unmatchedDeposits`, `unmatchedBurns`, `pendingWalletRequests`, `pendingSponsorJobs` | All four must be zero |
+
+   Each hash or digest is 64 lowercase hexadecimal digits without a prefix.
+   Heights must be positive integers.
+4. Dispatch **Build bridge image or promote one backend** from `main` for
+   that single network. Review the exact commit before approval. The job
+   checks clearance before host access and verifies the image's revision
+   before starting Compose. For manual Compose validation, set `BRIDGE_IMAGE`
+   to the approved `ghcr.io/syscoin/syscoin-bridge@sha256:<digest>`.
+   Remove the clearance after promotion or if the pause, ledger or candidate
+   changes. Leave the bridge closed until the separate activation checks pass.
+
 ### Environment Variables (for Production Docker)
 
 The backend deployment treats the Compose environment files as authoritative:
@@ -454,7 +494,9 @@ commitment for every mint, including claims for earlier deposits.
    bridge database. Resolve pending wallet requests and signed sponsor jobs.
    Settle SYS-to-NEVM relays before calling `setPaused(true)`, which also stops
    payouts. Recheck both chains through the finalized pause block for late
-   submissions. Record both chain tips and the matching transaction IDs.
+   submissions. Match every Syscoin burn to its NEVM payout as well as
+   every NEVM deposit to its confirmed Syscoin mint. Record both chain tips
+   and the matching transaction IDs for the backend promotion check above.
    Require zero outstanding transfers before upgrading the proxy or installing
    this build. Complete every legacy mint by Syscoin height `A - 1`. If anything
    remains outstanding, stop the cutover and reconcile on the old deployment.

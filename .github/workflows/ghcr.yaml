@@ -1,6 +1,15 @@
-name: Next Application Build, Push, and Deploy
+name: Build bridge image or promote one backend
 
 on:
+  workflow_dispatch:
+    inputs:
+      network:
+        description: "Promote the cleared main revision to one backend"
+        type: choice
+        required: true
+        options:
+          - tanenbaum
+          - mainnet
   release:
     types: [released]
   push:
@@ -12,6 +21,7 @@ on:
 
 jobs:
   docker:
+    if: github.event_name != 'workflow_dispatch'
     permissions:
       contents: read
       packages: write
@@ -40,12 +50,12 @@ jobs:
             ghcr.io/syscoin/syscoin-bridge
           tags: |
             type=schedule
-            type=ref,event=branch
+            type=ref,event=branch,enable=${{ github.ref != 'refs/heads/main' }}
             type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha
+            type=sha,format=long
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
@@ -55,6 +65,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v5
         with:
           pull: true
@@ -65,6 +76,11 @@ jobs:
             NEXT_PUBLIC_COMMIT_HASH=${{ github.sha }}
             NEXT_PUBLIC_REPO_URL=https://github.com/${{ github.repository }}
 
+      - name: Record candidate for operator review
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "Revision $GITHUB_SHA built $DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Write metadata
         run: "cp $DOCKER_METADATA_OUTPUT_BAKE_FILE metadata.json"
 
@@ -74,29 +90,15 @@ jobs:
           name: metadata
           path: metadata.json
 
-  deploy-backends:
-    needs: docker
-    if: github.event_name == 'push' && github.ref_name == 'main'
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        include:
-          - name: tanenbaum
-            environment: staging
-            compose_dir: /home/ubuntu/syscoin-bridge-testnet
-            bridge_port: "4000"
-            api_origin: https://bridge-api.tanenbaum.io
-            expected_testnet: "true"
-          - name: mainnet
-            environment: production
-            compose_dir: /home/ubuntu/syscoin-bridge-mainnet
-            bridge_port: "3000"
-            api_origin: https://bridge-api.syscoin.org
-            expected_testnet: "false"
+  promote-backend:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      (inputs.network == 'tanenbaum' || inputs.network == 'mainnet')
+    concurrency:
+      group: bridge-promotion-${{ inputs.network }}
+      cancel-in-progress: false
     environment:
-      name: ${{ matrix.environment }}
-      url: ${{ matrix.api_origin }}
+      name: ${{ inputs.network == 'mainnet' && 'production' || 'staging' }}
     permissions:
       deployments: write
       contents: read
@@ -106,53 +108,49 @@ jobs:
       - name: Checkout deployment configuration
         uses: actions/checkout@v4
 
-      - name: Download metadata
-        uses: actions/download-artifact@v4
-        with:
-          name: metadata
-          path: ./metadata
+      - name: Require reconciliation before touching either host
+        id: clearance
+        env:
+          TARGET_NETWORK: ${{ inputs.network }}
+          LEGACY_BRIDGE_CLEARANCE: ${{ vars.LEGACY_BRIDGE_CLEARANCE }}
+        run: node deploy/check-promotion.js
 
-      - name: Read Metadata
-        id: read-metadata
-        run: |
-          cd metadata
-          image=$(jq -er '.target["docker-metadata-action"].tags[] | select(test(":sha-[0-9a-f]+$"))' metadata.json)
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-        shell: bash
-
-      - name: Install ${{ matrix.name }} Compose configuration
+      - name: Install ${{ inputs.network }} Compose configuration
         uses: appleboy/scp-action@v1.0.0
         with:
           host: ${{ secrets.HETZNER_HOST || secrets.HETZNER_STAGING_HOST }}
           username: ubuntu
           key: ${{ secrets.HETZNER_SSH_KEY }}
           source: deploy/docker-compose.yaml,deploy/restore-mongo-env.sh,deploy/validate-env.sh
-          target: ${{ matrix.compose_dir }}
+          target: ${{ steps.clearance.outputs.compose_dir }}
           strip_components: 1
           overwrite: true
 
-      - name: Deploy ${{ matrix.name }} backend
+      - name: Deploy ${{ inputs.network }} backend
         uses: appleboy/ssh-action@v1.2.5
         env:
-          BRIDGE_IMAGE: ${{ steps.read-metadata.outputs.image }}
-          BRIDGE_PORT: ${{ matrix.bridge_port }}
-          COMPOSE_DIR: ${{ matrix.compose_dir }}
+          BRIDGE_IMAGE: ${{ steps.clearance.outputs.image }}
+          BRIDGE_REVISION: ${{ github.sha }}
+          BRIDGE_PORT: ${{ steps.clearance.outputs.bridge_port }}
+          COMPOSE_DIR: ${{ steps.clearance.outputs.compose_dir }}
           GHCR_TOKEN: ${{ github.token }}
           GHCR_USER: ${{ github.repository_owner }}
         with:
           host: ${{ secrets.HETZNER_HOST || secrets.HETZNER_STAGING_HOST }}
           username: ubuntu
           key: ${{ secrets.HETZNER_SSH_KEY }}
-          envs: BRIDGE_IMAGE,BRIDGE_PORT,COMPOSE_DIR,GHCR_TOKEN,GHCR_USER
+          envs: BRIDGE_IMAGE,BRIDGE_REVISION,BRIDGE_PORT,COMPOSE_DIR,GHCR_TOKEN,GHCR_USER
           script: |
             set -eu
             echo "$GHCR_TOKEN" | sudo docker login ghcr.io --username "$GHCR_USER" --password-stdin >/dev/null
             trap 'sudo docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+            sudo docker pull "$BRIDGE_IMAGE"
+            revision=$(sudo docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$BRIDGE_IMAGE")
+            test "$revision" = "$BRIDGE_REVISION"
             cd "$COMPOSE_DIR"
             sh ./restore-mongo-env.sh .env "$COMPOSE_DIR"
             sh ./validate-env.sh .env
             sudo env BRIDGE_IMAGE="$BRIDGE_IMAGE" docker-compose config --quiet
-            sudo env BRIDGE_IMAGE="$BRIDGE_IMAGE" docker-compose pull syscoin-bridge
             db_container_id=$(sudo env BRIDGE_IMAGE="$BRIDGE_IMAGE" docker-compose ps -q db)
             if [ -n "$db_container_id" ]; then
               sudo env BRIDGE_IMAGE="$BRIDGE_IMAGE" docker-compose run --rm --no-deps \
@@ -195,10 +193,10 @@ jobs:
             '
             test "$(curl -fsS "http://127.0.0.1:$BRIDGE_PORT/api/health")" = '{"message":"ok"}'
 
-      - name: Verify ${{ matrix.name }} public API
+      - name: Verify ${{ inputs.network }} public API
         env:
-          API_ORIGIN: ${{ matrix.api_origin }}
-          EXPECTED_TESTNET: ${{ matrix.expected_testnet }}
+          API_ORIGIN: ${{ steps.clearance.outputs.api_origin }}
+          EXPECTED_TESTNET: ${{ steps.clearance.outputs.expected_testnet }}
         run: |
           curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 "$API_ORIGIN/api/health"
           actual_testnet=$(curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 "$API_ORIGIN/api/constants" | jq -r '.isTestnet')
