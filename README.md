@@ -347,6 +347,12 @@ any separate frontend promotion (including Vercel) independently.
 
 ### Environment Variables (for Production Docker)
 
+The [example environment](.env.example) uses Tanenbaum chain 5700 and host port
+4000. The API listens on port 3000 inside the container on both networks.
+For mainnet, use chain 57 and host port 3000. Set both public and backend
+network flags and chain IDs together, and use the existing ports, endpoints
+and three external Mongo volumes for the selected host.
+
 The backend deployment treats the Compose environment files as authoritative:
 
 - Tanenbaum: `/home/ubuntu/syscoin-bridge-testnet/.env`

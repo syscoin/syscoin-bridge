@@ -59,10 +59,32 @@ class PromotionTarget(unittest.TestCase):
                 "PRIVATE_SETTING=sentinel\n"
                 + "".join(f"{key}={value}\n" for key, value in settings.items() if value is not None)
             )
-            return subprocess.run(
-                [*COMPOSE, "config", "--format", "json"], cwd=root, capture_output=True, check=True,
-                env={"PATH": os.environ["PATH"], "HOME": str(root), "BRIDGE_IMAGE": IMAGE},
-            ).stdout
+            return self.compose_config(root)
+
+    @staticmethod
+    def compose_config(root):
+        return subprocess.run(
+            [*COMPOSE, "config", "--format", "json"], cwd=root, capture_output=True, check=True,
+            env={"PATH": os.environ["PATH"], "HOME": str(root), "BRIDGE_IMAGE": IMAGE},
+        ).stdout
+
+    def test_tanenbaum_example(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            shutil.copyfile(HERE / "docker-compose.yaml", root / "docker-compose.yaml")
+            shutil.copyfile(HERE.parent / ".env.example", root / ".env")
+            result = self.compose_config(root)
+            self.check(TEST, result, accepted=True)
+            self.check(MAIN, result, accepted=False)
+            config = json.loads(result)
+            env = config["services"]["syscoin-bridge"]["environment"]
+            self.assertEqual(env["NEXT_PUBLIC_CHAIN_ID"], env["CHAIN_ID"])
+            self.assertEqual(env["NEXT_PUBLIC_IS_TESTNET"], env["IS_TESTNET"])
+            self.assertEqual(env["INTERNAL_API_BASE_URL"], "http://127.0.0.1:3000")
+            volumes = config["volumes"]
+            for volume in ("db-data", "mongo-config", "mongo-backups"):
+                self.assertTrue(volumes[volume]["external"])
+                self.assertTrue(volumes[volume]["name"].startswith("syscoin-bridge-testnet_"))
 
     def test_real_compose_selection(self):
         for profile, other in ((MAIN, TEST), (TEST, MAIN)):
