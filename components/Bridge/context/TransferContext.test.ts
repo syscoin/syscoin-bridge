@@ -5,7 +5,7 @@ import { join } from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { confirmNoConversionSent, recoverNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
+import { clearPendingNativeConversion, confirmNoConversionSent, recordNativeConversion, recoverNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
 import { id } from "ethers";
 import { utils } from "syscoinjs-lib";
 import { ETH_TO_SYS_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";
@@ -610,6 +610,36 @@ describe("transfer save recovery", () => {
     expect(mockClearPending).toHaveBeenCalledWith(sysxSubmissionId(persisted.id, "burn-sysx"), tx);
   });
 
+  it("offers recovery only for the matching unsaved outbound receipt and repeats the exact PATCH", () => {
+    const tx = "db".repeat(32);
+    const id = sysxSubmissionId(persisted.id, "burn-sysx");
+    cachedTransfer = { ...persisted, type: "sys-to-nevm", status: "burn-sysx", logs: [] };
+    const saved = { ...persisted, type: "sys-to-nevm", status: "confirm-burn-sysx",
+      logs: [{ status: "burn-sysx", payload: { data: { tx } } }] };
+    mutation = { isError: true, variables: saved, error: new Error("Still waiting") };
+    recordNativeConversion(id, tx);
+    try {
+      const provider = renderProvider(newTransfer);
+      const html = renderToStaticMarkup(provider);
+      expect(html).toContain("Recover saved burn");
+      expect(html).toContain("Retry save");
+      expect(html).not.toContain("Sign and resubmit");
+      const action = provider.props.children.props.children.find((e: React.ReactElement<any>) => e?.props?.onRecovered);
+      expect(action.props.txid).toBe(tx);
+      expect(mockSave).not.toHaveBeenCalled();
+      action.props.onRecovered();
+      expect(mockSave).toHaveBeenCalledWith(saved);
+      recordNativeConversion(id, "fe".repeat(32));
+      expect(renderToStaticMarkup(renderProvider())).not.toContain("Recover saved burn");
+      action.props.onRecovered();
+      expect(mockSave).toHaveBeenCalledTimes(1);
+      expect(mockClearPending).not.toHaveBeenCalled();
+    } finally {
+      clearPendingNativeConversion(id, tx);
+      clearPendingNativeConversion(id, "fe".repeat(32));
+    }
+  });
+
   it.each(intermediateStatuses)("shows failed %s saves without rerunning the transaction step", (status) => {
     mutation = { isError: true, error: new Error("Transaction evidence is not available yet"), variables: { ...pending, status } };
     const element = renderProvider();
@@ -659,7 +689,8 @@ describe("transfer save recovery", () => {
     try {
       const alert = renderProvider(detail).props.children;
       expect(renderToStaticMarkup(alert)).toContain("Edit transaction ID");
-      alert.props.children[1].props.onClick();
+      const edit = alert.props.children.find((child: React.ReactElement<any>) => child?.props?.children === "Edit transaction ID");
+      edit.props.onClick();
       expect(reset).toHaveBeenCalledTimes(1);
       expect(mockSave).not.toHaveBeenCalled();
     } finally {

@@ -1,5 +1,6 @@
 import { Alert, Button } from "@mui/material";
 import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS, TransferStatus } from "@contexts/Transfer/types";
+import { PendingBurnRecovery } from "./WalletBurnRecovery";
 import { useTransfer } from "../context/TransferContext";
 import { readPendingNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
 
@@ -29,6 +30,11 @@ export function useSysxSubmission(
   const resume = receipt && (
     <Alert severity="info" action={<Button onClick={() => save(receipt.tx)}>Save</Button>}>
       A SYSX {mint ? "mint" : "burn"} transaction ID was received. Save it to continue.
+      {!mint && transfer.type === "sys-to-nevm" && <>
+        <div style={{ overflowWrap: "anywhere" }}>Burn ID {receipt.tx}</div>
+        <PendingBurnRecovery key={receipt.tx} transfer={transfer} txid={receipt.tx}
+          onRecovered={() => { if (pending()?.tx === receipt.tx) save(receipt.tx); }} />
+      </>}
     </Alert>
   );
   return { transfer, save, resume };

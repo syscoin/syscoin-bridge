@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";
 import {
   clearPendingNativeConversion, confirmNoConversionSent, nativeConversionState, readPendingNativeConversion,
-  recordNativeConversion, sysxSubmissionId, submitNativeConversion,
+  recordNativeConversion, recoverSavedBurn, sysxSubmissionId, submitNativeConversion,
 } from "../pending-native-conversion";
 import BurnSys from "./BurnSys";
 import BurnSysx from "./BurnSysx";
@@ -78,6 +78,8 @@ it("offers the outbound SYSX burn ID before signing and saves a returned ID afte
   expect(render()).toContain("Disconnected");
   recordNativeConversion(key, tx);
   expect(render()).toContain("Save it to continue");
+  expect(render()).toContain("Recover saved burn");
+  expect(render()).not.toContain("Sign and resubmit");
   expect(render()).not.toContain("Disconnected");
   jest.resetModules();
   const reopened = await import("../pending-native-conversion");
@@ -140,4 +142,27 @@ it("retains the interruption guard when storage fills after wallet dispatch", as
   expect(reopened.nativeConversionState(id)).toBe("review");
   clearPendingNativeConversion(id, tx);
   expect(reopened.nativeConversionState(id)).toBe("ready");
+});
+
+it("serializes explicit recovery across tabs and never clears a receipt while saving", async () => {
+  const id = "one-wallet-prompt";
+  const key = sysxSubmissionId(id, "burn-sysx");
+  const recover = jest.fn(async () => {});
+  const request = jest.fn(async (_name: string, _options: unknown, lock: (value: unknown) => Promise<void>) => lock(null));
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { navigator: { locks: { request } } } });
+  recordNativeConversion(key, tx);
+  try {
+    await expect(recoverSavedBurn(id, tx, recover)).rejects.toThrow("another tab");
+    expect(request).toHaveBeenCalledWith("bridge-native-conversion-" + key, { ifAvailable: true }, expect.any(Function));
+    request.mockImplementation(async (_name, _options, lock) => lock({}));
+    await expect(recoverSavedBurn(id, "ca".repeat(32), recover)).rejects.toThrow("changed");
+    expect(recover).not.toHaveBeenCalled();
+    const active = recoverSavedBurn(id, tx, recover);
+    await expect(recoverSavedBurn(id, tx, recover)).rejects.toThrow("already being recovered");
+    await active;
+    expect(recover).toHaveBeenCalledTimes(1);
+    expect(readPendingNativeConversion(key)?.tx).toBe(tx);
+  } finally {
+    clearPendingNativeConversion(key, tx);
+  }
 });

@@ -16,6 +16,11 @@ export async function reconcileWalletFundedBurn(
   assertWalletBurnIntent(template, transfer, network);
   const psbt = utils.importPsbtFromJson(template, network).psbt;
   const expectedTemplateId = psbt.extractTransaction(true, true).getId();
+  // Native witness signatures preserve the transaction ID. Do not use an
+  // unacknowledged browser ID to look up or broadcast an unrelated transaction.
+  if (transfer.status === "burn-sysx" && expectedTemplateId !== txid) {
+    throw new Error("The transaction ID does not match this transfer's saved wallet burn");
+  }
   const known = await getCoreUtxoTransaction(blockbook, txid, AbortSignal.timeout(5_000));
   const archived = known ? undefined : await TransferModel.findOne({ id: transfer.id }).select("+pendingOutboundBurnRaw").lean();
   const signedHex = known?.hex ?? archived?.pendingOutboundBurnRaw ??

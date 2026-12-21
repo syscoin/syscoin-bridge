@@ -271,6 +271,11 @@ export const canonicalizeTransferProgress = async (
         }
         if (stage === "mint-sysx" || stage === "burn-sysx") {
           const live = await getLiveUtxoTransaction(blockbookUrl(), hash, AbortSignal.timeout(5_000));
+          if (!live && stage === "burn-sysx" && transfer.type === "sys-to-nevm" &&
+              transfer.status === "confirm-burn-sysx") {
+            throw new TransferValidationError(
+              "The SYSX burn is not live on Syscoin yet. Retry saving this transfer without signing again.", 503);
+          }
           requireEvidence(live, "Transfer transaction is not live on Syscoin; retry once it propagates");
           return { ...tx, confirmations: live!.confirmations, hex: live!.hex };
         }

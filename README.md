@@ -184,6 +184,14 @@ Syscoin transaction ID. **Retry save** resends the same transfer record.
 After a reload, open the original transfer and choose **Save** if the browser
 kept the ID. Otherwise use **Recover existing burn** and paste the ID from
 Pali Activity. Saving an existing burn never requires a new burn signature.
+If a wallet-funded burn disappears before the first save, use **Recover saved
+burn** in the original browser. It checks the stored transaction against its
+reserved inputs and can resend the original signed bytes. If those bytes
+are unavailable and the transaction ID matches the saved unsigned burn,
+**Sign and resubmit the saved burn** asks Pali to sign that transaction again.
+Use the original payment account. The bridge requires the same transaction ID
+before broadcasting. If it cannot match the ID, keep it and contact support.
+
 If Pali shows several different burn IDs, keep all of them and contact support.
 Each confirmed burn has a separate proof and payout.
 

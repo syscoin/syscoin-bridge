@@ -170,7 +170,7 @@ describe("outbound bridge fee sponsorship at activation", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each(["recover-burn", "user-fund-burn", "prepare-wallet-burn", "prepare-burn", "submit-burn"] as const)(
+  it.each(["recover-burn", "user-fund-burn", "prepare-wallet-burn", "prepare-burn", "submit-burn", "reconcile-submission"] as const)(
     "requires the transfer capability before recovering or authorizing wallet funding (%s)", async action => {
       process.env.FOUNDATION_FUNDED = "false";
       jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockRejectedValue(new TransferWriteUnauthorizedError());

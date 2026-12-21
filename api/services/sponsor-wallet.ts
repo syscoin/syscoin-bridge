@@ -741,6 +741,16 @@ export class SponsorWalletService {
   }
 
   public async reconcileSubmittedUtxo(transfer: ITransfer, txid: string, signed?: UTXOTransaction) {
+    // Before the first PATCH there is no transfer log to authorize recovery.
+    // Only the wallet template reserved by this transfer can stand in for it.
+    if (transfer.type === "sys-to-nevm" && transfer.status === "burn-sysx") {
+      const funding = await this.getExistingUtxoSponsorship(transfer.id, UTXO_BURN_ACTION);
+      if (funding?.status !== "user-funded" || funding.walletBurnVersion !== 1 || !funding.walletBurnPsbt) {
+        throw new Error("No saved wallet burn is available for this transfer");
+      }
+      return reconcileWalletFundedBurn(transfer, txid, funding.walletBurnPsbt, getUtxoBlockbookUrl(), getUtxoNetwork(), signed);
+    }
+
     const attempts = [{ "transaction.hash": txid }, { "utxoBroadcastConflict.sponsoredTxid": txid }];
     const reads = { readConcern: { level: "majority" as const }, readPreference: "primary" as const };
     let row = await SponsorWalletTransactions.findOne({

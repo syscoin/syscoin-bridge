@@ -1,13 +1,10 @@
-import { Alert, Button, CircularProgress, Link } from "@mui/material";
+import { Alert, CircularProgress, Link } from "@mui/material";
 import { useTransfer } from "../context/TransferContext";
 import { useUtxoTransaction } from "components/Bridge/hooks/useUtxoTransaction";
-import { ITransfer, ITransferLog, TransferStatus } from "@contexts/Transfer/types";
+import { ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 import React, { useEffect, useState } from "react";
 import { requestSponsoredUtxo } from "../hooks/sponsored-utxo";
-import { retryWalletFundedBurn } from "../wallet-funded-burn-recovery";
-import UTXOStepWrapper from "../UTXOStepWrapper";
-import { useSyscoin } from "../context/Syscoin";
-import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
+import { WalletBurnRetry } from "./WalletBurnRecovery";
 import { useConstants } from "@contexts/useConstants";
 
 type Props = {
@@ -16,28 +13,6 @@ type Props = {
   successStatus: TransferStatus;
   sourceStatus: TransferStatus;
   confirmations?: number;
-};
-
-const WalletBurnRetry = ({ transfer, txid }: { transfer: ITransfer; txid: string }) => {
-  const { network } = useSyscoin();
-  const { signTransaction } = usePaliWalletV2();
-  const [signing, setSigning] = useState(false);
-  const [error, setError] = useState("");
-  const retry = async () => {
-    setSigning(true);
-    setError("");
-    try {
-      await retryWalletFundedBurn(transfer, txid, network, signTransaction);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to resubmit the saved burn.");
-    } finally {
-      setSigning(false);
-    }
-  };
-  return <UTXOStepWrapper>
-    <Button onClick={retry} disabled={signing}>Sign and resubmit the saved burn</Button>
-    {error && <Alert severity="error">{error}</Alert>}
-  </UTXOStepWrapper>;
 };
 
 const BridgeStepConfirmUTXOTransaction: React.FC<Props> = ({

@@ -8,6 +8,7 @@ import SponsorUtxoReservation from "models/sponsor-utxo-reservation";
 import SponsorWalletService from "../sponsor-wallet";
 import * as conflicts from "../sponsor-utxo-conflict";
 import bridgeStatus from "./fixtures/blockbook-bridge-status.json";
+import walletTemplate from "./fixtures/pali-p2mr-wallet-burn.json";
 import payment from "./fixtures/pali-p2mr-sponsored-burn.json";
 
 const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
@@ -76,6 +77,37 @@ suite("durable sponsored UTXO submission", () => {
     const send = jest.spyOn(utils, "sendRawTransaction").mockResolvedValue({ result: hash });
     return { send, set: (value: typeof chain) => { chain = value; } };
   };
+
+  it("reopens only this transfer's durable pre-save wallet burn after service restart", async () => {
+    const pending = { ...transfer, status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX, logs: [] };
+    const txid = utils.importPsbtFromJson(walletTemplate, network).psbt.extractTransaction(true, true).getId();
+    const lookup = jest.spyOn(global, "fetch").mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/v2/") {
+        return Response.json({ ...bridgeStatus, backend: { ...bridgeStatus.backend, chain: "test", p2mr: {
+          ...bridgeStatus.backend.p2mr, shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1",
+          genesisHash: "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222",
+        } } });
+      }
+      const id = path.split("/").pop();
+      return Response.json({ error: `Transaction '${id}' not found` }, { status: 404 });
+    });
+    const send = jest.spyOn(utils, "sendRawTransaction").mockRejectedValue(new Error("Unexpected broadcast"));
+    const record = { transferId: pending.id, action: "burn-sysx", status: "user-funded",
+      walletBurnVersion: 1, walletBurnPsbt: JSON.stringify(walletTemplate) } as const;
+    await SponsorWalletTransactions.create(record);
+    await expect(new SponsorWalletService().reconcileSubmittedUtxo({ ...pending, id: "other-id" }, txid))
+      .rejects.toThrow("No saved wallet burn");
+    await expect(new SponsorWalletService().reconcileSubmittedUtxo(pending, "af".repeat(32)))
+      .rejects.toThrow("does not match");
+    expect(lookup).not.toHaveBeenCalled();
+    await expect(new SponsorWalletService().reconcileSubmittedUtxo(pending, txid)).resolves.toMatchObject({
+      walletFunded: true, txid, psbt: walletTemplate,
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(await SponsorWalletTransactions.findOne({ transferId: pending.id }).lean()).toMatchObject(record);
+    expect(await SponsorWalletTransactions.countDocuments()).toBe(1);
+  });
 
   it("retains the fee across acknowledgement, eviction, confirmation, and rollback", async () => {
     const chain = backend();

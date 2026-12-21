@@ -21,7 +21,8 @@ import {
   getTransferWriteToken,
 } from "utils/transfer-write-token";
 import { acknowledgeFreezeBurn } from "../pending-freeze-burn";
-import { clearPendingNativeConversion, nativeConversionState, sysxSubmissionId } from "../pending-native-conversion";
+import { PendingBurnRecovery } from "../Steps/WalletBurnRecovery";
+import { clearPendingNativeConversion, nativeConversionState, readPendingNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
 import {
   requestTransferCreationAuthorization,
   TransferCreationAuthorization,
@@ -260,6 +261,14 @@ export const TransferContextProvider: React.FC<
             : `Unable to save transfer: ${
                 saveError instanceof Error ? saveError.message : "Please retry."
               }`}
+          {isSaveError && !isSaving && recoveryId && transfer?.type === "sys-to-nevm" &&
+            transfer.status === "burn-sysx" && typeof pendingBurn === "string" &&
+            readPendingNativeConversion(recoveryId)?.tx === pendingBurn && (
+            <PendingBurnRecovery key={pendingBurn} transfer={transfer} txid={pendingBurn}
+              onRecovered={() => {
+                if (readPendingNativeConversion(recoveryId)?.tx === pendingBurn) saveTransfer(unsavedTransfer);
+              }} />
+          )}
           {isSaveError && !isSaving && recoveryId && nativeConversionState(recoveryId) === "review" && (
             <Button onClick={() => resetSave()}>Edit transaction ID</Button>
           )}

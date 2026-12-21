@@ -562,6 +562,18 @@ describe("canonical transfer progress", () => {
     expect(mockFetchRawTx.mock.calls.map(([, hash]) => hash)).toEqual([burn.txid, burn.txid]);
   });
 
+  it("also retries the save when the index sees the burn before the live lookup", async () => {
+    const burn = wireTransaction("burn-sysx-nevm");
+    const value = transfer({ status: "confirm-burn-sysx", logs: [log("burn-sysx", { tx: burn.txid })] });
+    installUtxo(burn);
+    mockFetchCoreTx.mockImplementationOnce(async () =>
+      Response.json({ error: `Transaction '${burn.txid}' not found` }, { status: 404 }));
+
+    await expect(canonicalizeTransferProgress(value)).rejects.toMatchObject({ status: 503 });
+    await expect(canonicalizeTransferProgress(value)).resolves.toEqual(value);
+    expect(mockFetchRawTx.mock.calls.map(([, hash]) => hash)).toEqual([burn.txid, burn.txid]);
+  });
+
   it("keeps a mismatched Blockbook transaction terminal", async () => {
     const burn = wireTransaction("burn-sysx-nevm");
     mockFetchRawTx.mockResolvedValueOnce({ ...burn, txid: "ff".repeat(32) });

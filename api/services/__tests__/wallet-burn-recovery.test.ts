@@ -15,7 +15,10 @@ import payment from "./fixtures/pali-p2mr-sponsored-burn.json";
 jest.mock("lib/mongodb", () => ({ __esModule: true, default: jest.fn(async () => {}) }));
 jest.mock("../bridge-activation", () => ({ ...jest.requireActual<typeof import("../bridge-activation")>("../bridge-activation"), checkBridgeDepositAccount: jest.fn() }));
 jest.mock("utils/transfer-write-token", () => ({ getTransferWriteToken: () => "test-write-token" }));
-jest.mock("components/Bridge/transfer-signing-intent", () => ({ verifyTransferSigningIntent: jest.fn() }));
+jest.mock("components/Bridge/transfer-signing-intent", () => ({
+  ...jest.requireActual<typeof import("components/Bridge/transfer-signing-intent")>("components/Bridge/transfer-signing-intent"),
+  verifyTransferSigningIntent: jest.fn(),
+}));
 
 const network = utils.syscoinNetworks.testnet;
 const psbt = utils.importPsbtFromJson(original, network).psbt;
@@ -112,4 +115,85 @@ it("requires a recorded hash and refuses dispatch or signing on an uncertain nod
   coreState="orphan";jest.mocked(checkBridgeDepositAccount).mockRejectedValueOnce(new Error("cutoff reached"));
   await expect(retryWalletFundedBurn(transfer,txid,network,sign)).rejects.toThrow("cutoff reached");
   expect(sign).not.toHaveBeenCalled(); expect(utils.sendRawTransaction).not.toHaveBeenCalled();
+});
+
+const unsaved: ITransfer = { ...transfer, status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX, logs: [] };
+
+it.each(["missing", "live", "orphan"] as const)("recovers a wallet burn (%s) before the first progress save", async state => {
+  jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue(unsaved);
+  jest.mocked(verifyTransferSigningIntent).mockResolvedValue(unsaved as any);
+  coreState = state;
+  const sign = jest.fn(async () => signed);
+  const check = await sendRoute({action: "reconcile-submission", txid});
+  expect(check.status).toBe(200);
+  const recovered = await check.json();
+  expect(recovered).toMatchObject({ walletFunded: true, txid });
+  if (state === "missing") expect(recovered.psbt).toEqual(original);
+  else expect(recovered.psbt).toBeUndefined();
+  expect(utils.sendRawTransaction).toHaveBeenCalledTimes(state === "orphan" ? 1 : 0);
+  await retryWalletFundedBurn(unsaved, txid, network, sign);
+  await retryWalletFundedBurn(unsaved, txid, network, sign);
+  expect(sign).toHaveBeenCalledTimes(state === "missing" ? 1 : 0);
+  expect(utils.sendRawTransaction).toHaveBeenCalledTimes(state === "live" ? 0 : 1);
+  expect(unsaved.logs).toEqual([]);
+});
+
+it("requires the exact durable wallet template for an unrecorded burn", async () => {
+  jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue(unsaved);
+  const reconcile = (hash = txid) => sendRoute({action: "reconcile-submission", txid: hash});
+  expect((await reconcile("aa".repeat(32))).status).toBe(400);
+  expect(global.fetch).not.toHaveBeenCalled();
+  for (const row of [null, { ...walletRow, status: "pending" }, { ...walletRow, walletBurnVersion: 0 },
+      { ...walletRow, walletBurnPsbt: undefined }]) {
+    jest.mocked(SponsorWalletTransactions.findOne).mockResolvedValueOnce(row as any);
+    expect((await reconcile()).status).toBe(400);
+  }
+  jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue({ ...unsaved, amount: "0.2" });
+  expect((await reconcile()).status).toBe(400);
+  expect(global.fetch).not.toHaveBeenCalled();
+  expect(utils.sendRawTransaction).not.toHaveBeenCalled();
+});
+
+it("does not extend unrecorded recovery to other steps or replace an existing burn ID", async () => {
+  for (const candidate of [{ ...unsaved, type: "nevm-to-sys" }, { ...unsaved, status: "burn-sys" },
+      { ...unsaved, logs: [{ status: "burn-sysx", payload: { data: { tx: "ef".repeat(32) } } }] }]) {
+    jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue(candidate as ITransfer);
+    expect((await sendRoute({action: "reconcile-submission", txid})).status).toBe(400);
+  }
+  expect(SponsorWalletTransactions.findOne).not.toHaveBeenCalled();
+  expect(utils.sendRawTransaction).not.toHaveBeenCalled();
+});
+
+it("retains the original burn when a pre-save recovery loses its node or hits the bridge cutoff", async () => {
+  jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue(unsaved);
+  const sign = jest.fn(async () => signed);
+  coreState = "offline";
+  await expect(retryWalletFundedBurn(unsaved, txid, network, sign)).rejects.toThrow();
+  coreState = "missing";
+  jest.mocked(checkBridgeDepositAccount).mockRejectedValueOnce(new Error("cutoff reached"));
+  await expect(retryWalletFundedBurn(unsaved, txid, network, sign)).rejects.toThrow("cutoff reached");
+  expect(sign).not.toHaveBeenCalled();
+  expect(utils.sendRawTransaction).not.toHaveBeenCalled();
+});
+
+it("checks the selected Frame payment account again before asking Pali to sign", async () => {
+  jest.mocked(TransferService.prototype.getAuthorizedTransfer).mockResolvedValue(unsaved);
+  jest.mocked(verifyTransferSigningIntent).mockResolvedValue({ ...unsaved, frame: {} } as any);
+  const sign = jest.fn(async () => signed);
+  const otherWallet = { connectedAccount: "another-account" } as any;
+  await expect(retryWalletFundedBurn(unsaved, txid, network, sign, otherWallet)).rejects.toThrow("matching P2MR");
+  expect(sign).not.toHaveBeenCalled();
+  expect(utils.sendRawTransaction).not.toHaveBeenCalled();
+});
+
+it("rejects a different transaction before prompting the wallet even if the amount and recipient match", async () => {
+  const wrong = "dd".repeat(32);
+  jest.mocked(verifyTransferSigningIntent).mockResolvedValue(unsaved as any);
+  jest.mocked(global.fetch).mockResolvedValueOnce(Response.json({
+    sponsored: false, walletFunded: true, txid: wrong, psbt: original,
+  }));
+  const sign = jest.fn(async () => signed);
+  await expect(retryWalletFundedBurn(unsaved, wrong, network, sign)).rejects.toThrow("transaction ID changed");
+  expect(sign).not.toHaveBeenCalled();
+  expect(utils.sendRawTransaction).not.toHaveBeenCalled();
 });

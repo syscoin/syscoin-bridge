@@ -110,6 +110,38 @@ export const sysxSubmissionId = (id: string, stage: SysxStage) => `${id}:${stage
 
 type Submit = (pending: () => string | undefined, beforeSend: () => void) => Promise<string>;
 
+async function withConversionLock<T>(id: string, lockTabs: boolean, run: () => Promise<T>): Promise<T> {
+  submitting.add(id);
+  changed();
+  try {
+    // Never queue a second wallet prompt behind an outstanding request in another tab.
+    const locks = typeof window !== "undefined" && window.navigator?.locks;
+    if (lockTabs && locks && locks.request) {
+      return await locks.request(storageKey(id), { ifAvailable: true }, lock => {
+        if (!lock) throw new Error("This conversion is already in progress in another tab.");
+        return run();
+      });
+    }
+    return await run();
+  } finally {
+    submitting.delete(id);
+    changed();
+  }
+}
+
+// Recovery reuses the original submission lock and never clears the receipt.
+// Another tab may have acknowledged the save while this tab was disconnected.
+export async function recoverSavedBurn<T>(transferId: string, txid: string, recover: () => Promise<T>) {
+  const id = sysxSubmissionId(transferId, "burn-sysx");
+  if (submitting.has(id)) throw new Error("This burn is already being recovered.");
+  return withConversionLock(id, true, async () => {
+    if (readPendingNativeConversion(id)?.tx !== txid) {
+      throw new Error("The saved burn has changed. Refresh the transfer.");
+    }
+    return recover();
+  });
+}
+
 // Reserve by transfer and stage through preparation and dispatch. An interrupted
 // wallet-funded conversion also needs an explicit review before another attempt.
 export async function submitNativeConversion(
@@ -138,22 +170,7 @@ export async function submitNativeConversion(
     }
     return readPendingNativeConversion(id) ?? recordNativeConversion(id, tx.toLowerCase());
   };
-  submitting.add(id);
-  changed();
-  try {
-    // Never queue a second wallet prompt behind an outstanding request in another tab.
-    const locks = typeof window !== "undefined" && window.navigator?.locks;
-    if (stage !== "mint-sysx" && locks && locks.request) {
-      return await locks.request(storageKey(id), { ifAvailable: true }, lock => {
-        if (!lock) throw new Error("This conversion is already in progress in another tab.");
-        return run();
-      });
-    }
-    return await run();
-  } finally {
-    submitting.delete(id);
-    changed();
-  }
+  return withConversionLock(id, stage !== "mint-sysx", run);
 }
 
 export async function submitSysxConversion(

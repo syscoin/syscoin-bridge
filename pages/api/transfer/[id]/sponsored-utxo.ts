@@ -54,9 +54,11 @@ const handler: NextApiHandler = async (req, res) => {
       getTransferWriteTokens(req)
     );
     if (action === "reconcile-submission") {
-      if (typeof txid !== "string" || !/^[a-f0-9]{64}$/.test(txid) ||
-          !transfer.logs.some(log => (log.status === "mint-sysx" || log.status === "burn-sysx") &&
-            log.payload?.data?.tx === txid)) {
+      const awaitingFirstSave = transfer.type === "sys-to-nevm" && transfer.status === "burn-sysx" &&
+        !transfer.logs.some(log => log.status === "burn-sysx");
+      const recorded = transfer.logs.some(log => (log.status === "mint-sysx" || log.status === "burn-sysx") &&
+        log.payload?.data?.tx === txid);
+      if (typeof txid !== "string" || !/^[a-f0-9]{64}$/.test(txid) || (!recorded && !awaitingFirstSave)) {
         return res.status(400).json({ message: "Missing recorded sponsored transaction hash" });
       }
       return res.status(200).json(await sponsorWalletService.reconcileSubmittedUtxo(transfer, txid, transaction));
