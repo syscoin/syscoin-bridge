@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, jest } from "@jest/globals";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { COMMON_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import ConfirmNEVMTransaction from "./ConfirmNEVMTransaction";
 
 const hash = `0x${"a".repeat(64)}`;
@@ -18,7 +18,7 @@ const mockTransfer: ITransfer = {
 };
 const receipt = { transactionHash: hash };
 let mockPayoutTransfer = mockTransfer;
-let mockConfirmation: { confirmedReceipt: typeof receipt | null; receivedPayoutHash?: string };
+let mockConfirmation: { confirmedReceipt: typeof receipt | null; receivedPayoutHash?: string; failedDepositHash?: string };
 let mockFetchedAfterMount: boolean, mockIsSuccess: boolean;
 
 jest.mock("react", () => ({
@@ -42,6 +42,7 @@ jest.mock("@mui/material", () => ({
   Typography: ({ children }: { children: ReactNode }) => children,
   Link: ({ href, children }: { href: string; children: ReactNode }) => createElement("a", { href }, children),
   CircularProgress: () => null,
+  Button: ({ children }: { children: ReactNode }) => createElement("button", null, children),
 }));
 
 const render = () => renderToStaticMarkup(createElement(ConfirmNEVMTransaction, {
@@ -109,5 +110,23 @@ it("passes a refetched receipt-only burn to the payout check and waits for final
   expect(mockCheck).toHaveBeenCalledWith(hash, expect.objectContaining({
     finalizedPayout: expect.objectContaining({ sourceBurn: mockBurnHash }),
   }));
+  expect(mockSave).not.toHaveBeenCalled();
+});
+
+it("shows a failed deposit hash and only offers a receipt recheck", () => {
+  mockPayoutTransfer = {
+    ...mockTransfer, type: "nevm-to-sys", status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_FREEZE_BURN_SYS,
+    logs: [{ status: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS, date: 1, payload: { message: "", data: { hash } } }],
+  };
+  mockConfirmation = { confirmedReceipt: null, failedDepositHash: hash };
+  const display = () => renderToStaticMarkup(createElement(ConfirmNEVMTransaction, {
+    sourceStatus: ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS, successStatus: ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX,
+    loadingMessage: "Waiting for deposit", invalidStateMessage: "Missing deposit",
+  }));
+  const html = display();
+  expect(html).toContain("deposit failed");
+  expect(html).toContain("Check receipt again");
+  expect(html).toContain(`href="https://nevm.example/tx/${hash}"`);
+  expect(html).not.toContain("Waiting for deposit");
   expect(mockSave).not.toHaveBeenCalled();
 });

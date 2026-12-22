@@ -8,6 +8,7 @@ import { ConnectValidateStartTransferButton } from "./StartTransferButton";
 let recipient = "0x" + "11".repeat(20);
 let isTestnet = false;
 let mockFrame = false;
+let mockNevmError = false;
 let mockUtxoBalance = "100000000";
 let legacyAddress: string | undefined;
 const commitment = "42".repeat(32);
@@ -36,7 +37,7 @@ jest.mock("@contexts/PaliWallet/usePaliWallet", () => ({
 }));
 jest.mock("utils/balance-hooks", () => ({
   useUtxoBalanceBaseUnits: () => ({ isFetched: true, isError: false, data: mockUtxoBalance }),
-  useNevmBalanceBaseUnits: () => ({ isFetched: true, isError: false, data: "1000000000000000000" }),
+  useNevmBalanceBaseUnits: () => ({ isFetched: true, isError: mockNevmError, data: "1000000000000000000" }),
 }));
 jest.mock("../../hooks/useFeatureFlags", () => ({
   useFeatureFlags: () => ({ isEnabled: () => false, canSponsorProof: () => true }),
@@ -119,5 +120,23 @@ it.each([false, true])("explains both return fees at the start minimum on testne
   } finally {
     mockFrame = false;
     mockUtxoBalance = "100000000";
+  }
+});
+
+it("blocks a paid return on a failed balance refresh even if the query has stale funds", () => {
+  mockNevmError = true;
+  mockFrame = true;
+  recipient = "0x" + "11".repeat(20);
+  legacyAddress = undefined;
+  try {
+    const html = renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, {
+      transfer: { ...transfer, type: "nevm-to-sys" }, isSaving: false,
+    }));
+    expect(html).toContain("Unable to check the NEVM gas balance.");
+    expect(html).toContain("disabled");
+    expect(html).not.toContain("Insufficient SYS for gas");
+  } finally {
+    mockNevmError = false;
+    mockFrame = false;
   }
 });

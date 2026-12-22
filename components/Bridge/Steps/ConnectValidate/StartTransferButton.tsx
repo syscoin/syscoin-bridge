@@ -81,10 +81,10 @@ export const ConnectValidateStartTransferButton: React.FC<{
     useSysx && sysxReady && canOfferSysxSponsorship(wallet, isTestnet, utxoAddress, utxoXpub);
 
   const needsNevmGas = !proofSponsored && Boolean(nevmAddress);
-  const hasNevmBalance = nevmBalance.data !== undefined;
+  const hasNevmBalance = !nevmBalance.isError && nevmBalance.data !== undefined;
   const isNevmNotEnoughGas =
     needsNevmGas &&
-    nevmBalance.data !== undefined &&
+    hasNevmBalance &&
     BigInt(
       getTransferableSyscoinBaseUnits({
         balanceBaseUnits: nevmBalance.data,

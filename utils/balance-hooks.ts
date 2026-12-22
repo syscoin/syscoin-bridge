@@ -106,21 +106,20 @@ const fetchNevmBalanceBaseUnits = async (
   explorerUrl: string
 ): Promise<string> => {
   const web3 = new Web3(rpcUrl);
-  let balance = await web3.eth.getBalance(address).catch(() => undefined);
+  const balance = await web3.eth.getBalance(address).catch(() => undefined);
+  const valid = (value: unknown): value is string =>
+    typeof value === "string" && /^(?:[0-9]+|0x[0-9a-f]+)$/i.test(value);
+  if (valid(balance)) return normalizeBaseUnits(balance);
 
-  if (balance === undefined) {
-    const url = `${explorerUrl}/api?module=account&action=eth_get_balance&address=${address}&tag=latest`;
-    const response = await fetch(url).then((res) => res.json());
-    balance = response.result;
+  const url = `${explorerUrl}/api?module=account&action=eth_get_balance&address=${encodeURIComponent(address)}&tag=latest`;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("NEVM balance unavailable");
+  const body = await response.json();
+  if (body?.error != null || (body?.status !== undefined && body.status !== "1" && body.status !== 1) ||
+      !valid(body?.result)) {
+    throw new Error("Invalid NEVM balance response");
   }
-
-  if (typeof balance !== "string") return "0";
-
-  try {
-    return normalizeBaseUnits(balance);
-  } catch {
-    return "0";
-  }
+  return normalizeBaseUnits(body.result);
 };
 
 export const useNevmBalance = (address?: string) => {

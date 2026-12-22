@@ -118,6 +118,13 @@ function matchLog(log: Log, nested: Log, receipt: TransactionReceipt, position: 
   "Frame receipt logs do not agree");
 }
 
+export class BridgeFrameExecutionFailed extends Error {
+  constructor() {
+    super("Bridge Frame call did not succeed");
+    Object.setPrototypeOf(this, BridgeFrameExecutionFailed.prototype);
+  }
+}
+
 export function matchedFrameLogs(call: FrameCall, receipt: TransactionReceipt): Log[] {
   const { tx, envelope, index: selected } = call;
   const rpc = receipt as TransactionReceipt & { type: string; payer: string; frameReceipts: Outcome[] };
@@ -132,12 +139,6 @@ export function matchedFrameLogs(call: FrameCall, receipt: TransactionReceipt): 
     same(rpc.payer, frame.target ?? envelope.sender)), "Frame receipt payer has no matching approval");
   check(syscoinUtils.validateFrameReceipts, "Frame-capable Syscoin SDK required");
   check(syscoinUtils.validateFrameReceipts(envelope, rpc.frameReceipts) === receipt.status, "Invalid Frame receipt summary");
-  // A later failure in an atomic group rolls back even a status-1 identity
-  // call with no logs. Independent group failures do not undo our call.
-  for (let i = selected; ; i++) {
-    check(quantity(rpc.frameReceipts[i].status) === BigInt(1), "Bridge Frame call did not succeed");
-    if (!(envelope.frames[i].flags & 4)) break;
-  }
   const selectedLogs: Log[] = [];
   let cursor = 0;
   const first = receipt.logs[0]?.logIndex ?? 0;
@@ -151,6 +152,12 @@ export function matchedFrameLogs(call: FrameCall, receipt: TransactionReceipt): 
     }
   });
   check(cursor === receipt.logs.length, "Unexpected logs in Frame receipt");
+  // SYSCOIN: report a failed call only after validating the entire receipt.
+  // An atomic suffix can roll back this call, but a separate group cannot.
+  for (let i = selected; ; i++) {
+    if (quantity(rpc.frameReceipts[i].status) !== BigInt(1)) throw new BridgeFrameExecutionFailed();
+    if (!(envelope.frames[i].flags & 4)) break;
+  }
   return selectedLogs;
 }
 

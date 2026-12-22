@@ -143,6 +143,36 @@ describe("transfer save recovery", () => {
   });
   afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
+  it("keeps a cold detail visible through loading, outage, retry, and recovery", async () => {
+    const stub = { id: persisted.id } as typeof persisted;
+    cachedTransfer = stub;
+    expect(renderToStaticMarkup(renderProvider(stub))).toContain("Loading transfer");
+    const fetchDetail = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json(createdTransfer))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    transferReadError = await loadTransfer().catch(error => error);
+    expect(transferReadError).toMatchObject({ status: 503 });
+    mockRefetch.mockImplementationOnce(() => loadTransfer());
+    const alert = renderProvider(stub);
+    const failed = renderToStaticMarkup(alert);
+    expect(failed).toContain("Retry loading");
+    expect(failed).not.toContain("Transaction step");
+    alert.props.action.props.onClick();
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(mockSave).not.toHaveBeenCalled();
+    cachedTransfer = await mockRefetch.mock.results[0].value;
+    expect(cachedTransfer).toEqual(createdTransfer);
+    transferReadError = undefined;
+    expect(renderToStaticMarkup(renderProvider(stub))).toContain("Transaction step");
+    transferReadError = await loadTransfer().catch(error => error);
+    expect(renderToStaticMarkup(renderProvider(stub))).toContain("Transaction step");
+    transferReadError = await loadTransfer().catch(error => error);
+    expect(renderToStaticMarkup(renderProvider(stub))).toContain("This transfer is unavailable");
+    expect(fetchDetail).toHaveBeenCalledTimes(4);
+  });
+
   it("resumes from a private capability without requiring an xpub in the detail response", async () => {
     mockGetWriteToken.mockReturnValue("original-capability");
     const savedTransfer = {

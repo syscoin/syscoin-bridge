@@ -250,7 +250,7 @@ const BridgeConnectValidateStep: React.FC<
 
   const maxUtxoBalance = useSysx ? sysxBalance.data : utxoBalance.data;
   const maxBalance =
-    fromUtxo ? maxUtxoBalance : nevmBalance.data;
+    fromUtxo ? maxUtxoBalance : nevmBalance.isError ? undefined : nevmBalance.data;
   const maximumBaseUnits = getTransferableSyscoinBaseUnits({
     balanceBaseUnits: maxBalance ?? "0",
     balanceDecimals: fromUtxo ? 8 : 18,

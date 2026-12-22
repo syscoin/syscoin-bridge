@@ -82,15 +82,13 @@ const NEVMConnect: React.FC<NEVMConnectProps> = ({ setNevm, transfer }) => {
 
   // Show the card with the selected address if we have a nevmAddress
   if (hasNevmAddress && (!frame || account?.toLowerCase() === transfer.nevmAddress?.toLowerCase())) {
-    let balanceNum = balance.data ?? 0;
-    if (isNaN(balanceNum)) {
-      balanceNum = 0;
-    }
+    const balanceNum = balance.isError || !Number.isFinite(balance.data) ? undefined : balance.data;
     const proofSponsored =
       transfer.type === "sys-to-nevm" && canSponsorProof(transfer.amount);
     const faucetLink =
-      balance.isFetched &&
-      balanceNum < minAmount &&
+      balance.isFetched && balanceNum === undefined ? (
+        <Button disabled={balance.isFetching} onClick={() => void balance.refetch()}>Retry balance</Button>
+      ) : balance.isFetched && balanceNum !== undefined && balanceNum < minAmount &&
       !proofSponsored ? (
         <Alert severity="warning">
           <Typography variant="body2">
@@ -107,7 +105,7 @@ const NEVMConnect: React.FC<NEVMConnectProps> = ({ setNevm, transfer }) => {
         address={transfer.nevmAddress ?? ""}
         allowChange={allowChange}
         balance={
-          balance.isLoading ? "Loading..." : `${balanceNum?.toFixed(4)} SYS`
+          !balance.isFetched ? "Loading..." : balanceNum === undefined ? "Balance unavailable" : `${balanceNum.toFixed(4)} SYS`
         }
         onChange={change}
         faucetLink={faucetLink}

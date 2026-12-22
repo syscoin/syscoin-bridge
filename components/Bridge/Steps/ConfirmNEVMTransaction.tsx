@@ -1,6 +1,6 @@
 import { COMMON_STATUS, ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 import { useTransfer } from "../context/TransferContext";
-import { Alert, CircularProgress, Link } from "@mui/material";
+import { Alert, Button, CircularProgress, Link } from "@mui/material";
 import { useNevmTransferConfirmation } from "../hooks/useNevmTransaction";
 import { useEffect } from "react";
 import NEVMStepWrapper from "../NEVMStepWrapepr";
@@ -73,6 +73,17 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
 
   if (!sourceTxHash) {
     return <Alert severity="error">{invalidStateMessage}</Alert>;
+  }
+  if (!isPayout && confirmation?.failedDepositHash) {
+    return (
+      <Alert severity="error">
+        The NEVM deposit failed in the current chain. No mint was requested.
+        Check the receipt before sending again. If you need help, share this transaction ID with support.
+        <Link href={`${constants?.explorer.nevm}/tx/${sourceTxHash}`} target="_blank"
+          rel="noopener noreferrer" sx={{ display: "block", overflowWrap: "anywhere" }}>{sourceTxHash}</Link>
+        <Button disabled={query.isFetching} onClick={() => void query.refetch()}>Check receipt again</Button>
+      </Alert>
+    );
   }
   if (confirmation?.receivedPayoutHash) {
     return <ReceivedNevmPayout transactionHash={confirmation.receivedPayoutHash} />;

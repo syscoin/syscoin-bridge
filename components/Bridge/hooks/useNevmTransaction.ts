@@ -3,7 +3,7 @@ import type { TransactionReceipt } from "web3-core";
 import { useWeb3 } from "../context/Web";
 import type { FramePins } from "utils/frame-mode";
 import {
-  assertFrameDeposit, assertFrameNetwork, assertFramePlacement, framePayoutLog, frameRelayCall, type FrameDeposit,
+  assertFrameDeposit, assertFrameNetwork, assertFramePlacement, BridgeFrameExecutionFailed, framePayoutLog, frameRelayCall, type FrameDeposit,
 } from "utils/frame-receipt";
 import { getNevmPayoutPlacement, isPayoutLogInReceipt } from "utils/nevm-payout-finality";
 import { decodeRelaySourceBurn } from "utils/relay-source-burn";
@@ -21,6 +21,7 @@ type Options = {
 type Confirmation = {
   confirmedReceipt: TransactionReceipt | null;
   receivedPayoutHash?: string;
+  failedDepositHash?: string;
 };
 type ReceiptQueryData = Confirmation & { contradictedHeight?: number };
 
@@ -51,9 +52,16 @@ const useReceiptQuery = <T>(
           if (!tx || signal?.aborted) return pending;
           if (!finalizedPayout) {
             if (!deposit) return pending;
-            assertFrameDeposit(web3.eth.abi, tx, transactionHash!, frame, { ...deposit, manager: frame.vault }, receipt);
+            let failed = false;
+            try {
+              assertFrameDeposit(web3.eth.abi, tx, transactionHash!, frame, { ...deposit, manager: frame.vault }, receipt);
+            } catch (error) {
+              if (!(error instanceof BridgeFrameExecutionFailed)) return pending;
+              failed = true;
+            }
             await assertFramePlacement(web3.eth, receipt);
-            return signal?.aborted ? pending : { confirmedReceipt: receipt };
+            if (signal?.aborted) return pending;
+            return failed ? { ...pending, failedDepositHash: receipt.transactionHash } : { confirmedReceipt: receipt };
           }
           if (!finalizedPayout.recipient) return pending;
           const relay = frameRelayCall(web3.eth.abi, tx, transactionHash!, frame, frame.relay, finalizedPayout.recipient);
@@ -96,8 +104,10 @@ const useReceiptQuery = <T>(
       return pending;
     },
     select,
-    refetchInterval: options.refetch ? (_data, query) =>
-      query.state.data?.receivedPayoutHash ? PAYOUT_FINALITY_POLL_MS : receiptPollMs : undefined,
+    refetchInterval: options.refetch ? (_data, query) => {
+      if (query.state.data?.failedDepositHash) return false;
+      return query.state.data?.receivedPayoutHash ? PAYOUT_FINALITY_POLL_MS : receiptPollMs;
+    } : undefined,
     refetchOnMount: (finalizedPayout || frame) && options.refetch ? "always" : options.refetch,
     refetchOnReconnect: options.refetch,
     refetchOnWindowFocus: options.refetch,
@@ -111,4 +121,4 @@ export const useNevmTransaction = (transactionHash?: string, options: Options = 
   useReceiptQuery(transactionHash, options, (check) => check.confirmedReceipt);
 
 export const useNevmTransferConfirmation = (transactionHash: string | undefined, options: Options) =>
-  useReceiptQuery(transactionHash, options, ({ confirmedReceipt, receivedPayoutHash }) => ({ confirmedReceipt, receivedPayoutHash }));
+  useReceiptQuery(transactionHash, options, ({ confirmedReceipt, receivedPayoutHash, failedDepositHash }) => ({ confirmedReceipt, receivedPayoutHash, failedDepositHash }));

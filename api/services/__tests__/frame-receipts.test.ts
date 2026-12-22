@@ -181,6 +181,31 @@ describe("Frame SDK", () => {
     await expect(getVerifiedFreezeBurnReceipt({ ...base, utxoAddress: address, utxoXpub: address }, hash)).resolves.toBe(receipt);
   });
 
+  it.each([false, true])("distinguishes an included failed deposit from an incomplete response (atomic=%s)", async atomic => {
+    const { hash, receipt, block } = fixture({ atomic, failedTail: atomic });
+    const selected = receipt.frameReceipts.at(atomic ? -2 : -1);
+    selected.logs = [];
+    receipt.logs.pop();
+    if (!atomic) selected.status = "0x0";
+    receipt.status = false;
+    const poll = () => readConfirmation(hash, { frame: pins, deposit });
+    await expect(poll()).resolves.toEqual({ confirmedReceipt: null, failedDepositHash: hash });
+    await expect(getVerifiedFreezeBurnReceipt(base, hash)).rejects.toThrow("Bridge Frame call did not succeed");
+    await expect(readConfirmation(hash, { frame: pins, deposit: { ...deposit, amount: "2" } }))
+      .resolves.toEqual({ confirmedReceipt: null });
+    const original = block.transactions[1];
+    block.transactions[1] = genesisHash;
+    await expect(poll()).resolves.toEqual({ confirmedReceipt: null });
+    block.transactions[1] = original;
+    mockEth.getTransactionReceipt.mockResolvedValueOnce(null);
+    await expect(poll()).resolves.toEqual({ confirmedReceipt: null });
+    receipt.status = true;
+    await expect(poll()).resolves.toEqual({ confirmedReceipt: null });
+    receipt.status = false;
+    receipt.logs.length = 0;
+    await expect(poll()).resolves.toEqual({ confirmedReceipt: null });
+  });
+
   it("saves the pending call, then the canonical deposit despite an independent later failure", async () => {
     const { hash, receipt, tx } = fixture({ failedTail: true });
     const pending = { ...base, status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_FREEZE_BURN_SYS,
@@ -197,7 +222,7 @@ describe("Frame SDK", () => {
   });
 
   it.each([
-    ["a failed atomic group", { atomic: true, failedTail: true }],
+    ["a failed atomic group retaining contradictory logs", { atomic: true, failedTail: true }],
     ["a duplicate vault target", { duplicate: true }],
     ["an event retained in the wrong frame", { wrongFrame: true }],
     ["two payments", { duplicateEvent: true }],

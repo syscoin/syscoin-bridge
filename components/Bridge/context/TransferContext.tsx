@@ -72,6 +72,7 @@ export const TransferContextProvider: React.FC<
   const {
     data: transfer,
     error: transferError,
+    isFetching: loadingTransfer,
     refetch: refetchTransfer,
   } = useQuery(
     ["transfer", initialData.id],
@@ -265,6 +266,20 @@ export const TransferContextProvider: React.FC<
       <Alert severity="info" sx={{ mt: 10, mx: 3 }}>
         This transfer is unavailable. If you started it, open it in the browser
         profile you used to create it.
+      </Alert>
+    );
+  }
+
+  // The detail route starts with only an ID. Leave a populated transfer
+  // mounted during a failed background refresh so a draft cannot be lost.
+  if (initialData.status !== COMMON_STATUS.INITIALIZE && !transfer?.status) {
+    if (!transferError || loadingTransfer) {
+      return <Alert severity="info" sx={{ mt: 10, mx: 3 }}>Loading transfer…</Alert>;
+    }
+    return (
+      <Alert severity="warning" sx={{ mt: 10, mx: 3 }}
+        action={<Button onClick={() => void refetchTransfer()}>Retry loading</Button>}>
+        Unable to load this transfer. Check your connection and try again.
       </Alert>
     );
   }
