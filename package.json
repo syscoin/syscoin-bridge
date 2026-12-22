@@ -63,6 +63,7 @@
     "**/ethers/ws": "8.23.3",
     "**/ethjs-unit/bn.js": "4.12.5",
     "**/number-to-bn/bn.js": "4.12.5",
-    "iron-session/cookie": "0.7.2"
+    "iron-session/cookie": "0.7.2",
+    "**/es-toolkit": "1.53.1"
   }
 }
