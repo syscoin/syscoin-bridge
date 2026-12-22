@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { utils as syscoinUtils } from "syscoinjs-lib";
+import { MAX_PREVOUT_RESPONSE_BYTES } from "utils/prevout-response";
 import handler from "../../../pages/api/utxo/tx/[txid]";
 
 type MockResponse = NextApiResponse & {
@@ -73,18 +74,16 @@ describe("UTXO transaction proxy", () => {
     process.env.UTXO_EXPLORER = "https://testnet-blockbook.example";
     const transaction = createTransaction();
     const txid = transaction.getId();
-    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ confirmations: 5, hex: transaction.toHex() }),
-    } as Response);
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
+      Response.json({ confirmations: 5, hex: transaction.toHex() })
+    );
     const response = createResponse();
 
     await handler(createRequest(txid), response);
 
     expect(fetchMock).toHaveBeenCalledWith(
       `https://testnet-blockbook.example/api/v2/tx/${txid}`,
-      { headers: { Accept: "application/json" } }
+      { headers: { Accept: "application/json" }, signal: expect.any(AbortSignal) }
     );
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual({ hex: transaction.toHex() });
@@ -94,11 +93,7 @@ describe("UTXO transaction proxy", () => {
   it("rejects transaction data that does not match the requested ID", async () => {
     process.env.UTXO_EXPLORER = "https://testnet-blockbook.example";
     const transaction = createTransaction();
-    jest.spyOn(global, "fetch").mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ hex: transaction.toHex() }),
-    } as Response);
+    jest.spyOn(global, "fetch").mockResolvedValue(Response.json({ hex: transaction.toHex() }));
     const response = createResponse();
 
     await handler(createRequest("ab".repeat(32)), response);
@@ -123,11 +118,7 @@ describe("UTXO transaction proxy", () => {
 
   it("rejects a Blockbook response without valid transaction hex", async () => {
     process.env.UTXO_EXPLORER = "https://testnet-blockbook.example";
-    jest.spyOn(global, "fetch").mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ hex: "not-hex" }),
-    } as Response);
+    jest.spyOn(global, "fetch").mockResolvedValue(Response.json({ hex: "not-hex" }));
     const response = createResponse();
 
     await handler(createRequest(), response);
@@ -136,5 +127,58 @@ describe("UTXO transaction proxy", () => {
     expect(response.body).toEqual({
       message: "Blockbook returned an invalid transaction",
     });
+  });
+
+  it("cancels a stalled Blockbook body when the original request deadline expires", async () => {
+    process.env.UTXO_EXPLORER = "https://testnet-blockbook.example";
+    const deadline = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const cancel = jest.fn<() => void>();
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"hex":"')); },
+      pull() { deadline.abort(); },
+      cancel,
+    });
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(new Response(body));
+    const response = createResponse();
+
+    await handler(createRequest(), response);
+
+    expect(timeout).toHaveBeenCalledWith(5_000);
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(deadline.signal);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(response.statusCode).toBe(502);
+    expect(response.getHeader("Cache-Control")).toBeUndefined();
+  });
+
+  it("forwards the upstream failure status without waiting for its body", async () => {
+    process.env.UTXO_EXPLORER = "https://testnet-blockbook.example";
+    const cancel = jest.fn<() => void>();
+    jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(new ReadableStream({ cancel }), { status: 429 })
+    );
+    const response = createResponse();
+    await handler(createRequest(), response);
+    expect(response.statusCode).toBe(429);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cache an oversized chunked response even for a matching transaction", async () => {
+    process.env.UTXO_EXPLORER = "https://testnet-blockbook.example";
+    const tx = createTransaction();
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(MAX_PREVOUT_RESPONSE_BYTES).fill(32));
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ hex: tx.toHex() })));
+        controller.close();
+      },
+    });
+    jest.spyOn(global, "fetch").mockResolvedValue(new Response(body));
+    const response = createResponse();
+
+    await handler(createRequest(tx.getId()), response);
+
+    expect(response.statusCode).toBe(502);
+    expect(response.getHeader("Cache-Control")).toBeUndefined();
   });
 });

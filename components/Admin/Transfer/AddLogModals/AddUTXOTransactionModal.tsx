@@ -47,7 +47,7 @@ const AddUTXOTransactionModal: React.FC<Props> = ({
   const txId = watch("txId");
 
   const { isFetching, isFetched, isSuccess, data, isError } =
-    useUtxoTransaction(txId, 1, 10_000, 1);
+    useUtxoTransaction(txId);
 
   const isValidTx = isFetched && data && data.tokenType === tokenType;
 

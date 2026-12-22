@@ -1,12 +1,12 @@
+import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 
-const CONFLICT_CONFIRMATIONS = 6;
+export const CONFLICT_CONFIRMATIONS = 6;
 const MAX_CONFLICT_USER_INPUTS = 24;
 
 type BlockbookTransaction = {
   txid?: string;
   confirmations?: number;
-  vin?: { txid?: string; vout?: number }[];
   vout?: { n: number; spent?: boolean; spentTxId?: string }[];
 };
 
@@ -15,14 +15,13 @@ export type UtxoBroadcastConflict = {
   sponsorOutputSpent: boolean;
 };
 
-const getTransaction = async (
+const getPreviousTransaction = async (
   blockbook: string,
   txid: string,
-  signal: AbortSignal,
-  spending = false
+  signal: AbortSignal
 ): Promise<BlockbookTransaction | null> => {
   const response = await fetch(
-    `${blockbook}/api/v2/tx/${txid}${spending ? "?spending=true" : ""}`,
+    `${blockbook}/api/v2/tx/${txid}?spending=true`,
     { signal }
   );
   if (!response.ok) return null;
@@ -49,19 +48,17 @@ export const getConfirmedUtxoBroadcastConflict = async (
   if (!sponsorInput) return null;
 
   const getPrevout = async ({ txid, vout }: (typeof inputs)[number]) => {
-    const previous = await getTransaction(blockbook, txid, signal, true);
+    const previous = await getPreviousTransaction(blockbook, txid, signal);
     if (!previous || !Array.isArray(previous.vout) || !(previous.confirmations! > 0)) return;
     return previous.vout.find(({ n }) => n === vout);
   };
   const confirmedSpender = async (input: (typeof inputs)[number], spenderTxid?: string) => {
     if (!spenderTxid || spenderTxid === expectedTxid || !/^[a-f0-9]{64}$/.test(spenderTxid)) return;
-    const spender = await getTransaction(blockbook, spenderTxid, signal);
-    if (
-      Number.isSafeInteger(spender?.confirmations) &&
-      spender!.confirmations! >= CONFLICT_CONFIRMATIONS &&
-      Array.isArray(spender?.vin) &&
-      spender.vin.some(({ txid, vout }) => txid === input.txid && (vout ?? 0) === input.vout)
-    ) return spenderTxid;
+    const spender = await getLiveUtxoTransaction(blockbook, spenderTxid, signal);
+    if (!spender || spender.confirmations < CONFLICT_CONFIRMATIONS) return;
+    const signed = syscoinUtils.bitcoinjs.Transaction.fromHex(spender.hex);
+    if (signed.ins.some((spent: { hash: Uint8Array; index: number }) =>
+      Buffer.from(spent.hash).reverse().toString("hex") === input.txid && spent.index === input.vout)) return spenderTxid;
   };
 
   const sponsorOutput = await getPrevout(sponsorInput);

@@ -56,14 +56,7 @@ const SponsorUtxoReservationSchema =
 SponsorUtxoReservationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 SponsorUtxoReservationSchema.index({ transferId: 1, status: 1 });
 
-const generateModel = () =>
-  mongoose.model("SponsorUtxoReservation", SponsorUtxoReservationSchema);
-
-let model: ReturnType<typeof generateModel> =
-  mongoose.models.SponsorUtxoReservation;
-
-if (!model) {
-  model = generateModel();
-}
-
-export default model;
+export default mongoose.model<typeof SponsorUtxoReservationSchema>(
+  "SponsorUtxoReservation",
+  mongoose.models.SponsorUtxoReservation ? undefined : SponsorUtxoReservationSchema
+);

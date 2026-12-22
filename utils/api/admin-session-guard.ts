@@ -1,3 +1,4 @@
+import { frameDeploymentConfigured } from "utils/frame-mode";
 import { withSessionRoute } from "lib/session";
 import { NextApiHandler } from "next";
 import { applyApiCors } from "utils/api/cors";
@@ -13,6 +14,9 @@ const adminSessionGuard = (handler: NextApiHandler) => {
       return;
     }
 
+    if (frameDeploymentConfigured() && req.method !== "GET") {
+      return res.status(403).json({ message: "Legacy administrator writes are disabled." });
+    }
     const { user } = req.session;
     if (!user?.adminId || !user.sessionId) {
       return res.status(401).json({ message: "Unauthorized" });

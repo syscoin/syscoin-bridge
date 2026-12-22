@@ -1,10 +1,11 @@
-import { Alert, CircularProgress } from "@mui/material";
+import { Alert, Button, CircularProgress } from "@mui/material";
 import { useTransfer } from "../context/TransferContext";
 import {
   ITransferLog,
   SYS_TO_ETH_TRANSFER_STATUS,
   TransferStatus,
 } from "@contexts/Transfer/types";
+import { outboundBurnId, outboundBurnLogs } from "utils/transfer-detail";
 import { useProof } from "../hooks/useProofs";
 
 type Props = {
@@ -13,20 +14,15 @@ type Props = {
 
 const BridgeStepGenerateProofs: React.FC<Props> = ({ successStatus }) => {
   const { transfer, saveTransfer } = useTransfer();
-
-  const burnSysLog = transfer.logs.find(
-    (log) => log.status === "burn-sysx" && Boolean(log.payload?.data?.tx)
-  );
-
-  const burnSysTxId: string | undefined = burnSysLog?.payload?.data?.tx;
+  const burnSysTxId = outboundBurnId(transfer);
 
   const onSuccess = (data: unknown) => {
     const updatedLogs: ITransferLog[] = [
-      ...transfer.logs,
+      ...outboundBurnLogs(transfer),
       {
         date: Date.now(),
         payload: {
-          data: typeof data === "string" ? JSON.parse(data) : data,
+          data,
           message: "Generated proofs",
           previousStatus: SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYSX,
         },
@@ -41,7 +37,7 @@ const BridgeStepGenerateProofs: React.FC<Props> = ({ successStatus }) => {
     });
   };
 
-  const { isFetched } = useProof(burnSysTxId, {
+  const { isSuccess, isError, isFetching, refetch } = useProof(burnSysTxId, {
     onSuccess,
   });
 
@@ -51,7 +47,22 @@ const BridgeStepGenerateProofs: React.FC<Props> = ({ successStatus }) => {
     );
   }
 
-  if (isFetched) {
+  if (isError && !isFetching) {
+    return (
+      <Alert
+        severity="error"
+        action={
+          <Button color="inherit" size="small" onClick={() => void refetch()}>
+            Retry proof
+          </Button>
+        }
+      >
+        Could not fetch the proof for your saved SYSX burn. You can retry without burning again.
+      </Alert>
+    );
+  }
+
+  if (isSuccess) {
     return <Alert severity="info">Proof generated.</Alert>;
   }
 

@@ -11,6 +11,7 @@ import {
   TransferStatus,
 } from "@contexts/Transfer/types";
 import mongoose from "mongoose";
+import { pendingReturnFinality } from "utils/core-chainlock";
 
 const statusForDirection = (type: ITransfer["type"], status: string): status is TransferStatus =>
   [
@@ -33,13 +34,16 @@ const parseStatusChange = (input: unknown) => {
 const fetchTransfer = async (id: string, res: NextApiResponse) => {
   await dbConnect();
 
-  const transfer = (await TransferModel.findOne({ id })) as ITransfer;
+  const transfer = await TransferModel.findOne({ id });
 
   if (!transfer) {
     return res.status(404).json({ message: "Transfer not found" });
   }
 
-  return res.status(200).json(transfer);
+  const [pending] = await pendingReturnFinality([transfer]);
+  return res.status(200).json(pending
+    ? { ...transfer.toObject(), status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true }
+    : transfer);
 };
 
 const AdminTransfer: NextApiHandler = adminSessionGuard(

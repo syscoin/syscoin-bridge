@@ -10,7 +10,7 @@ import { syscoin, utils as syscoinUtils, UTXOTransaction } from "syscoinjs-lib";
 
 import { usePaliWallet, usePaliWalletV2 } from "../PaliWallet/usePaliWallet";
 import { UTXOInfo, NEVMInfo, UTXOWallet, NEVMWallet } from "./types";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { TransactionReceipt } from "web3-core";
 import { useRouter } from "next/router";
 import { useNEVM } from "./NEVMProvider";
@@ -19,7 +19,8 @@ import { useSyscoin } from "components/Bridge/context/Syscoin";
 import { useConstants } from "@contexts/useConstants";
 
 export type SendUtxoTransaction = (
-  transaction: UTXOTransaction
+  transaction: UTXOTransaction,
+  fundingAccount?: string
 ) => Promise<{ tx: string; error?: any }>;
 
 interface IConnectedWalletContext {
@@ -80,11 +81,9 @@ const ConnectedWalletProvider: React.FC<{ children: ReactNode }> = ({
     if (type === nevmWalletType) nevm.connect();
   };
 
-  const sendUtxoTransaction: SendUtxoTransaction = (
-    transaction: UTXOTransaction
-  ) => {
+  const sendUtxoTransaction: SendUtxoTransaction = (transaction, fundingAccount) => {
     if (utxoWalletType === "pali-wallet") {
-      return paliWallet.sendTransaction(transaction);
+      return paliWallet.sendTransaction(transaction, fundingAccount);
     }
     return Promise.reject(new Error("Pali Wallet is not connected"));
   };

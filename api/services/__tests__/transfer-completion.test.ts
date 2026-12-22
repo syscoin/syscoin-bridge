@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import relayAbi from "@contexts/Transfer/relay-abi";
 import SyscoinERC20ManagerABI from "@contexts/Transfer/abi/SyscoinERC20Manager";
@@ -15,6 +15,10 @@ const mockWeb3 = {
   },
 };
 const mockFetchRawTx = jest.fn<any>();
+const mockLiveUtxo = jest.fn<any>();
+jest.mock("utils/live-utxo-transaction", () => ({ getLiveUtxoTransaction: mockLiveUtxo }));
+const mockCoreLocks = jest.fn<any>();
+jest.mock("utils/core-chainlock", () => ({ getCoreChainLocks: mockCoreLocks }));
 const mockFetchAccount = jest.fn<any>();
 const mockAssertMintEligible = jest.fn<any>();
 const mockDecodeMint = jest.fn<any>();
@@ -38,7 +42,7 @@ jest.mock("../sponsor-utxo-eligibility", () => ({
 }));
 
 import { assertTransferCompleted } from "../transfer-completion";
-import { TransferValidationError } from "../transfer-validation";
+import { ReturnFinalityPending, TransferValidationError } from "../transfer-validation";
 
 const manager = "0x2222222222222222222222222222222222222222";
 const relay = "0x3333333333333333333333333333333333333333";
@@ -170,6 +174,10 @@ const olderSysxInputs = (version: number) => {
 describe("canonical transfer completion", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCoreLocks.mockResolvedValue(new Map([[mintHash, true], [burnHash, true]]));
+    mockLiveUtxo.mockImplementation(async (_url: string, hash: string) => ({
+      txid: hash, hex: hash === mintHash ? "00" : rawBurn, confirmations: 1,
+    }));
     mockWeb3.eth.getTransaction.mockResolvedValue(nevmTransaction());
     mockWeb3.eth.getTransactionReceipt.mockResolvedValue(receipt());
     mockFetchRawTx.mockResolvedValue(sourceBurn());
@@ -270,6 +278,24 @@ describe("canonical transfer completion", () => {
         hash === mintHash ? mint() : destinationBurn());
     });
 
+    it("keeps the return open across a pre-ChainLock payout reorg, then completes only after both transactions lock", async () => {
+      mockCoreLocks.mockResolvedValue(new Map([[mintHash, true], [burnHash, false]]));
+      await expect(assertTransferCompleted(transfer("nevm-to-sys")))
+        .rejects.toBeInstanceOf(ReturnFinalityPending);
+      expect(mockCoreLocks).toHaveBeenCalledWith([mintHash, burnHash]);
+
+      mockLiveUtxo.mockImplementation(async (_url: string, hash: string) => hash === burnHash
+        ? undefined : { txid: hash, hex: "00", confirmations: 2 });
+      await expect(assertTransferCompleted(transfer("nevm-to-sys")))
+        .rejects.toThrow("not confirmed on Syscoin");
+
+      mockLiveUtxo.mockImplementation(async (_url: string, hash: string) => ({
+        txid: hash, hex: hash === mintHash ? "00" : rawBurn, confirmations: 2,
+      }));
+      mockCoreLocks.mockResolvedValue(new Map([[mintHash, true], [burnHash, true]]));
+      await expect(assertTransferCompleted(transfer("nevm-to-sys"))).resolves.toBeUndefined();
+    });
+
     it("accepts confirmed mint and conversion with the matching freeze proof", async () => {
       await expect(assertTransferCompleted(transfer("nevm-to-sys"))).resolves.toBeUndefined();
       expect(mockAssertMintEligible).toHaveBeenCalledWith(transfer("nevm-to-sys"));
@@ -284,6 +310,17 @@ describe("canonical transfer completion", () => {
       const burn = mixedDestinationBurn();
       mockFetchRawTx.mockImplementation(async (_url: string, hash: string) => hash === mintHash ? mint() : burn);
       await expect(assertTransferCompleted(transfer("nevm-to-sys"))).resolves.toBeUndefined();
+    });
+
+    it("holds completion while the indexed return payout is an orphan or in the mempool, then accepts its canonical confirmation", async () => {
+      for (const confirmations of [undefined, 0, 1]) {
+        mockLiveUtxo.mockImplementation(async (_url: string, hash: string) => hash === burnHash
+          ? (confirmations === undefined ? undefined : {txid: hash, hex: rawBurn, confirmations})
+          : {txid: hash, hex: "00", confirmations: 2});
+        const result = assertTransferCompleted(transfer("nevm-to-sys"));
+        if (confirmations === 1) await expect(result).resolves.toBeUndefined();
+        else await expect(result).rejects.toThrow("not confirmed on Syscoin");
+      }
     });
 
     it.each([
@@ -353,7 +390,6 @@ describe("canonical transfer completion", () => {
     });
 
     it.each([
-      ["unconfirmed conversion", { ...destinationBurn(), confirmations: 0 }],
       ["unrelated account input", { ...destinationBurn(), vin: [{ ...destinationBurn().vin[0], addresses: ["sys1unrelated"] }] }],
       ["missing SYSX input", { ...destinationBurn(), vin: [] }],
       ["wrong amount", { ...destinationBurn(), vout: [{ ...destinationBurn().vout[0], value: "1" }, destinationBurn().vout[1]] }],

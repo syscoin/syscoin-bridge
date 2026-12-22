@@ -7,7 +7,13 @@ import {
 } from "utils/proof-submission";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
 
+const mockActivation = jest.fn<any>();
+jest.mock("api/services/bridge-activation", () => ({
+  ...jest.requireActual<typeof import("api/services/bridge-activation")>("api/services/bridge-activation"),
+  getBridgeActivation: mockActivation,
+}));
 const mockGetBlock = jest.fn<any>();
+const mockFloor = jest.fn<any>();
 const mockGetBlockNumber = jest.fn<any>();
 const mockEncodeAbi = jest.fn(() => "0xrelay");
 const mockRelayTx = jest.fn(() => ({ encodeABI: mockEncodeAbi }));
@@ -20,12 +26,12 @@ const mockAssertSponsoredProofBurn = jest.fn<any>();
 jest.mock("@constants", () => ({
   RELAY_CONTRACT_ADDRESS: "0x1111111111111111111111111111111111111111",
 }));
-jest.mock("web3", () => ({
+jest.mock("utils/web3", () => ({
   __esModule: true,
   default: jest.fn().mockImplementation(() => ({
     eth: {
       Contract: jest.fn().mockImplementation(() => ({
-        methods: { relayTx: mockRelayTx },
+        methods: { relayTx: mockRelayTx, minimumNEVMBlockNumber: () => ({ call: mockFloor }) },
       })),
       getBlock: mockGetBlock,
       getBlockNumber: mockGetBlockNumber,
@@ -101,6 +107,7 @@ const sourceTxHash = syscoinTxIdFromWitnessStrippedHex("00");
 describe("signed proof submission", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockActivation.mockResolvedValue({ bridgeRequiresP2MR: false });
     process.env.FOUNDATION_FUNDED = "true";
     process.env.MINIMUM_AMOUNT = "100";
     mockGetExistingProofSponsorship.mockResolvedValue(null);
@@ -128,6 +135,7 @@ describe("signed proof submission", () => {
         transaction: "transaction",
       },
     });
+    mockFloor.mockResolvedValue("0");
     mockGetBlock.mockResolvedValue({ number: 100 });
     mockSponsorTransaction.mockResolvedValue({
       status: "pending",
@@ -171,6 +179,18 @@ describe("signed proof submission", () => {
     expect(mockSponsorTransaction).not.toHaveBeenCalled();
   });
 
+  it.each<[number, string]>([[50100, "0"], [101, "101"]])(
+    "never reserves sponsorship outside the relay window at tip %s and floor %s", async (tip, floor) => {
+      mockGetBlockNumber.mockResolvedValue(tip);
+      mockFloor.mockResolvedValue(floor);
+      const response = createResponse();
+      await handler(request, response);
+      expect(response.status).toHaveBeenCalledWith(422);
+      expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ code: "NEVM_PROOF_BLOCK_EXPIRED" }));
+      expect(mockSponsorTransaction).not.toHaveBeenCalled();
+    }
+  );
+
   it("waits without reserving sponsorship when the proof block is the tip", async () => {
     mockGetBlockNumber.mockResolvedValue(100);
     const response = createResponse();
@@ -185,6 +205,29 @@ describe("signed proof submission", () => {
       retryAfterMs: PROOF_BLOCK_RETRY_DELAY_MS,
     });
     expect(mockRelayTx).not.toHaveBeenCalled();
+    expect(mockSponsorTransaction).not.toHaveBeenCalled();
+  });
+
+  it("keeps Frame relays wallet-funded even with foundation funding enabled", async () => {
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEVM_FRAME_GENESIS_HASH: "0x" + "ab".repeat(32) });
+    try {
+      const response = createResponse();
+      await handler(request, response);
+      expect(response.status).toHaveBeenCalledWith(422);
+      expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ code: PROOF_SPONSORSHIP_UNAVAILABLE_CODE }));
+      expect(mockGetExistingProofSponsorship).not.toHaveBeenCalled();
+      expect(mockSponsorTransaction).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it("cannot send a new sponsored NEVM relay at the P2MR cutoff even without pins", async () => {
+    mockActivation.mockResolvedValueOnce({ bridgeRequiresP2MR: true });
+    const response = createResponse();
+    await handler(request, response);
+    expect(response.status).toHaveBeenCalledWith(422);
+    expect(mockGetCanonicalProof).not.toHaveBeenCalled();
     expect(mockSponsorTransaction).not.toHaveBeenCalled();
   });
 

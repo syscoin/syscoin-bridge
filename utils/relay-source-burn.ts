@@ -1,4 +1,4 @@
-import type Web3 from "web3";
+import type Web3 from "utils/web3";
 import relayAbi from "@contexts/Transfer/relay-abi";
 import { syscoinTxIdFromWitnessStrippedHex } from "./syscoin-txid";
 

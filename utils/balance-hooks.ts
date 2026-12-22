@@ -1,6 +1,6 @@
 import { useConstants } from "@contexts/useConstants";
-import { isValidEthereumAddress } from "@sidhujag/sysweb3-utils";
-import Web3 from "web3";
+import { isAddress as isValidEthereumAddress } from "ethers/address";
+import Web3 from "utils/web3";
 
 import { useQuery } from "react-query";
 import { buildApiUrl } from "./api-base-url";
@@ -33,23 +33,30 @@ const normalizeBaseUnits = (value: string): string => {
   return baseUnits.toString();
 };
 
-const fetchUtxoBalanceBaseUnits = async (
-  xpub: string,
+export const fetchUtxoBalanceBaseUnits = async (
+  account: string,
   address?: string,
   assetGuid?: string
 ): Promise<string> => {
-  if (!xpub || isValidEthereumAddress(xpub)) return "0";
+  if (!account || isValidEthereumAddress(account)) return "0";
 
   const details = assetGuid && address ? "tokenBalances" : "basic";
   const url = buildApiUrl(
-    `/api/utxo/xpub/${encodeURIComponent(xpub)}?details=${details}`
+    `/api/utxo/xpub/${encodeURIComponent(account)}?details=${details}`
   );
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error("Unable to load UTXO balance");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  let result: BalanceResp;
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error("Unable to load UTXO balance");
+    result = await response.json();
+    if (!result || typeof result.balance !== "string" || !/^\d+$/.test(result.balance)) {
+      throw new Error("Invalid UTXO balance response");
+    }
+  } finally {
+    clearTimeout(timeout);
   }
-
-  const result: BalanceResp = await response.json();
   if (assetGuid && address) {
     if (!result.tokensAsset) return "0";
 
@@ -68,16 +75,16 @@ const fetchUtxoBalanceBaseUnits = async (
 };
 
 export const useUtxoBalance = (
-  xpub: string,
-  options: Options = { retry: true }
+  account: string,
+  options: Options = {}
 ) => {
   const { address, assetGuid, retry } = options;
   const { data: constants } = useConstants();
   return useQuery(
-    ["utxo", "balance", xpub, address, assetGuid],
-    () => fetchUtxoBalanceBaseUnits(xpub, address, assetGuid),
+    ["utxo", "balance", account, address, assetGuid],
+    () => fetchUtxoBalanceBaseUnits(account, address, assetGuid),
     {
-      retry,
+      retry: retry === false ? false : 2,
       enabled: Boolean(constants),
       select: (balance: string) => Number(balance) / Math.pow(10, 8),
     }
@@ -85,16 +92,16 @@ export const useUtxoBalance = (
 };
 
 export const useUtxoBalanceBaseUnits = (
-  xpub: string,
-  options: Options = { retry: true }
+  account: string,
+  options: Options = {}
 ) => {
   const { address, assetGuid, retry } = options;
   const { data: constants } = useConstants();
   return useQuery(
-    ["utxo", "balance", xpub, address, assetGuid],
-    () => fetchUtxoBalanceBaseUnits(xpub, address, assetGuid),
+    ["utxo", "balance", account, address, assetGuid],
+    () => fetchUtxoBalanceBaseUnits(account, address, assetGuid),
     {
-      retry,
+      retry: retry === false ? false : 2,
       enabled: Boolean(constants),
     }
   );
@@ -106,21 +113,20 @@ const fetchNevmBalanceBaseUnits = async (
   explorerUrl: string
 ): Promise<string> => {
   const web3 = new Web3(rpcUrl);
-  let balance = await web3.eth.getBalance(address).catch(() => undefined);
+  const balance = await web3.eth.getBalance(address).catch(() => undefined);
+  const valid = (value: unknown): value is string =>
+    typeof value === "string" && /^(?:[0-9]+|0x[0-9a-f]+)$/i.test(value);
+  if (valid(balance)) return normalizeBaseUnits(balance);
 
-  if (balance === undefined) {
-    const url = `${explorerUrl}/api?module=account&action=eth_get_balance&address=${address}&tag=latest`;
-    const response = await fetch(url).then((res) => res.json());
-    balance = response.result;
+  const url = `${explorerUrl}/api?module=account&action=eth_get_balance&address=${encodeURIComponent(address)}&tag=latest`;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("NEVM balance unavailable");
+  const body = await response.json();
+  if (body?.error != null || (body?.status !== undefined && body.status !== "1" && body.status !== 1) ||
+      !valid(body?.result)) {
+    throw new Error("Invalid NEVM balance response");
   }
-
-  if (typeof balance !== "string") return "0";
-
-  try {
-    return normalizeBaseUnits(balance);
-  } catch {
-    return "0";
-  }
+  return normalizeBaseUnits(body.result);
 };
 
 export const useNevmBalance = (address?: string) => {

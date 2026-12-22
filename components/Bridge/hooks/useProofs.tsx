@@ -10,11 +10,17 @@ export const useProof = (
   return useQuery(
     ["proofs", txId],
     async () => {
-      const { result } = await syscoinUtils.fetchBackendSPVProof(
+      const response = await syscoinUtils.fetchBackendSPVProof(
         constants!.rpc.utxo,
         txId!
       );
-      return result;
+      // Decode inside the query so empty or malformed responses can be retried
+      // without saving progress or repeating a wallet transaction.
+      const proof = typeof response?.result === "string" ? JSON.parse(response.result) : response?.result;
+      if (response?.error || typeof proof?.transaction !== "string" || !proof.transaction.trim()) {
+        throw new Error("SYSX burn proof is unavailable.");
+      }
+      return proof;
     },
     {
       onSuccess: options.onSuccess,

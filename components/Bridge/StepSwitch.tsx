@@ -17,7 +17,7 @@ import BridgeStepSubmitProofs from "./Steps/SubmitProofs";
 import RecoverFreezeBurn from "./Steps/RecoverFreezeBurn";
 import ReceivedNevmPayout from "./Steps/ReceivedNevmPayout";
 import { isObservedPayoutFinalizing, passivelyCheckingPayout } from "utils/transfer-progress";
-import { TRANSFER_VIEW_ONLY_MESSAGE } from "utils/transfer-access";
+import { TRANSFER_HISTORY_ONLY_MESSAGE, TRANSFER_VIEW_ONLY_MESSAGE } from "utils/transfer-access";
 import { Alert } from "@mui/material";
 import { useTransfer } from "./context/TransferContext";
 import type { ConnectValidateDraft } from "./connect-validate-draft";
@@ -36,8 +36,11 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
   if (passivelyCheckingPayout(transfer, watchingPayout)) {
     return <Alert severity="info">Checking NEVM for the payout.</Alert>;
   }
+  if (transfer.utxoFinalityPending) {
+    return <Alert severity="info">Checking Syscoin finality for the return mint and native payout. No wallet action is needed.</Alert>;
+  }
   if (transfer.viewOnly && transfer.status !== COMMON_STATUS.COMPLETED) {
-    return <Alert severity="info">{TRANSFER_VIEW_ONLY_MESSAGE}</Alert>;
+    return <Alert severity="info">{transfer.previousDeployment ? TRANSFER_HISTORY_ONLY_MESSAGE : TRANSFER_VIEW_ONLY_MESSAGE}</Alert>;
   }
   if (transfer.type === "nevm-to-sys") {
     if (transfer.status === COMMON_STATUS.ERROR) {
@@ -84,12 +87,12 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
           loadingMessage="Waiting for the SYSX mint transaction..."
           sourceStatus={ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX}
           successStatus={ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX}
-          confirmations={0}
         />
       );
     } else if (transfer.status === ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX) {
       return (
         <BridgeStepBurnSysx
+          key={transfer.id}
           successStatus={ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX}
         />
       );
@@ -120,6 +123,8 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
   } else if (transfer.status === SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS) {
     return (
       <BridgeStepBurnSys
+        key={transfer.id}
+        onDraftChange={onConnectValidateDraftChange}
         successStatus={SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYS}
       />
     );
@@ -136,6 +141,7 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
   } else if (transfer.status === SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX) {
     return (
       <BridgeStepBurnSysx
+        key={transfer.id}
         successStatus={SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYSX}
       />
     );
@@ -171,6 +177,15 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
     return <BridgeCompleteSysToNevm transfer={transfer} />;
   }
 
+  if (transfer.type === "sys-to-nevm" &&
+      (transfer.status === COMMON_STATUS.ERROR || transfer.status === "switch")) {
+    return (
+      <Alert severity="warning">
+        This transfer needs a manual review. Contact support with transfer ID {transfer.id}.
+        Do not repeat the burn.
+      </Alert>
+    );
+  }
   return null;
 };
 

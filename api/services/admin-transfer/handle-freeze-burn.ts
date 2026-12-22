@@ -2,7 +2,7 @@ import { AddFreezeAndBurnLogRequestPayload } from "api/types/admin/transfer/add-
 import dbConnect from "lib/mongodb";
 import { NextApiResponse } from "next";
 import TransferModel from "models/transfer";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import {
   COMMON_STATUS,
   ETH_TO_SYS_TRANSFER_STATUS,
@@ -10,6 +10,7 @@ import {
 } from "@contexts/Transfer/types";
 import { validateTransactionReceipt } from "./validate-relay-contract-receipt";
 import { ERC20_MANAGER_CONTRACT_ADDRESS } from "@constants";
+import { getVerifiedFreezeBurnReceipt } from "../sponsor-utxo-eligibility";
 import { saveTransferSourceLogs } from "./history-evidence";
 
 export const handleFreezeBurn = async (
@@ -18,9 +19,6 @@ export const handleFreezeBurn = async (
   res: NextApiResponse
 ) => {
   await dbConnect();
-  const web3 = new Web3(process.env.NEVM_RPC_URL!);
-
-
   const transfer = await TransferModel.findOne({ id: transferId }).select("+historyEvidence");
   if (!transfer) {
     return res.status(404).json({ message: "Transfer not found" });
@@ -29,11 +27,9 @@ export const handleFreezeBurn = async (
   const { txHash, clearAll } = payload;
 
   try {
-    const receipt = await validateTransactionReceipt(
-      web3,
-      txHash,
-      ERC20_MANAGER_CONTRACT_ADDRESS!
-    );
+    const receipt = transfer.paymentCommitment
+      ? await getVerifiedFreezeBurnReceipt(transfer, txHash)
+      : await validateTransactionReceipt(new Web3(process.env.NEVM_RPC_URL!), txHash, ERC20_MANAGER_CONTRACT_ADDRESS!);
 
     if (clearAll) {
       transfer.logs = transfer.logs.filter(
@@ -47,9 +43,7 @@ export const handleFreezeBurn = async (
 
     const freezeBurnLog: ITransferLog = {
       payload: {
-        data: {
-          hash: receipt.transactionHash,
-        },
+        data: { hash: receipt.transactionHash },
         message: "Freeze and Burn SYS",
         previousStatus: COMMON_STATUS.INITIALIZE,
       },

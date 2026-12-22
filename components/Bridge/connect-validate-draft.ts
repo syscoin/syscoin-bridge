@@ -1,12 +1,47 @@
+import type { IPaliWalletContext } from "@contexts/PaliWallet/Provider";
 import type { TransferType } from "@contexts/Transfer/types";
+import { isP2mrPaymentAddress, matchesPaymentCommitment } from "utils/utxo-account";
 
 export type ConnectValidateDraft = {
   amount?: string;
   nevmAddress: string;
   utxoAddress: string;
   utxoXpub: string;
+  paymentCommitment?: string;
   utxoAssetType?: "sys" | "sysx";
 };
+
+export const getDraftUtxoSelection = (
+  direction: TransferType,
+  { utxoAddress, utxoXpub, paymentCommitment }: Partial<ConnectValidateDraft>
+) => {
+  // Outbound drafts omit the public commitment. Confirm the receiving
+  // account again instead of showing an unusable destination after Switch.
+  if (direction === "nevm-to-sys" && isP2mrPaymentAddress(utxoAddress) &&
+      !matchesPaymentCommitment(utxoAddress, paymentCommitment)) return {};
+
+  return {
+    utxoAddress: utxoAddress || undefined,
+    utxoXpub: utxoXpub || undefined,
+    paymentCommitment: direction === "nevm-to-sys" ? paymentCommitment : undefined,
+  };
+};
+
+// A restored draft can still point to a different account from the wallet
+// that advertised partial signing.
+export const canOfferSysxSponsorship = (
+  wallet: Pick<IPaliWalletContext, "supportsPartialUtxoSigning" | "connectedAccount" | "xpubAddress" | "isTestnet">,
+  isTestnet: boolean,
+  address?: string,
+  account?: string
+) => wallet.supportsPartialUtxoSigning && wallet.isTestnet === isTestnet &&
+  Boolean(address && account && wallet.connectedAccount === address && wallet.xpubAddress === account);
+
+export const hasVerifiedZeroSysx = (balance: {
+  isFetched: boolean;
+  isError: boolean;
+  data?: string;
+}) => balance.isFetched && !balance.isError && balance.data === "0";
 
 export const getSelectedSourceAsset = (
   direction: TransferType,
@@ -53,6 +88,7 @@ export const readConnectValidateDraft = (
       ...(amount !== undefined && { amount }),
       ...(nevmAddress !== undefined && { nevmAddress }),
       ...(utxoAddress !== undefined && { utxoAddress }),
+      ...(typeof draft.paymentCommitment === "string" && /^[0-9a-f]{64}$/.test(draft.paymentCommitment) && { paymentCommitment: draft.paymentCommitment }),
       ...(utxoXpub !== undefined && { utxoXpub }),
       ...(utxoAssetType !== undefined && { utxoAssetType }),
     };

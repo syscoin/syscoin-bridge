@@ -1,3 +1,4 @@
+import { compareSyscoinAmounts } from "utils/syscoin-amount";
 import { Typography } from "@mui/material";
 import { GridColDef } from "@mui/x-data-grid";
 import ReceivedNevmPayout from "components/Bridge/Steps/ReceivedNevmPayout";
@@ -37,6 +38,7 @@ export const TRANSFER_COLUMNS: GridColDef[] = [
   {
     field: "amount",
     headerName: "Amount",
+    sortComparator: compareSyscoinAmounts,
     renderCell: ({ value, row }) => `${value} ${getTransferSourceAsset(row)}`,
   },
   {
@@ -53,6 +55,7 @@ export const TRANSFER_COLUMNS: GridColDef[] = [
     field: "status",
     headerName: "Status",
     renderCell: ({ value, row }) => {
+      if (row.utxoFinalityPending) return "Syscoin finality pending";
       if (isObservedPayoutFinalizing(row)) {
         return <ReceivedNevmPayout transactionHash={row.payoutTransactionHash} compact />;
       }

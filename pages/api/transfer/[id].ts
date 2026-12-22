@@ -11,6 +11,7 @@ import {
   transferQuotaClient,
 } from "api/services/transfer-create-quota";
 import dbConnect from "lib/mongodb";
+import { BridgeActivationError } from "api/services/bridge-activation";
 import { TransferValidationError } from "api/services/transfer-validation";
 import { applyApiCors } from "utils/api/cors";
 import { getRequestOrigin } from "utils/api/request-origin";
@@ -79,6 +80,9 @@ export const patchRequest = async (
     setTransferWriteTokenCookie(req, res, id, updated.writeToken);
     res.status(200).json(updated.transfer);
   } catch (e) {
+    if (e instanceof BridgeActivationError) {
+      return res.status(e.statusCode).json({ message: e.message });
+    }
     if (e instanceof TransferCreateLimitError) {
       res.setHeader("Retry-After", String(e.retryAfter));
       return res.status(429).json({ message: e.message });

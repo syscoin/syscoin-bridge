@@ -3,8 +3,9 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "react-query";
 import { recoverExistingFreezeBurn } from "../recover-freeze-burn";
 
-export default function RecoverFreezeBurn({ transferId }: { transferId: string }) {
-  const [hash, setHash] = useState("");
+export default function RecoverFreezeBurn({ transferId, savedHash }: { transferId: string; savedHash?: string }) {
+  const [editedHash, setHash] = useState<string | null>(null);
+  const hash = editedHash ?? savedHash ?? "";
   const queryClient = useQueryClient();
   const recovery = useMutation(["recover-freeze-burn", transferId], () => recoverExistingFreezeBurn(transferId, hash.trim()), {
     onSuccess: (transfer) => { queryClient.setQueryData(["transfer", transfer.id], transfer); },

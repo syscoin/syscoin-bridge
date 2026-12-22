@@ -50,6 +50,13 @@ export const relayAbi: AbiItem[] = [
     stateMutability: "nonpayable",
     type: "function",
   },
+  {
+    inputs: [],
+    name: "minimumNEVMBlockNumber",
+    outputs: [{ name: "", type: "uint64" }],
+    stateMutability: "view",
+    type: "function",
+  },
 ];
 
 export default relayAbi;

@@ -1,4 +1,4 @@
-import type Web3 from "web3";
+import type Web3 from "utils/web3";
 import SyscoinERC20ManagerABI from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 

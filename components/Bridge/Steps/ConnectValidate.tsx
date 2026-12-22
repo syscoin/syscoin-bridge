@@ -1,3 +1,5 @@
+import { useReturnDepositsOpen } from "../hooks/useReturnDepositsOpen";
+import { useConstants } from "@contexts/useConstants";
 import NEVMConnect from "components/Bridge/WalletSwitch/NEVMConnect";
 import UTXOConnect, {
   AssetType,
@@ -26,17 +28,23 @@ import {
   SYS_TO_ETH_TRANSFER_STATUS,
   TransferStatus,
 } from "@contexts/Transfer/types";
-import { Box, Typography } from "@mui/material";
+import { Box, Button, Stack, TextField, Typography } from "@mui/material";
 
 import { useTransfer } from "../context/TransferContext";
-import { getSelectedSourceAsset, type ConnectValidateDraft } from "../connect-validate-draft";
+import { getSelectedSourceAsset, hasVerifiedZeroSysx, type ConnectValidateDraft } from "../connect-validate-draft";
 import BridgeLoading from "../Loading";
 import { ConnectValidateAgreeToTermsCheckbox } from "./ConnectValidate/AgreeToTermsCheckbox";
 import { ConnectValidateAmountField } from "./ConnectValidate/AmountField";
 import { ConnectValidateStartTransferButton } from "./ConnectValidate/StartTransferButton";
-import { useCallback, useEffect } from "react";
+import { matchesPaymentCommitment, isP2mrPaymentAddress } from "utils/utxo-account";
+import { resolveSyscoinIsTestnet } from "utils/network-config";
+import { useCallback, useEffect, useState } from "react";
 
-const UTXOWrapped: React.FC<{ transfer: ITransfer }> = ({ transfer }) => {
+const UTXOWrapped: React.FC<{
+  transfer: ITransfer;
+  external: boolean;
+  setExternal: (open: boolean) => void;
+}> = ({ transfer, external, setExternal }) => {
   const { setValue, watch } = useFormContext();
 
   const utxoAssetType = watch("utxoAssetType");
@@ -47,20 +55,51 @@ const UTXOWrapped: React.FC<{ transfer: ITransfer }> = ({ transfer }) => {
   );
 
   const setUtxo = useCallback(
-    ({ address, xpub }: { address: string; xpub: string }) => {
+    ({ address, xpub, paymentCommitment }: { address: string; xpub: string; paymentCommitment?: string }) => {
+      setValue("paymentCommitment", transfer.type === "nevm-to-sys" ? paymentCommitment : undefined);
       setValue("utxoAddress", address);
       setValue("utxoXpub", xpub);
     },
-    [setValue]
+    [setValue, transfer.type]
   );
 
+  const { constants } = useConstants();
+  const [recipient, setRecipient] = useState("");
+  const [commitment, setCommitment] = useState("");
+  const isTestnet = resolveSyscoinIsTestnet(constants);
+  const validRecipient = isP2mrPaymentAddress(recipient, isTestnet);
+  const validCommitment = validRecipient && matchesPaymentCommitment(recipient, commitment);
+
+  if (external) {
+    return (
+      <Stack spacing={1}>
+        <TextField label="Recipient’s Syscoin payment address" value={recipient}
+          onChange={event => setRecipient(event.target.value.trim())} />
+        <TextField label="Recipient’s public payment commitment" value={commitment}
+          onChange={event => setCommitment(event.target.value.trim())}
+          error={Boolean(commitment && !validCommitment)}
+          helperText={commitment && !validCommitment ? "The commitment must derive this payment address on the selected network." : undefined} />
+        <Button disabled={!validCommitment} onClick={() => {
+          setUtxo({ address: recipient, xpub: recipient, paymentCommitment: commitment });
+          setSelectedAsset("sys");
+          setExternal(false);
+        }}>Use recipient</Button>
+        <Button onClick={() => setExternal(false)}>Cancel</Button>
+      </Stack>
+    );
+  }
   return (
-    <UTXOConnect
-      transfer={transfer}
-      setUtxo={setUtxo}
-      selectedAsset={utxoAssetType}
-      setSelectedAsset={setSelectedAsset}
-    />
+    <>
+      <UTXOConnect isTestnet={isTestnet} transfer={transfer} setUtxo={setUtxo} selectedAsset={utxoAssetType}
+        setSelectedAsset={setSelectedAsset} />
+      {transfer.type === "nevm-to-sys" && (
+        <Button onClick={() => {
+          setRecipient("");
+          setCommitment("");
+          setExternal(true);
+        }}>Enter a recipient payment address</Button>
+      )}
+    </>
   );
 };
 
@@ -84,6 +123,7 @@ type ConnectValidateFormData = {
   nevmAddress: string;
   utxoAddress: string;
   utxoXpub: string;
+  paymentCommitment?: string;
   agreedToTerms: boolean;
   utxoAssetType?: "sys" | "sysx";
 };
@@ -120,6 +160,9 @@ const BridgeConnectValidateStep: React.FC<
   const { replace } = useRouter();
   const { transfer, isSaving, saveTransfer } = useTransfer();
   const { isLoading } = usePaliWalletV2();
+  const [editingRecipient, setEditingRecipient] = useState(false);
+  useEffect(() => setEditingRecipient(false), [transfer.id, transfer.type]);
+  const { constants } = useConstants();
   const form = useForm<ConnectValidateFormData>({
     mode: "all",
     values: {
@@ -127,16 +170,18 @@ const BridgeConnectValidateStep: React.FC<
       nevmAddress: transfer.nevmAddress || "",
       utxoAddress: transfer.utxoAddress || "",
       utxoXpub: transfer.utxoXpub || "",
+      paymentCommitment: transfer.paymentCommitment,
       agreedToTerms: false,
       utxoAssetType: transfer.utxoAssetType,
     },
   });
 
-  const { handleSubmit, watch, reset } = form;
+  const { handleSubmit, watch, reset, setValue, trigger } = form;
 
   const amount = watch("amount");
   const utxoAddress = watch("utxoAddress");
   const utxoXpub = watch("utxoXpub");
+  const paymentCommitment = watch("paymentCommitment");
   const utxoAssetType = watch("utxoAssetType");
 
   const nevmAddress = watch("nevmAddress");
@@ -155,6 +200,7 @@ const BridgeConnectValidateStep: React.FC<
       nevmAddress,
       utxoAddress,
       utxoXpub,
+      paymentCommitment,
       utxoAssetType,
     });
   }, [
@@ -164,6 +210,7 @@ const BridgeConnectValidateStep: React.FC<
     utxoAddress,
     utxoAssetType,
     utxoXpub,
+    paymentCommitment,
   ]);
 
   // Reset form when transfer ID changes (e.g., starting a new transfer)
@@ -201,21 +248,36 @@ const BridgeConnectValidateStep: React.FC<
   const nevmBalance = useNevmBalanceBaseUnits(nevmAddress);
 
   const fromUtxo = transfer.type === "sys-to-nevm";
+  const depositsOpen = useReturnDepositsOpen(!fromUtxo);
   const sourceAsset = getSelectedSourceAsset(transfer.type, utxoAssetType);
   const useSysx = sourceAsset === "sysx";
 
-  const maxUtxoBalance = useSysx ? sysxBalance.data : utxoBalance.data;
+  const selectedBalance = useSysx ? sysxBalance : utxoBalance;
+  const maxUtxoBalance = selectedBalance.isError ? undefined : selectedBalance.data;
   const maxBalance =
-    fromUtxo ? maxUtxoBalance : nevmBalance.data;
+    fromUtxo ? maxUtxoBalance : nevmBalance.isError ? undefined : nevmBalance.data;
   const maximumBaseUnits = getTransferableSyscoinBaseUnits({
     balanceBaseUnits: maxBalance ?? "0",
     balanceDecimals: fromUtxo ? 8 : 18,
     reserveBaseUnits: useSysx ? "0" : toSyscoinBaseUnits(MIN_GAS_AMOUNT.toString()),
   });
 
-  const modifiedTransfer = { ...transfer, amount, utxoAddress, utxoXpub, nevmAddress };
+  // Default only a new choice after the form has initialized. A refresh
+  // must never silently turn a SYSX transfer into a native SYS transfer.
+  const onlySys = hasVerifiedZeroSysx(sysxBalance);
+  useEffect(() => {
+    if (fromUtxo && utxoAddress && !sourceAsset && onlySys) setValue("utxoAssetType", "sys");
+  }, [fromUtxo, utxoAddress, sourceAsset, onlySys, setValue]);
+
+  // Changing assets replaces the amount limit without editing the input.
+  useEffect(() => {
+    if (fromUtxo && sourceAsset && maxBalance !== undefined) void trigger("amount");
+  }, [fromUtxo, sourceAsset, maxBalance, trigger]);
+
+  const modifiedTransfer = { ...transfer, amount, utxoAddress, utxoXpub, paymentCommitment, nevmAddress };
 
   const onSubmit: SubmitHandler<ConnectValidateFormData> = (data) => {
+    if (editingRecipient) return;
     const { amount, ...rest } = data;
     const modifiedTransfer: ITransfer = {
       ...transfer,
@@ -232,6 +294,11 @@ const BridgeConnectValidateStep: React.FC<
     });
   };
 
+  if (!fromUtxo && !depositsOpen) {
+    return <Typography>New NEVM deposits are unavailable until the Frame bridge is active.
+      To recover a submitted deposit, open the original transfer and verify its transaction hash.</Typography>;
+  }
+
   if (isLoading) {
     return <BridgeLoading />;
   }
@@ -245,7 +312,7 @@ const BridgeConnectValidateStep: React.FC<
             {transfer.type === "sys-to-nevm" ? "UTXO" : "NEVM"}:
           </Typography>
           {transfer.type === "sys-to-nevm" ? (
-            <UTXOWrapped transfer={modifiedTransfer} />
+            <UTXOWrapped transfer={modifiedTransfer} external={false} setExternal={setEditingRecipient} />
           ) : (
             <NEVMWrapped transfer={modifiedTransfer} />
           )}
@@ -256,7 +323,7 @@ const BridgeConnectValidateStep: React.FC<
             {transfer.type === "nevm-to-sys" ? "UTXO" : "NEVM"}:
           </Typography>
           {transfer.type === "nevm-to-sys" ? (
-            <UTXOWrapped transfer={modifiedTransfer} />
+            <UTXOWrapped transfer={modifiedTransfer} external={editingRecipient} setExternal={setEditingRecipient} />
           ) : (
             <NEVMWrapped transfer={modifiedTransfer} />
           )}
@@ -270,6 +337,7 @@ const BridgeConnectValidateStep: React.FC<
         <ConnectValidateAgreeToTermsCheckbox />
         <ConnectValidateStartTransferButton
           isSaving={isSaving}
+          editingRecipient={editingRecipient}
           transfer={modifiedTransfer}
         />
       </form>

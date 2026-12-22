@@ -1,5 +1,6 @@
 import type { PaliWalletNetworkType } from "./network-query-policy";
 import { getSyscoinChainId } from "utils/network-config";
+import { isP2mrPaymentAddress, matchesPaymentCommitment } from "utils/utxo-account";
 
 type PaliProvider = {
   isBitcoinBased: () => boolean;
@@ -19,6 +20,34 @@ type PaliAccountConnect = () => unknown | Promise<unknown>;
 
 type PaliUtxoAccount = {
   address?: unknown;
+  xpub?: unknown;
+  paymentFundingAddress?: unknown;
+  paymentSignatureSuite?: unknown;
+  paymentCommitment?: unknown;
+  isTrezorWallet?: unknown;
+  isLedgerWallet?: unknown;
+  supportsPartialPsbt?: unknown;
+};
+
+export function paliFundingIdentifier(account: PaliUtxoAccount) {
+  const { address, xpub, paymentFundingAddress, paymentSignatureSuite, paymentCommitment } = account;
+  if (paymentCommitment !== undefined && !matchesPaymentCommitment(address, paymentCommitment)) return undefined;
+  if (paymentFundingAddress === undefined) return typeof xpub === "string" ? xpub : undefined;
+  return xpub === undefined && paymentFundingAddress === address && isP2mrPaymentAddress(address) &&
+    paymentSignatureSuite === "shrincs-sha256-v1" && paymentCommitment !== undefined &&
+    !account.isLedgerWallet && !account.isTrezorWallet &&
+    (account.supportsPartialPsbt === undefined || account.supportsPartialPsbt === false)
+    ? address : undefined;
+}
+
+export const assertSelectedPaymentAccount = async (
+  expected: string | undefined, readAccount: () => Promise<PaliUtxoAccount | null>
+) => {
+  if (!isP2mrPaymentAddress(expected)) return;
+  const selected = await readAccount();
+  if (selected?.address !== expected || paliFundingIdentifier(selected) !== expected) {
+    throw new Error("Select this transfer's Syscoin payment address in Pali before signing.");
+  }
 };
 
 type UtxoSelectionSetter = (selection: {
