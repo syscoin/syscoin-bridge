@@ -5,6 +5,7 @@ import { useNevmTransferConfirmation } from "../hooks/useNevmTransaction";
 import { useEffect } from "react";
 import NEVMStepWrapper from "../NEVMStepWrapepr";
 import { useConstants } from "@contexts/useConstants";
+import { outboundBurnId, outboundBurnLogs } from "utils/transfer-detail";
 import { getFramePins } from "utils/frame-mode";
 import ReceivedNevmPayout from "./ReceivedNevmPayout";
 
@@ -42,7 +43,7 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
     finalizedPayout: isPayout ? {
       manager: constants?.contracts.ecr20ManagerContract.address,
       relay: constants?.contracts.relayContract.address,
-      sourceBurn: transfer.logs.find((log) => log.status === "burn-sysx" && typeof log.payload?.data?.tx === "string")?.payload.data.tx,
+      sourceBurn: outboundBurnId(transfer),
       recipient: transfer.nevmAddress,
       amount: transfer.amount,
     } : undefined,
@@ -57,7 +58,7 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
       return;
     }
     const updatedLogs: ITransferLog[] = [
-      ...transfer.logs,
+      ...(isPayout ? outboundBurnLogs(transfer) : transfer.logs),
       {
         date: Date.now(),
         payload: {
@@ -68,7 +69,7 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
       },
     ];
     saveTransfer({ ...transfer, logs: updatedLogs, status: successStatus });
-  }, [confirmedReceipt, isFetched, saveTransfer, transfer, successStatus]);
+  }, [confirmedReceipt, isFetched, isPayout, saveTransfer, transfer, successStatus]);
 
   if (!sourceTxHash) {
     return <Alert severity="error">{invalidStateMessage}</Alert>;

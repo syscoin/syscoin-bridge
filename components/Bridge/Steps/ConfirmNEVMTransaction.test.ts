@@ -1,21 +1,23 @@
 import { beforeEach, expect, it, jest } from "@jest/globals";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { COMMON_STATUS, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { COMMON_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import ConfirmNEVMTransaction from "./ConfirmNEVMTransaction";
 
 const hash = `0x${"a".repeat(64)}`;
 const mockBurnHash = "c".repeat(64);
 const mockSave = jest.fn();
 const mockCheck = jest.fn();
-const mockTransfer = {
+const mockTransfer: ITransfer = {
+  id: "payout", type: "sys-to-nevm", createdAt: 1, version: "v2", agreedToTerms: true,
   status: COMMON_STATUS.FINALIZING, amount: "1", nevmAddress: `0x${"b".repeat(40)}`,
   logs: [
-    { status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX, payload: { data: { tx: mockBurnHash } } },
-    { status: SYS_TO_ETH_TRANSFER_STATUS.SUBMIT_PROOFS, payload: { data: { hash } } },
+    { status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX, date: 2, payload: { message: "Burn SYSX", data: { tx: mockBurnHash } } },
+    { status: SYS_TO_ETH_TRANSFER_STATUS.SUBMIT_PROOFS, date: 3, payload: { message: "Submit proof", data: { hash } } },
   ],
 };
 const receipt = { transactionHash: hash };
+let mockPayoutTransfer = mockTransfer;
 let mockConfirmation: { confirmedReceipt: typeof receipt | null; receivedPayoutHash?: string };
 let mockFetchedAfterMount: boolean, mockIsSuccess: boolean;
 
@@ -23,7 +25,7 @@ jest.mock("react", () => ({
   ...jest.requireActual<typeof import("react")>("react"),
   useEffect: (effect: () => void) => effect(),
 }));
-jest.mock("../context/TransferContext", () => ({ useTransfer: () => ({ transfer: mockTransfer, saveTransfer: mockSave }) }));
+jest.mock("../context/TransferContext", () => ({ useTransfer: () => ({ transfer: mockPayoutTransfer, saveTransfer: mockSave }) }));
 jest.mock("../hooks/useNevmTransaction", () => ({
   useNevmTransferConfirmation: (...args: unknown[]) => {
     mockCheck(...args);
@@ -48,6 +50,7 @@ const render = () => renderToStaticMarkup(createElement(ConfirmNEVMTransaction, 
 }));
 
 beforeEach(() => {
+  mockPayoutTransfer = mockTransfer;
   mockSave.mockClear();
   mockCheck.mockClear();
   mockFetchedAfterMount = true;
@@ -94,4 +97,17 @@ it("shows Received on inclusion, clears it on orphaning and saves the raw receip
     status: COMMON_STATUS.COMPLETED,
     logs: [...mockTransfer.logs, expect.objectContaining({ payload: { data: receipt, message: "Confirm NEVM Transaction" } })],
   }));
+});
+
+it("passes a refetched receipt-only burn to the payout check and waits for finality", () => {
+  mockPayoutTransfer = { ...mockTransfer, logs: [
+    { status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX, date: 2, payload: { message: "Burn SYSX", data: { txid: mockBurnHash.toUpperCase() } } },
+    mockTransfer.logs[1],
+  ] };
+  mockConfirmation = { confirmedReceipt: null };
+  expect(render()).toContain("Waiting for the proof");
+  expect(mockCheck).toHaveBeenCalledWith(hash, expect.objectContaining({
+    finalizedPayout: expect.objectContaining({ sourceBurn: mockBurnHash }),
+  }));
+  expect(mockSave).not.toHaveBeenCalled();
 });

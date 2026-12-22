@@ -45,7 +45,8 @@ import {
   canonicalizeTransferProgress, verifiedTransferProgressStatus, verifyConfirmedTransferMint, verifyTransferHistoryEvidence,
 } from "../transfer-progress";
 import { encodedTransactionIndex, UtxoTransaction } from "../transfer-completion";
-import { TransferValidationError } from "../transfer-validation";
+import { assertNewTransferLogs, TransferValidationError } from "../transfer-validation";
+import { outboundBurnLogs } from "utils/transfer-detail";
 import { TransferService, TransferWriteUnauthorizedError } from "../transfer";
 import bridgeStatus from "./fixtures/blockbook-bridge-status.json";
 import TransferModel from "models/transfer";
@@ -439,6 +440,30 @@ describe("canonical transfer progress", () => {
     expect(value.logs[1].payload.data.confirmations).toBe(999);
     expect(mockFetchRawTx).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["confirm-burn-sysx", "generate-proofs"] as const)(
+    "resumes a stored txid from %s without duplicating the confirmation or replacing history", async status => {
+      const burn = wireTransaction("burn-sysx-nevm", { confirmations: 1 });
+      installUtxo(burn);
+      mockFetchProof.mockResolvedValue({ result: canonicalProof(burn) });
+      const saved = transfer({ status, logs: [log("burn-sysx", { txid: burn.txid.toUpperCase() })] });
+      const progress = status === "confirm-burn-sysx"
+        ? transfer({ status: "generate-proofs", logs: outboundBurnLogs(saved, log("burn-sysx", burn, 2)) })
+        : saved;
+      if (progress !== saved) {
+        assertNewTransferLogs(progress.logs, saved.logs);
+        expect((await canonicalizeTransferProgress(progress, saved)).logs[0].payload.data).toEqual(burn);
+      }
+      const next = transfer({ status: "submit-proofs", logs: [
+        ...outboundBurnLogs(progress), log("generate-proofs", canonicalProof(burn), 3),
+      ] });
+      assertNewTransferLogs(next.logs, progress.logs);
+      const { logs } = await canonicalizeTransferProgress(next, progress);
+      expect(logs.map(entry => entry.payload.data)).toEqual([burn, { tx: burn.txid }, canonicalProof(burn)]);
+      expect(mockFetchProof).toHaveBeenCalledWith(expect.any(String), burn.txid);
+      expect(saved.logs).toEqual([log("burn-sysx", { txid: burn.txid.toUpperCase() })]);
+    }
+  );
 
   it("refreshes client proof fields from the server proof, without requiring a ChainLock", async () => {
     const burn = wireTransaction("burn-sysx-nevm", { confirmations: 1 });

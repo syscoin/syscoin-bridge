@@ -1,6 +1,6 @@
 import { Alert, CircularProgress, Link } from "@mui/material";
 import { useTransfer } from "../context/TransferContext";
-import { outboundBurnId } from "utils/transfer-detail";
+import { outboundBurnId, outboundBurnLogs } from "utils/transfer-detail";
 import { useUtxoTransaction } from "components/Bridge/hooks/useUtxoTransaction";
 import { ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 import React, { useEffect, useState } from "react";
@@ -26,7 +26,8 @@ const BridgeStepConfirmUTXOTransaction: React.FC<Props> = ({
   const { transfer, saveTransfer } = useTransfer();
   const { constants } = useConstants();
 
-  const txId: string | undefined = sourceStatus === "burn-sysx" && transfer.type === "sys-to-nevm"
+  const outboundBurn = sourceStatus === "burn-sysx" && transfer.type === "sys-to-nevm";
+  const txId: string | undefined = outboundBurn
     ? outboundBurnId(transfer)
     : transfer.logs.find(log => log.status === sourceStatus && log.payload?.data?.tx)?.payload.data.tx;
 
@@ -62,27 +63,18 @@ const BridgeStepConfirmUTXOTransaction: React.FC<Props> = ({
   }, [txId, data, sourceStatus, transfer.id]);
 
   useEffect(() => {
-    if (!isFetched || !data) {
-      return;
-    }
-    const updatedLogs: ITransferLog[] = [
-      ...transfer.logs,
-      {
-        date: Date.now(),
-        payload: {
-          data,
-          message: "Confirm UTXO Transaction",
-        },
-        status: sourceStatus,
-      },
-    ];
-
+    if (!txId || !isFetched || !data) return;
+    const confirmation: ITransferLog = {
+      date: Date.now(),
+      payload: { data, message: "Confirm UTXO Transaction" },
+      status: sourceStatus,
+    };
     saveTransfer({
       ...transfer,
-      logs: updatedLogs,
+      logs: outboundBurn ? outboundBurnLogs(transfer, confirmation) : [...transfer.logs, confirmation],
       status: successStatus,
     });
-  }, [data, isFetched, saveTransfer, transfer, successStatus, sourceStatus]);
+  }, [data, isFetched, outboundBurn, saveTransfer, transfer, successStatus, sourceStatus, txId]);
 
   if (!txId) {
     return <Alert severity="error">{invalidStateMessage}</Alert>;

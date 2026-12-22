@@ -5,6 +5,7 @@ import {
   SYS_TO_ETH_TRANSFER_STATUS,
   TransferStatus,
 } from "@contexts/Transfer/types";
+import { outboundBurnId, outboundBurnLogs } from "utils/transfer-detail";
 import { useProof } from "../hooks/useProofs";
 
 type Props = {
@@ -13,16 +14,11 @@ type Props = {
 
 const BridgeStepGenerateProofs: React.FC<Props> = ({ successStatus }) => {
   const { transfer, saveTransfer } = useTransfer();
-
-  const burnSysLog = transfer.logs.find(
-    (log) => log.status === "burn-sysx" && Boolean(log.payload?.data?.tx)
-  );
-
-  const burnSysTxId: string | undefined = burnSysLog?.payload?.data?.tx;
+  const burnSysTxId = outboundBurnId(transfer);
 
   const onSuccess = (data: unknown) => {
     const updatedLogs: ITransferLog[] = [
-      ...transfer.logs,
+      ...outboundBurnLogs(transfer),
       {
         date: Date.now(),
         payload: {
