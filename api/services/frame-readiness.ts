@@ -6,9 +6,11 @@ import { checkReturnDepositFormat } from "./vault-activation";
 import web3 from "utils/get-web3";
 import type { ITransfer } from "@contexts/Transfer/types";
 
+type BridgeRules = Awaited<ReturnType<typeof getBridgeActivation>>;
+
 export async function checkFrameReadiness(
   transfer: ITransfer,
-  current?: Awaited<ReturnType<typeof getBridgeActivation>>,
+  current?: BridgeRules,
   verifiedVault?: Awaited<ReturnType<typeof checkReturnDepositFormat>>
 ) {
   const frame = configuredFramePins();
@@ -22,19 +24,32 @@ export async function checkFrameReadiness(
     }
     return undefined;
   }
+  checkFrameAccount(transfer, frame);
+  return checkFrameDeployment(frame, rules, verifiedVault);
+}
+
+function checkFrameAccount(transfer: ITransfer, frame: FramePins) {
   try {
     assertFrameTransfer(transfer, frame);
   } catch {
     throw new BridgeActivationError(422, "Frame transfers require a P2MR payment account on this network.");
   }
-  return checkFrameDeployment(frame, rules, verifiedVault);
 }
 
-export async function checkFrameDeployment(
-  frame: FramePins,
-  rules: Awaited<ReturnType<typeof getBridgeActivation>>,
-  verifiedVault?: Awaited<ReturnType<typeof checkReturnDepositFormat>>
-) {
+// Once SYSX has minted, conversion spends only Syscoin UTXOs. Keep the Frame
+// account binding and current UTXO rules even while new deposits are paused.
+export function checkFrameConversion(transfer: ITransfer, rules?: BridgeRules) {
+  const frame = configuredFramePins();
+  if (!frame) return undefined;
+  checkFrameAccount(transfer, frame);
+  if (!rules?.paymentStatus) {
+    throw new BridgeActivationError(503, "Unable to verify the active P2MR payment suite.");
+  }
+  checkFrameProfile(frame, rules);
+  return frame;
+}
+
+function checkFrameProfile(frame: FramePins, rules: BridgeRules) {
   // Core and the SDK accept proof of a native deposit only at this proxy on both networks.
   if (frame.vault.toLowerCase() !== "0x28bd37c0926575f2568ea8f297c0745ef16174ab") {
     throw new BridgeActivationError(503, "The configured Frame vault does not match the Syscoin bridge vault.");
@@ -45,7 +60,18 @@ export async function checkFrameDeployment(
   if (frame.genesisHash !== expectedGenesis) {
     throw new BridgeActivationError(503, "The NEVM genesis does not match the selected Frame network.");
   }
-  if (!rules.bridgeRequiresP2MR || rules.paymentProfile !== "shrincs-sha256-v1" || !hasFrameProofSupport()) {
+  if (!rules.bridgeRequiresP2MR || rules.paymentProfile !== "shrincs-sha256-v1") {
+    throw new BridgeActivationError(503, "The bridge is waiting for the active P2MR payment profile.");
+  }
+}
+
+export async function checkFrameDeployment(
+  frame: FramePins,
+  rules: BridgeRules,
+  verifiedVault?: Awaited<ReturnType<typeof checkReturnDepositFormat>>
+) {
+  checkFrameProfile(frame, rules);
+  if (!hasFrameProofSupport()) {
     throw new BridgeActivationError(503, "The bridge is waiting for the Frame and P2MR software and activation.");
   }
   const vault = verifiedVault ?? await checkReturnDepositFormat(rules);

@@ -1,6 +1,6 @@
 import { FRAME_CLIENT_REQUIRED, FRAME_PROOF_HEADER, FRAME_PROOF_PROFILE } from "utils/frame-sdk";
 import { frameDeploymentConfigured } from "utils/frame-mode";
-import { checkFrameReadiness } from "api/services/frame-readiness";
+import { checkFrameConversion, checkFrameReadiness } from "api/services/frame-readiness";
 import {
   TransferNotFoundError,
   TransferService,
@@ -66,13 +66,13 @@ const handler: NextApiHandler = async (req, res) => {
       throw new BridgeActivationError(422, FRAME_CLIENT_REQUIRED);
     }
     const minting = type === "nevm-to-sys" && status === "mint-sysx";
-    // Mint eligibility remains mandatory. An existing payout only needs a fee estimate.
+    const converting = type === "nevm-to-sys" && status === "burn-sysx";
     const feeRules = minting ? await checkBridgeMintPayout(transfer)
-      : type === "nevm-to-sys" && status === "burn-sysx" && paymentCommitment && utxoAddress === utxoXpub
+      : converting && paymentCommitment && utxoAddress === utxoXpub
         ? await getBridgeActivation().catch(() => undefined) : undefined;
-    // A historical UTXO payout can still convert locally. A relay signs a new NEVM transaction.
-    const frame = rules || minting || status === "submit-proofs" || frameDeploymentConfigured()
-      ? await checkFrameReadiness(transfer, rules ?? feeRules, returnVault) : undefined;
+    const frame = converting ? checkFrameConversion(transfer, feeRules)
+      : rules || minting || status === "submit-proofs" || frameDeploymentConfigured()
+        ? await checkFrameReadiness(transfer, rules ?? feeRules, returnVault) : undefined;
     const paymentStatus = type === "sys-to-nevm" && (status === "burn-sys" || (frame && status === "burn-sysx")) &&
       utxoAddress === utxoXpub && isP2mrPaymentAddress(utxoAddress, rules?.isTestnet)
       ? rules?.paymentStatus : paymentCommitment && feeRules?.paymentStatus;

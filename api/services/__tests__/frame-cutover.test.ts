@@ -146,6 +146,67 @@ describe("Frame SDK", () => {
     expect(mockEth.call).not.toHaveBeenCalled();
   });
 
+  async function conversionIntent() {
+    const response = { setHeader: jest.fn(), status: jest.fn(), json: jest.fn() };
+    response.status.mockReturnValue(response);
+    const request = { method: "GET", query: { id: transfer.id }, headers: { authorization: "Bearer " + token } };
+    await signingIntent(request as unknown as NextApiRequest, response as unknown as NextApiResponse);
+    return response;
+  }
+
+  it.each(["paused", "offline"])("converts already minted SYSX while NEVM is %s", async outage => {
+    const testnet = outage === "offline";
+    let destination = address;
+    if (testnet) {
+      Object.assign(process.env, { CHAIN_ID: "5700", IS_TESTNET: "true",
+        NEVM_FRAME_GENESIS_HASH: "0x5fb22cd4425cea75d2ddaf5fbafb247bb682f407575c599d954b811214c3617c" });
+      destination = utils.paymentAddressFromCommitment(commitment, utils.syscoinNetworks.testnet);
+      jest.mocked(fetch).mockImplementation(async () => Response.json({ ...rules, backend: {
+        ...rules.backend, chain: "test", p2mr: { ...rules.backend.p2mr,
+          genesisHash: "0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222" },
+      } }));
+      mockEth.getChainId.mockRejectedValue(new Error("offline"));
+    } else {
+      state["paused()"] = 1;
+    }
+    const payout = { ...transfer, utxoAddress: destination, utxoXpub: destination };
+    jest.spyOn(TransferService.prototype, "getAuthorizedTransfer").mockResolvedValue({
+      ...payout, status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX,
+    });
+
+    // The wallet fetches the intent before building and again before submitting.
+    for (let i = 0; i < 2; i++) {
+      const response = await conversionIntent();
+      expect(response.status).toHaveBeenCalledWith(200);
+      expect(response.json).toHaveBeenCalledWith(expect.objectContaining({
+        frame: configuredFramePins(), paymentCommitment: commitment, status: "burn-sysx",
+        paymentStatus: expect.objectContaining({ chain: testnet ? "test" : "main", blocks: 100 }),
+      }));
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const read of [mockEth.call, mockEth.getBlock, mockEth.getBlockNumber, mockEth.getChainId]) {
+      expect(read).not.toHaveBeenCalled();
+    }
+    await expect(checkFrameReadiness(payout)).rejects.toMatchObject({ statusCode: 503 });
+  });
+
+  it("requires a matching account and fresh UTXO payment rules on both conversion checks", async () => {
+    const payout = { ...transfer, status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX } as const;
+    const load = jest.spyOn(TransferService.prototype, "getAuthorizedTransfer").mockResolvedValue(payout);
+    expect((await conversionIntent()).status).toHaveBeenCalledWith(200);
+    jest.mocked(fetch).mockRejectedValue(new Error("Blockbook offline"));
+    expect((await conversionIntent()).status).toHaveBeenCalledWith(503);
+    jest.mocked(fetch).mockImplementation(async () => Response.json(status));
+    expect((await conversionIntent()).status).toHaveBeenCalledWith(503);
+    jest.mocked(fetch).mockImplementation(async () => Response.json(rules));
+    load.mockResolvedValue({ ...payout, utxoXpub: "other" });
+    expect((await conversionIntent()).status).toHaveBeenCalledWith(422);
+    load.mockResolvedValue(payout);
+    process.env.NEVM_FRAME_GENESIS_HASH = "0x" + "99".repeat(32);
+    expect((await conversionIntent()).status).toHaveBeenCalledWith(503);
+    expect(mockEth.call).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("checks the browser proof capability before authorization and deposit signing (reported=%s)", async ready => {
     const headers = { host: "bridge.example", origin, authorization: "Bearer " + token,
       ...(ready && { "x-syscoin-frame-proof": "native-p2mr-v1" }) };
