@@ -158,9 +158,22 @@ export const successfulRelayReceipt = (
 ) => Boolean(receipt && successful(receipt.status) && receipt.blockNumber != null &&
   sameAddress(receipt.to, RELAY_CONTRACT_ADDRESS) && sameAddress(receipt.transactionHash, hash));
 
+// A restored confirmation can precede the submission. It must agree with
+// the saved transaction, but cannot authorize a relay by itself.
+export const submittedBurnHash = (transfer: ITransfer): string => {
+  const hash = transactionHash(transfer, "burn-sysx", "tx");
+  for (const log of transfer.logs) {
+    if (log.status !== "burn-sysx") continue;
+    const { tx, txid } = log.payload.data;
+    requireEvidence([tx, txid].every(value => value === undefined ||
+      (typeof value === "string" && value.toLowerCase() === hash)), "Conflicting burn-sysx transactions");
+  }
+  return hash;
+};
+
 const assertSysToNevmCompleted = async (transfer: ITransfer, amount: string, observedHash?: string) => {
   const hash = observedHash ?? transactionHash(transfer, "submit-proofs", "hash");
-  const burnHash = transactionHash(transfer, "burn-sysx", "tx");
+  const burnHash = submittedBurnHash(transfer);
   const [receipt, transaction, burn] = await Promise.all([
     web3.eth.getTransactionReceipt(hash),
     web3.eth.getTransaction(hash),

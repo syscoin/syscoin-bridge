@@ -7,6 +7,7 @@ import {
   TransferWriteUnauthorizedError,
 } from "api/services/transfer";
 import { TransferValidationError } from "api/services/transfer-validation";
+import { submittedBurnHash } from "api/services/transfer-completion";
 import { BridgeActivationError, checkBridgeDepositAccount, checkBridgeMintPayout, getBridgeActivation, isBridgeDepositSigningStep } from "api/services/bridge-activation";
 import { assertFreezeBurnMatchesTransfer } from "api/services/sponsor-utxo-eligibility";
 import type { TransferSigningIntent } from "components/Bridge/transfer-signing-intent";
@@ -85,7 +86,7 @@ const handler: NextApiHandler = async (req, res) => {
       }
     }
     const relaySourceHash = frame && type === "sys-to-nevm" && status === "submit-proofs"
-      ? transfer.logs.find(log => log.status === "burn-sysx")?.payload.data.tx : undefined;
+      ? submittedBurnHash(transfer) : undefined;
     const intent: TransferSigningIntent = {
       ...(frame && { frame }),
       ...(relaySourceHash && { relaySourceHash }),

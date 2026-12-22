@@ -208,6 +208,20 @@ describe("signed proof submission", () => {
     expect(mockSponsorTransaction).not.toHaveBeenCalled();
   });
 
+  it("keeps Frame relays wallet-funded even with foundation funding enabled", async () => {
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEVM_FRAME_GENESIS_HASH: "0x" + "ab".repeat(32) });
+    try {
+      const response = createResponse();
+      await handler(request, response);
+      expect(response.status).toHaveBeenCalledWith(422);
+      expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ code: PROOF_SPONSORSHIP_UNAVAILABLE_CODE }));
+      expect(mockGetExistingProofSponsorship).not.toHaveBeenCalled();
+      expect(mockSponsorTransaction).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
   it("cannot send a new sponsored NEVM relay at the P2MR cutoff even without pins", async () => {
     mockActivation.mockResolvedValueOnce({ bridgeRequiresP2MR: true });
     const response = createResponse();

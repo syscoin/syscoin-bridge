@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import { readFileSync } from "fs";
 import { join } from "path";
 import React from "react";
+import { QueryClient, isCancelledError } from "react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { clearPendingNativeConversion, confirmNoConversionSent, recordNativeConversion, recoverNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
@@ -41,6 +42,7 @@ const creationCache = { current: undefined as unknown };
 const trackedBurn = { current: null as unknown };
 const payoutWatch = { current: { query: undefined as object | undefined, ids: new Set<string>() } };
 let detailQuery: { state: { error?: unknown } };
+let detailClient: QueryClient | undefined;
 const persisted = { id: "transfer-1", status: "finalizing", logs: [] };
 const pending = { ...persisted, status: "completed", logs: [{ transactionHash: "confirmed" }] };
 const newTransfer = { ...persisted, status: "initialize" };
@@ -97,7 +99,9 @@ const testRequire = (name: string): unknown => {
       refetchInterval = (detail) => options.refetchInterval(detail, detailQuery);
       return { data: cachedTransfer, error: transferReadError, refetch: mockRefetch };
     },
-    useQueryClient: () => ({ setQueryData: mockSetQueryData, getQueryData: () => cachedTransfer }),
+    useQueryClient: () => detailClient ?? {
+      setQueryData: mockSetQueryData, getQueryData: () => cachedTransfer, cancelQueries: jest.fn(),
+    },
     useMutation: (_key: unknown, mutationFn: typeof saveTransfer, options: unknown) => {
       saveTransfer = mutationFn;
       mutationOptions = options;
@@ -828,12 +832,15 @@ describe("transfer save recovery", () => {
     expect(mockClearPending).toHaveBeenCalledWith(sysxSubmissionId(persisted.id, "burn-sysx"), tx);
   });
 
-  it.each(["wallet", "pasted"])("offers recovery for the matching %s burn ID and repeats the exact PATCH", origin => {
+  it.each<[string, boolean]>([
+    ["wallet", false], ["pasted", false], ["wallet", true], ["pasted", true],
+  ])("offers recovery for a %s burn ID with prior diagnostic %s and repeats the exact PATCH", (origin, diagnostic) => {
     const tx = "db".repeat(32);
     const id = sysxSubmissionId(persisted.id, "burn-sysx");
-    cachedTransfer = { ...persisted, type: "sys-to-nevm", status: "burn-sysx", logs: [] };
+    const prior = diagnostic ? [{ status: "burn-sysx", payload: { data: { error: "Cancelled" } } }] : [];
+    cachedTransfer = { ...persisted, type: "sys-to-nevm", status: "burn-sysx", logs: prior };
     const saved = { ...persisted, type: "sys-to-nevm", status: "confirm-burn-sysx",
-      logs: [{ status: "burn-sysx", payload: { data: { tx } } }] };
+      logs: [...prior, { status: "burn-sysx", payload: { data: { tx } } }] };
     const reset = jest.fn();
     mutation = { isError: true, variables: saved, error: new Error("Still waiting"), reset };
     if (origin === "wallet") recordNativeConversion(id, tx);
@@ -841,6 +848,7 @@ describe("transfer save recovery", () => {
     try {
       const provider = renderProvider(newTransfer);
       const html = renderToStaticMarkup(provider);
+      expect(html).toContain(tx);
       expect(html).toContain("Recover saved burn");
       expect(html.includes("Edit transaction ID")).toBe(origin === "pasted");
       expect(html).toContain("Retry save");
@@ -969,6 +977,39 @@ describe("transfer save recovery", () => {
     expect(html).not.toContain("Transaction step");
     expect(element.props.children.props.action.props.disabled).toBe(true);
     expect(element.props.value.transfer).toBe(persisted);
+  });
+
+  it("ignores a late pre-save read without cancelling other transfers", async () => {
+    const form = { ...persisted, type: "sys-to-nevm", status: "burn-sysx", amount: "1",
+      utxoAddress: "source", nevmAddress: "destination" };
+    const accepted = { ...form, status: "confirm-burn-sysx",
+      logs: [{ status: "burn-sysx", payload: { data: { tx: "ac".repeat(32) } } }] };
+    const key = ["transfer", form.id];
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, cacheTime: Infinity } } });
+    detailClient = client;
+    let release!: (response: Response) => void;
+    const delayed = new Promise<Response>(resolve => { release = resolve; });
+    const read = jest.spyOn(global, "fetch").mockReturnValueOnce(delayed).mockResolvedValueOnce(Response.json(accepted));
+    try {
+      client.setQueryData(key, form);
+      cachedTransfer = form;
+      renderProvider();
+      const older = client.fetchQuery(key, loadTransfer).catch(error => {
+        if (!isCancelledError(error)) throw error;
+      });
+      const other = client.fetchQuery(["transfer", "other"], () => delayed.then(() => "unrelated"));
+      mockRefetch.mockImplementationOnce(() => client.fetchQuery(key, loadTransfer));
+      const saved = mutationOptions.onSuccess(accepted);
+      release(Response.json(form));
+      await Promise.all([saved, older]);
+      await expect(other).resolves.toBe("unrelated");
+      expect(client.getQueryData(key)).toEqual(accepted);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(read.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    } finally {
+      detailClient = undefined;
+      client.clear();
+    }
   });
 
   it("keeps accepted intermediate progress if the follow-up reload fails", async () => {

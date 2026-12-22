@@ -76,8 +76,8 @@ export const TransferContextProvider: React.FC<
   } = useQuery(
     ["transfer", initialData.id],
     {
-      queryFn: () =>
-        readTransferDetail(initialData.id, getTransferWriteToken(initialData.id)),
+      queryFn: context =>
+        readTransferDetail(initialData.id, getTransferWriteToken(initialData.id), context?.signal),
       initialData,
       refetchInterval: (detail, query) => observedPayoutPollInterval(payoutWatch.current, query,
         detail && !(query.state.error instanceof TransferReadError && query.state.error.status === 404) ? [detail] : []),
@@ -235,9 +235,11 @@ export const TransferContextProvider: React.FC<
       );
     },
     {
-      onSuccess: (savedTransfer) => {
+      onSuccess: async (savedTransfer) => {
         const key = ["transfer", initialData.id];
         if (savedTransfer === queryClient.getQueryData(key)) return;
+        // A focus refresh started before the save can otherwise reopen the burn form.
+        await queryClient.cancelQueries(key, { exact: true });
         queryClient.setQueryData(key, savedTransfer);
         return refetchTransfer();
       },
@@ -269,8 +271,11 @@ export const TransferContextProvider: React.FC<
 
   // Routing can leave the draft page mounted after the wallet has sent
   // the burn. Keep the failed save and its ID in front of the signing step.
-  const pendingBurn = unsavedTransfer?.status === "confirm-burn-sysx" && unsavedTransfer.id === initialData.id
-    ? unsavedTransfer.logs.find(log => log.status === "burn-sysx")?.payload?.data?.tx : undefined;
+  const pendingBurn = unsavedTransfer?.status !== "confirm-burn-sysx" || unsavedTransfer.id !== initialData.id
+    ? undefined
+    : unsavedTransfer.type === "sys-to-nevm"
+      ? outboundBurnId(unsavedTransfer)
+      : unsavedTransfer.logs.find(log => log.status === "burn-sysx" && log.payload?.data?.tx)?.payload.data.tx;
   const showCreationForm = initialData.status === COMMON_STATUS.INITIALIZE && !pendingBurn;
   const recoveryId = transfer?.type === "sys-to-nevm" && transfer.status === "burn-sys" &&
     unsavedTransfer?.status === "confirm-burn-sys" ? transfer.id :

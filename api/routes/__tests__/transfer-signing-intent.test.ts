@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { ETH_TO_SYS_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
+import * as frameReadiness from "api/services/frame-readiness";
+import { verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
 import { createHash } from "crypto";
 import TransferModel from "models/transfer";
 import type { NextApiRequest, NextApiResponse } from "next";
@@ -64,6 +66,51 @@ afterEach(() => {
 });
 
 describe("GET transfer signing intent", () => {
+  describe("Frame relay after SYSX burn recovery", () => {
+    const pins = { chainId: 57, genesisHash: "0x" + "11".repeat(32),
+      vault: "0x" + "22".repeat(20), relay: "0x" + "33".repeat(20) };
+    const address = syscoinUtils.paymentAddressFromCommitment("12".repeat(32), syscoinUtils.syscoinNetworks.mainnet);
+    const tx = "ab".repeat(32);
+    const submitted = { tx: tx.toUpperCase() };
+    const confirmed = { txid: tx };
+    const diagnostic = { error: "Cancelled" };
+    const expected = { ...transfer, type: "sys-to-nevm" as const, status: SYS_TO_ETH_TRANSFER_STATUS.SUBMIT_PROOFS,
+      utxoAddress: address, utxoXpub: address };
+
+    async function readIntent(entries: Record<string, string>[]) {
+      jest.replaceProperty(process, "env", { ...process.env, CHAIN_ID: "57", NEVM_FRAME_GENESIS_HASH: pins.genesisHash,
+        NEVM_RPC_URL: "https://nevm.invalid", SYS5_ENABLED: "true", PALI_V2_NEVM_ENABLED: "true",
+        ERC20_MANAGER_CONTRACT_ADDRESS: pins.vault, RELAY_CONTRACT_ADDRESS: pins.relay });
+      jest.spyOn(frameReadiness, "checkFrameReadiness").mockResolvedValue(pins);
+      const domain = createHash("sha256").update(JSON.stringify(pins)).digest("hex");
+      const row = { ...expected, progressStatus: expected.status, frameAuthorization: domain + ":0x" + "44".repeat(32),
+        logs: entries.map((data, date) => ({ status: "burn-sysx", date, payload: { data, message: "SYSX" } })) };
+      jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => row) as any);
+      const res = makeResponse();
+      await handler(makeRequest({ authorization: `Bearer ${token}` }), res);
+      return res;
+    }
+
+    it.each([
+      [submitted, confirmed], [diagnostic, submitted, confirmed], [confirmed, submitted], [diagnostic, confirmed, submitted],
+    ])("returns a usable source hash for saved log order %#", async (...entries) => {
+      const res = await readIntent(entries);
+      expect(res.status).toHaveBeenCalledWith(200);
+      const intent = res.json.mock.calls[0][0];
+      expect(intent).toMatchObject({ frame: pins, relaySourceHash: tx });
+      jest.mocked(fetch).mockResolvedValueOnce(Response.json(intent));
+      await expect(verifyTransferSigningIntent(expected)).resolves.toMatchObject({ relaySourceHash: tx });
+    });
+
+    it.each([
+      [diagnostic], [confirmed], [confirmed, { tx: "cd".repeat(32) }], [submitted, { tx: "cd".repeat(32) }],
+    ])("rejects missing or inconsistent submission evidence %#", async (...entries) => {
+      const res = await readIntent(entries);
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json.mock.calls[0][0]).not.toHaveProperty("relaySourceHash");
+    });
+  });
+
   it("rejects an otherwise valid P2MR freeze without a Frame deployment", async () => {
     mockVaultCall.mockResolvedValue("0x" + (101).toString(16).padStart(64, "0"));
     jest.mocked(fetch).mockResolvedValueOnce(Response.json({
