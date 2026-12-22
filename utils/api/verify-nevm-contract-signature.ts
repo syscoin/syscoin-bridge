@@ -1,23 +1,10 @@
 import { hashPersonalMessage } from "ethereumjs-util";
+import { contractRPC } from "api/services/contract-rpc";
 import Web3 from "utils/web3";
 import { withContractVerificationSlot } from "api/services/contract-verification-limit";
 import { normalizeEvmChainId } from "utils/network-config";
 
 const abi = new Web3().eth.abi;
-
-async function rpc(url: URL, headers: Headers, method: string, params: unknown[], signal: AbortSignal): Promise<unknown> {
-  const response = await fetch(url, {
-    method: "POST", headers,
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    signal, cache: "no-store",
-  });
-  if (!response.ok) throw new Error("NEVM verification RPC unavailable");
-  const reply = await response.json();
-  if (reply?.id !== 1 || reply.jsonrpc !== "2.0" || reply.error || !Object.hasOwn(reply, "result")) {
-    throw new Error("Invalid NEVM verification RPC response");
-  }
-  return reply.result;
-}
 
 const verifyNevmContractSignature = async (
   address: string,
@@ -28,18 +15,12 @@ const verifyNevmContractSignature = async (
   const endpoint = process.env.NEVM_RPC_URL;
   if (!endpoint) return false;
   return withContractVerificationSlot(async beforeRpc => {
-    const url = new URL(endpoint);
-    const headers = new Headers({ "Content-Type": "application/json" });
-    if (url.username || url.password) {
-      const credentials = decodeURIComponent(url.username) + ":" + decodeURIComponent(url.password);
-      headers.set("Authorization", "Basic " + Buffer.from(credentials).toString("base64"));
-      url.username = url.password = "";
-    }
-    if (normalizeEvmChainId(await rpc(url, headers, "eth_chainId", [], beforeRpc())) !== chainId) return false;
+    const request = contractRPC(endpoint, beforeRpc);
+    if (normalizeEvmChainId(await request("eth_chainId", [])) !== chainId) return false;
     const hash = `0x${hashPersonalMessage(Buffer.from(message, "utf8")).toString("hex")}`;
     const args = abi.encodeParameters(["bytes32", "bytes"], [hash, signature]);
     const data = `0x1626ba7e${args.slice(2)}`;
-    const result = await rpc(url, headers, "eth_call", [{ to: address, data, gas: Web3.utils.numberToHex(250_000) }, "latest"], beforeRpc());
+    const result = await request("eth_call", [{ to: address, data, gas: Web3.utils.numberToHex(250_000) }, "latest"]);
     return typeof result === "string" && /^0x1626ba7e(?:0{56})?$/i.test(result);
   });
 };

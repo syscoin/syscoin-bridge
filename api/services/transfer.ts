@@ -1,4 +1,4 @@
-import { configuredFramePins, frameDeploymentConfigured, type FramePins } from "utils/frame-mode";
+import { configuredFramePins, frameDeploymentConfigured } from "utils/frame-mode";
 import { checkFrameReadiness } from "./frame-readiness";
 import {
   COMMON_STATUS,
@@ -8,7 +8,7 @@ import {
   SYS_TO_ETH_TRANSFER_STATUS,
 } from "@contexts/Transfer/types";
 import TransferModel from "models/transfer";
-import { verifyTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
+import { frameAuthorizationDomain, verifyTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
 import { checkBridgeDepositAccount } from "./bridge-activation";
 import { isP2mrPaymentAddress, isValidUtxoAccount } from "utils/utxo-account";
 import { createHash, timingSafeEqual } from "crypto";
@@ -70,13 +70,10 @@ type TransferCreationOptions = {
   chargeContractVerification?: () => Promise<void>;
 };
 
-// Keep a verified creation receipt tied to this deployment. Operators drain older transfers
-// before switching. Their history remains visible even if the old write token still exists.
-const frameDomain = (pins: FramePins) => createHash("sha256").update(JSON.stringify(pins)).digest("hex");
 function canWriteAuthorization(record: { frameAuthorization?: string }) {
   const pins = configuredFramePins();
   return pins ? typeof record.frameAuthorization === "string" &&
-    record.frameAuthorization.startsWith(frameDomain(pins) + ":") &&
+    record.frameAuthorization.startsWith(frameAuthorizationDomain(pins) + ":") &&
     /^0x(?!0{64}$)[0-9a-f]{64}$/.test(record.frameAuthorization.slice(65)) :
     record.frameAuthorization === undefined;
 }
@@ -467,8 +464,8 @@ export class TransferService {
       const created = await TransferModel.create({
         ...toTransferUpdate(transfer),
         id: transfer.id,
-        ...(frame && { frameAuthorization: frameDomain(frame) + ":" +
-          (creation.authorization as { frameTransactionHash: string }).frameTransactionHash }),
+        ...(frame && { frameAuthorization: frameAuthorizationDomain(frame) + ":0x" +
+          createHash("sha256").update((creation.authorization as { signedMessage: string }).signedMessage).digest("hex") }),
         version: "v2",
         createdAt: Date.now(),
         writeTokenHash: hashWriteToken(writeToken),

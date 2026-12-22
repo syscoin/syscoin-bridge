@@ -1,16 +1,15 @@
 import * as frameSDK from "utils/frame-sdk";
 import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
-import { id, Interface, ZeroAddress } from "ethers";
+import { Interface, sha256, toUtf8Bytes, TypedDataEncoder, ZeroAddress, ZeroHash } from "ethers";
 import { utils } from "syscoinjs-lib";
 import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";
 import { issueTransferCreationAuthorization, verifyTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
-import { frameAuthorizationTarget } from "utils/frame-transfer";
 import walletBurn from "api/services/__tests__/fixtures/pali-p2mr-wallet-burn.json";
 import { connectFrame, sendFrame, type FrameWallet } from "./frame-wallet";
 import { requestTransferCreationAuthorization } from "./transfer-creation-authorization";
 
-const mockAssert = jest.fn<any>();
-jest.mock("api/services/frame-authorization", () => ({ assertFrameAuthorization: mockAssert }));
+const mockVerify = jest.fn<any>();
+jest.mock("api/services/frame-authorization", () => ({ verifyFrameAuthorization: mockVerify }));
 
 const sender = "0x" + "11".repeat(20);
 const pins = {
@@ -29,14 +28,15 @@ const transfer: ITransfer = {
   nevmAddress: sender, version: "v2", agreedToTerms: true,
 };
 const intent = { ...transfer, frame: pins, nevmAddress: sender, utxoAddress, returnVault: { address: pins.vault, chainId: 57 } };
-const account = { ...pins, sender, chainId: "0x39" };
-const fixture = (result: unknown = account) => ({
+const signature = "0x" + "12".repeat(80) + "ff" + "34".repeat(5776);
+const fixture = (accounts: unknown = [sender], chainId = "0x39", signed: unknown = signature) => ({
   request: jest.fn<FrameWallet["request"]>(async ({ method }) => {
     switch (method) {
-      case "eth_requestAccounts": return [pins.relay];
-      case "eth_chainId": return "0x39";
-      case "pali_getFrameAccount": return result;
-      case "pali_sendFrameTransaction": return hash;
+      case "eth_requestAccounts": return [sender];
+      case "eth_chainId": return chainId;
+      case "eth_accounts": return accounts;
+      case "eth_signTypedData_v4": return signed;
+      case "eth_sendTransaction": return hash;
       default: throw new Error("Unexpected method");
     }
   }),
@@ -50,7 +50,7 @@ beforeEach(() => {
     SECRET_COOKIE_PASSWORD: "a".repeat(32), ERC20_MANAGER_CONTRACT_ADDRESS: pins.vault, RELAY_CONTRACT_ADDRESS: pins.relay,
   });
   Object.defineProperty(global, "window", { value: { location: { origin } }, configurable: true });
-  mockAssert.mockReset();
+  mockVerify.mockReset().mockResolvedValue(true);
   jest.spyOn(frameSDK, "hasFrameProofSupport").mockReturnValue(true);
 });
 afterEach(() => {
@@ -60,38 +60,96 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-it("uses the shared Frame address, never the EVM grant, and submits exactly the approved digest", async () => {
+const approve = (wallet: FrameWallet, data = transfer) => requestTransferCreationAuthorization({
+  transfer: data, url: "/api/transfer/" + data.id, writeToken, frame: pins, expectedChainId: "57", getWallet: () => wallet,
+});
+
+it("signs the exact five-minute BridgeTransfer with the connected account and submits no transaction", async () => {
   const wallet = fixture();
   await expect(connectFrame(wallet, pins)).resolves.toBe(sender);
-  const challenge = issueTransferCreationAuthorization(transfer, origin, writeToken);
+  const now = Date.now();
+  const challenge = issueTransferCreationAuthorization(transfer, origin, writeToken, now);
   jest.spyOn(global, "fetch").mockResolvedValue(Response.json(challenge));
-  const signed = await requestTransferCreationAuthorization({
-    transfer, url: "/api/transfer/" + transfer.id, writeToken, frame: pins, expectedChainId: "57", getWallet: () => wallet,
-  });
-  expect(signed).toEqual({ challenge: challenge.challenge, frameTransactionHash: hash });
+  const signed = await approve(wallet);
+  expect(signed).toEqual({ challenge: challenge.challenge, signedMessage: signature });
+  const checkAccount = ["eth_chainId", "eth_accounts", "eth_chainId"];
   expect(wallet.request.mock.calls.map(([arg]) => arg.method)).toEqual([
-    "eth_requestAccounts", "eth_chainId", "pali_getFrameAccount", "eth_chainId", "eth_chainId", "pali_sendFrameTransaction",
+    "eth_requestAccounts", ...checkAccount, ...checkAccount, "eth_signTypedData_v4", ...checkAccount,
   ]);
-  expect(wallet.request.mock.calls.at(-1)![0].params).toEqual([{
-    chainId: "0x39", genesisHash: pins.genesisHash, from: sender, to: frameAuthorizationTarget, value: "0x0",
-    action: "authorize", data: id(challenge.message), message: challenge.message,
-  }]);
+  expect(wallet.request.mock.calls.find(([arg]) => arg.method === "eth_signTypedData_v4")![0].params).toEqual([sender, challenge.message]);
+  expect(challenge.message).not.toContain(writeToken);
+  const { domain, types, primaryType, message } = JSON.parse(challenge.message);
+  expect(domain).toEqual({ name: "Syscoin Bridge", version: "1", chainId: 57 });
+  expect(primaryType).toBe("BridgeTransfer");
+  expect(message).toEqual({
+    origin, genesisHash: pins.genesisHash, vault: pins.vault, relay: pins.relay, transferId: transfer.id,
+    direction: transfer.type, sender, utxoAddress, paymentCommitment: "0x" + paymentCommitment,
+    amountBaseUnits: "10000000", sourceAsset: "SYS", initialStep: transfer.status,
+    credentialCommitment: sha256(toUtf8Bytes(writeToken)), nonce: "0x" + challenge.challenge.split(".")[0],
+    expiresAtMs: String(now + 300000),
+  });
   const charge = jest.fn(async () => undefined);
   await expect(verifyTransferCreationAuthorization(transfer, origin, writeToken, signed, charge)).resolves.toBe(true);
-  expect(mockAssert).toHaveBeenCalledWith({ sender, hash, chainId: 57, genesisHash: pins.genesisHash, data: id(challenge.message) });
+  expect(mockVerify).toHaveBeenCalledWith({ sender, signature, chainId: 57, genesisHash: pins.genesisHash,
+    digest: TypedDataEncoder.hash(domain, { BridgeTransfer: types.BridgeTransfer }, message) });
   expect(charge).toHaveBeenCalledTimes(1);
 });
 
-it.each([undefined, { sender: ZeroAddress }, { chainId: "0x1644" }, { genesisHash: hash }, { vault: sender }, { relay: sender }])(
-  "refuses an unsupported or mismatched Frame account %p", async edit => {
-    const wallet = fixture(edit ? { ...account, ...edit } : null);
-    await expect(connectFrame(wallet, pins)).rejects.toThrow();
-    expect(wallet.request.mock.calls.map(([arg]) => arg.method)).not.toContain("personal_sign");
+it.each([false, true])("binds outbound asset and initial step when using SYSX=%s", async useSysx => {
+  const data: ITransfer = { ...transfer, type: "sys-to-nevm", paymentCommitment: undefined, useSysx,
+    status: useSysx ? SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX : SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS };
+  const challenge = issueTransferCreationAuthorization(data, origin, writeToken);
+  jest.spyOn(global, "fetch").mockResolvedValue(Response.json(challenge));
+  const signed = await approve(fixture(), data);
+  expect(JSON.parse(challenge.message).message).toMatchObject({
+    direction: data.type, sourceAsset: useSysx ? "SYSX" : "SYS", paymentCommitment: ZeroHash, initialStep: data.status,
   });
+  const charge = jest.fn(async () => undefined);
+  await expect(verifyTransferCreationAuthorization({ ...data, useSysx: !useSysx }, origin, writeToken, signed, charge))
+    .resolves.toBe(false);
+  expect(charge).not.toHaveBeenCalled();
+  await expect(verifyTransferCreationAuthorization(data, origin, writeToken, signed, charge)).resolves.toBe(true);
+});
+
+it.each([null, [], [ZeroAddress], [pins.relay], [123]].map(accounts => ({ accounts })))(
+  "refuses an unavailable or changed account $accounts", async ({ accounts }) => {
+    const wallet = fixture(accounts);
+    await expect(connectFrame(wallet, pins)).rejects.toThrow();
+    await expect(sendFrame(wallet, pins, sender, { action: "deposit", intent })).rejects.toThrow();
+    expect(wallet.request.mock.calls.map(([arg]) => arg.method)).not.toContain("eth_sendTransaction");
+  });
+
+it("refuses a different network on connect or while reading the account", async () => {
+  await expect(connectFrame(fixture([sender], "0x1644"), pins)).rejects.toThrow(/network/);
+  const wallet = fixture();
+  wallet.request.mockResolvedValueOnce("0x39").mockResolvedValueOnce([sender]).mockResolvedValueOnce("0x1644");
+  await expect(sendFrame(wallet, pins, sender, { action: "deposit", intent })).rejects.toThrow(/network/);
+  expect(wallet.request).toHaveBeenCalledTimes(3);
+});
+
+it("rejects a changed signer, cancellation and ordinary signatures without falling back to payment", async () => {
+  jest.spyOn(global, "fetch").mockImplementation(async () =>
+    Response.json(issueTransferCreationAuthorization(transfer, origin, writeToken)));
+  const changed = fixture([pins.relay]);
+  await expect(approve(changed)).rejects.toThrow(/account/);
+  expect(changed.request.mock.calls.map(([arg]) => arg.method)).not.toContain("eth_signTypedData_v4");
+  changed.request.mockResolvedValueOnce("0x39").mockResolvedValueOnce([sender]).mockResolvedValueOnce("0x39");
+  await expect(approve(changed)).rejects.toThrow(/account/);
+  expect(changed.request.mock.calls.map(([arg]) => arg.method)).toContain("eth_signTypedData_v4");
+  const cancelled = fixture();
+  cancelled.request.mockResolvedValueOnce("0x39").mockResolvedValueOnce([sender]).mockResolvedValueOnce("0x39")
+    .mockRejectedValueOnce({ code: 4001 });
+  await expect(approve(cancelled)).rejects.toThrow(/cancelled/);
+  const ordinary = fixture([sender], "0x39", "0x" + "11".repeat(65));
+  await expect(approve(ordinary)).rejects.toThrow(/Frame account/);
+  for (const wallet of [changed, cancelled, ordinary]) {
+    expect(wallet.request.mock.calls.map(([arg]) => arg.method)).not.toContain("eth_sendTransaction");
+  }
+});
 
 it("rejects another credential, account, amount, origin, role, deployment, legacy signature, or expired proof before RPC", async () => {
   const { challenge } = issueTransferCreationAuthorization(transfer, origin, writeToken);
-  const signed = { challenge, frameTransactionHash: hash };
+  const signed = { challenge, signedMessage: signature };
   const charge = jest.fn(async () => undefined);
   const check = (data = transfer, site = origin, token = writeToken, proof: unknown = signed, now = Date.now()) =>
     expect(verifyTransferCreationAuthorization(data, site, token, proof, charge, now)).resolves.toBe(false);
@@ -102,19 +160,43 @@ it("rejects another credential, account, amount, origin, role, deployment, legac
   await check(transfer, "https://other.invalid");
   await check(transfer, origin, transfer.id);
   await check(transfer, origin, writeToken, { challenge, signedMessage: "0x" });
-  await check(transfer, origin, writeToken, { ...signed, signedMessage: "0x" });
-  await check(transfer, origin, writeToken, signed, Date.now() + 1800000);
+  await check(transfer, origin, writeToken, { challenge, frameTransactionHash: hash });
+  await check(transfer, origin, writeToken, { ...signed, frameTransactionHash: hash });
+  await check(transfer, origin, writeToken, { ...signed, challenge: challenge.slice(0, -64) + "00".repeat(32) });
+  await check(transfer, origin, writeToken, signed, Number(challenge.split(".")[1]));
   process.env.ERC20_MANAGER_CONTRACT_ADDRESS = sender;
   await check();
   expect(charge).not.toHaveBeenCalled();
-  expect(mockAssert).not.toHaveBeenCalled();
+  expect(mockVerify).not.toHaveBeenCalled();
 });
 
-it("does not prompt for a downgraded or edited challenge", async () => {
+it("requires a valid result while the challenge is still live", async () => {
+  const { challenge } = issueTransferCreationAuthorization(transfer, origin, writeToken);
+  const check = () => verifyTransferCreationAuthorization(transfer, origin, writeToken,
+    { challenge, signedMessage: signature }, async () => {});
+  mockVerify.mockResolvedValueOnce(false);
+  await expect(check()).resolves.toBe(false);
+  mockVerify.mockImplementationOnce(async () => {
+    jest.spyOn(Date, "now").mockReturnValue(Number(challenge.split(".")[1]));
+    return true;
+  });
+  await expect(check()).resolves.toBe(false);
+  expect(mockVerify).toHaveBeenCalledTimes(2);
+});
+
+it("uses the same 18-digit base unit limit as the Frame wallet", () => {
+  const issue = (amount: string) => issueTransferCreationAuthorization({ ...transfer, amount }, origin, writeToken);
+  expect(JSON.parse(issue("9999999999.99999999").message).message.amountBaseUnits).toBe("999999999999999999");
+  expect(() => issue("10000000000")).toThrow(/limit/);
+});
+
+it("does not prompt for a downgraded, edited or out-of-window challenge", async () => {
   const wallet = fixture();
   const challenge = issueTransferCreationAuthorization(transfer, origin, writeToken);
   const request = jest.spyOn(global, "fetch");
   for (const body of [{ ...challenge, frame: undefined }, { ...challenge, message: challenge.message + "x" },
+    issueTransferCreationAuthorization(transfer, origin, writeToken, Date.now() - 300001),
+    issueTransferCreationAuthorization(transfer, origin, writeToken, Date.now() + 60000),
     { ...challenge, frame: { ...pins, vault: sender } }]) {
     request.mockResolvedValueOnce(Response.json(body));
     await expect(requestTransferCreationAuthorization({
@@ -128,7 +210,7 @@ it("sends native SYS to the exact vault and payment commitment as a separate app
   const wallet = fixture();
   await expect(sendFrame(wallet, pins, sender, { action: "deposit", intent })).resolves.toBe(hash);
   expect(wallet.request.mock.calls.at(-1)![0].params).toEqual([{
-    from: sender, chainId: "0x39", genesisHash: pins.genesisHash, action: "deposit", to: pins.vault, value: "0x16345785d8a0000",
+    from: sender, chainId: "0x39", to: pins.vault, value: "0x16345785d8a0000",
     data: new Interface(["function freezeBurnP2MR(uint256,address,uint256,bytes32)"])
       .encodeFunctionData("freezeBurnP2MR", ["100000000000000000", ZeroAddress, 0, "0x" + paymentCommitment]),
   }]);
@@ -136,7 +218,9 @@ it("sends native SYS to the exact vault and payment commitment as a separate app
     { returnVault: { address: sender, chainId: 57 } }, { utxoXpub: sender }]) {
     await expect(sendFrame(wallet, pins, sender, { action: "deposit", intent: { ...intent, ...changed } })).rejects.toThrow();
   }
-  expect(wallet.request).toHaveBeenCalledTimes(2);
+  expect(wallet.request.mock.calls.map(([arg]) => arg.method)).toEqual([
+    "eth_chainId", "eth_accounts", "eth_chainId", "eth_sendTransaction",
+  ]);
 });
 
 it("binds a wallet-funded relay to the approved v141 transaction, amount, recipient and relay", async () => {
@@ -152,14 +236,16 @@ it("binds a wallet-funded relay to the approved v141 transaction, amount, recipi
   await expect(sendFrame(expiring, pins, sender, {
     action: "relay", data, intent: relay, preflight,
   })).rejects.toThrow("Relay window closed");
-  expect(expiring.request.mock.calls.map(([request]) => request.method)).not.toContain("pali_sendFrameTransaction");
+  expect(expiring.request.mock.calls.map(([request]) => request.method)).not.toContain("eth_sendTransaction");
   const ready = async () => {};
   await expect(sendFrame(wallet, pins, sender, { action: "relay", data, preflight: ready, intent: relay })).resolves.toBe(hash);
   expect(wallet.request.mock.calls.at(-1)![0].params).toEqual([{
-    from: sender, chainId: "0x39", genesisHash: pins.genesisHash, action: "relay", to: pins.relay, value: "0x0", data,
+    from: sender, chainId: "0x39", to: pins.relay, value: "0x0", data,
   }]);
   for (const change of [{ relaySourceHash: hash.slice(2) }, { amount: "1" }, { nevmAddress: pins.vault }]) {
     await expect(sendFrame(wallet, pins, sender, { action: "relay", data, preflight: ready, intent: { ...relay, ...change } })).rejects.toThrow();
   }
-  expect(wallet.request).toHaveBeenCalledTimes(2);
+  expect(wallet.request.mock.calls.map(([arg]) => arg.method)).toEqual([
+    "eth_chainId", "eth_accounts", "eth_chainId", "eth_sendTransaction",
+  ]);
 });

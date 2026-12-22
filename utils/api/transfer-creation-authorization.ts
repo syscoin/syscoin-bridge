@@ -1,5 +1,6 @@
-import { configuredFramePins } from "utils/frame-mode";
-import { frameCreationMessage, frameMessageHash, frameTxHash } from "utils/frame-transfer";
+import { configuredFramePins, type FramePins } from "utils/frame-mode";
+import { creationHash } from "api/services/frame-profile";
+import { frameCreationMessage, frameMessageHash, isFrameSignature, TRANSFER_CREATION_TTL_MS } from "utils/frame-transfer";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ITransfer } from "@contexts/Transfer/types";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
@@ -8,11 +9,15 @@ import { getSyscoinChainId, resolveExpectedEvmChainId } from "utils/network-conf
 import { verifySignature } from "./verify-signature";
 import verifyNevmContractSignature from "./verify-nevm-contract-signature";
 
-const FRAME_TTL_MS = 30 * 60 * 1000;
-const TTL_MS = 5 * 60 * 1000;
 const MAX_SIGNATURE_BYTES = 4096;
 const creationToken = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+const framePurpose = "syscoin-bridge-frame-typed-transfer-v1";
+
+// A write token must belong to this authorization scheme, wallet bootstrap
+// and deployment. Drain in-flight transfers before switching profiles.
+export const frameAuthorizationDomain = (pins: FramePins) => digest(JSON.stringify([framePurpose, creationHash, pins]));
 
 const creationChainId = () => {
   const chainId = resolveExpectedEvmChainId(
@@ -62,7 +67,7 @@ const authenticate = (message: string, frame = false) => {
   const secret = process.env.SECRET_COOKIE_PASSWORD;
   if (!secret || secret.length < 32) throw new Error("Transfer authorization is unavailable");
   return createHmac("sha256", secret)
-    .update(JSON.stringify([frame ? "syscoin-bridge-frame-transfer-creation-v1" : "syscoin-bridge-transfer-creation-v1", message]))
+    .update(JSON.stringify([frame ? framePurpose : "syscoin-bridge-transfer-creation-v1", message]))
     .digest();
 };
 
@@ -75,13 +80,12 @@ export const issueTransferCreationAuthorization = (
 ) => {
   const nonce = randomBytes(32).toString("hex");
   const frame = configuredFramePins();
+  const expiresAt = now + TRANSFER_CREATION_TTL_MS;
   if (frame) {
-    const expiresAt = now + FRAME_TTL_MS;
     const message = frameCreationMessage(transfer, frame, origin, writeToken, nonce, expiresAt);
     return { challenge: `${nonce}.${expiresAt}.${authenticate(message, true).toString("hex")}`, message, frame };
   }
   if (transfer.type === "nevm-to-sys") throw new Error("New NEVM deposits require an active Frame bridge.");
-  const expiresAt = now + TTL_MS;
   const message = formatIntent(transfer, origin, writeToken, creationChainId(), nonce, expiresAt);
   return { challenge: `${nonce}.${expiresAt}.${authenticate(message).toString("hex")}`, message };
 };
@@ -104,20 +108,18 @@ export const verifyTransferCreationAuthorization = async (
   const [, nonce, expiry, mac] = parts;
   const expiresAt = Number(expiry);
   const frame = configuredFramePins();
-  if (expiresAt <= now || expiresAt > now + (frame ? FRAME_TTL_MS : TTL_MS)) return false;
+  if (expiresAt <= now || expiresAt > now + TRANSFER_CREATION_TTL_MS) return false;
   if (frame) {
-    const { frameTransactionHash } = authorization as Record<string, unknown>;
-    if (!frameTxHash(frameTransactionHash) || Object.keys(authorization).some(k =>
-        k !== "challenge" && k !== "frameTransactionHash")) return false;
+    if (!isFrameSignature(signedMessage) || Object.keys(authorization).some(k =>
+        k !== "challenge" && k !== "signedMessage")) return false;
     let message;
     try { message = frameCreationMessage(transfer, frame, origin, writeToken, nonce, expiresAt); }
     catch { return false; }
     if (!timingSafeEqual(Uint8Array.from(Buffer.from(mac, "hex")), Uint8Array.from(authenticate(message, true)))) return false;
     await chargeContractVerification();
-    const { assertFrameAuthorization } = await import("api/services/frame-authorization");
-    await assertFrameAuthorization({ hash: frameTransactionHash, sender: transfer.nevmAddress!.toLowerCase(),
-      data: frameMessageHash(message), chainId: frame.chainId, genesisHash: frame.genesisHash });
-    return true;
+    const { verifyFrameAuthorization } = await import("api/services/frame-authorization");
+    return await verifyFrameAuthorization({ sender: transfer.nevmAddress!.toLowerCase(), signature: signedMessage,
+      digest: frameMessageHash(message), chainId: frame.chainId, genesisHash: frame.genesisHash }) && expiresAt > Date.now();
   }
   if (transfer.type === "nevm-to-sys") return false;
   if (typeof signedMessage !== "string" || signedMessage.length > 2 + MAX_SIGNATURE_BYTES * 2 ||

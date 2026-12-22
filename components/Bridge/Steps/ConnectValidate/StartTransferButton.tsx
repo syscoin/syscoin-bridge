@@ -135,8 +135,8 @@ export const ConnectValidateStartTransferButton: React.FC<{
     <>
       {frame && (
         <Typography variant="body2" sx={{ mb: 2 }}>
-          {isSaving ? "Keep this page open while Pali authorizes your transfer and NEVM confirms it." :
-            "Use a Pali NEVM Frame account and a P2MR payment account. Authorization costs one extra NEVM fee and rotates your signing key. You will approve movement of funds separately."}
+          {isSaving ? "Keep this page open while you sign in Pali and the bridge verifies your signature." :
+            "Use a Pali NEVM Frame account and a P2MR payment account. Signing the transfer details is free. You will approve transactions that move funds separately."}
         </Typography>
       )}
       {frame && !goesToNevm && !isSaving && (

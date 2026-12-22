@@ -20,7 +20,7 @@ export type MobileWalletClient = {
   connect(options: { requiredNamespaces: Record<string, { chains: string[]; methods: string[]; events: string[] }> }): Promise<{
     uri?: string; approval(): Promise<MobileSession>;
   }>;
-  request(options: { topic: string; chainId: string; request: { method: Method | "pali_getFrameAccount" | "pali_sendFrameTransaction"; params: unknown[] }; expiry?: number }): Promise<unknown>;
+  request(options: { topic: string; chainId: string; request: { method: Method | "eth_signTypedData_v4" | "eth_sendTransaction"; params: unknown[] }; expiry?: number }): Promise<unknown>;
   disconnect(options: { topic: string; reason: { code: number; message: string } }): Promise<void>;
   on(event: ClientEvent, handler: Handler): void;
   off(event: ClientEvent, handler: Handler): void;

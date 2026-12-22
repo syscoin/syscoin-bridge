@@ -3,7 +3,7 @@ import { type FramePins, parseFramePins } from "utils/frame-mode";
 import { isValidNevmRecipient } from "utils/nevm-recipient";
 import { isMobileProject, isPairingUri, sharedMobileClient, type MobileSession, type MobileWalletClient } from "./mobile-wallet";
 
-const methods = ["pali_getFrameAccount", "pali_sendFrameTransaction"];
+const methods = ["eth_signTypedData_v4", "eth_sendTransaction"];
 const events = ["accountsChanged", "chainChanged"];
 export type FrameMobileState = {
   pairing?: string; connecting?: boolean; error?: string;
@@ -25,10 +25,11 @@ function validateSession(session: MobileSession, chain: string, now: number) {
       (ns.chains !== undefined && !exact(ns.chains, [chain]))) {
     throw new Error("Invalid NEVM Frame grant.");
   }
+  return account.slice(prefix.length);
 }
 
-// The EIP155 grant identifies an HD account. Only a separate, reviewed
-// disclosure supplies a Frame sender. Never use the bip122 topic here.
+// Use only the account granted for this eip155 chain. Pairing the funding
+// wallet on bip122 never grants access to its NEVM counterpart.
 export function createPaliFrameMobile(
   update: (state: FrameMobileState) => void,
   init = sharedMobileClient,
@@ -71,7 +72,8 @@ export function createPaliFrameMobile(
         if (generation === current && isPairingUri(uri)) update({ connecting: true, pairing: uri });
         const session = await approval();
         if (generation !== current) { close(client, session.topic); return; }
-        try { validateSession(session, chain, now()); }
+        let sender: string;
+        try { sender = validateSession(session, chain, now()); }
         catch (error) { close(client, session?.topic); throw error; }
         const expire = setTimeout(() => {
           if (generation === current) invalidate(true, stale);
@@ -93,26 +95,28 @@ export function createPaliFrameMobile(
         const check = () => {
           if (generation !== current || session.expiry * 1000 <= now()) throw new Error(stale);
         };
-        let sender: string | undefined;
         const wallet: FrameWallet = {
           async request({ method, params }) {
             check();
             if (method === "eth_chainId") return "0x" + pins.chainId.toString(16);
-            if (method === "pali_getFrameAccount" ? sender || params?.length !== 0 :
-                method !== "pali_sendFrameTransaction" || !sender || params?.length !== 1 ||
-                params[0]?.from?.toLowerCase() !== sender.toLowerCase() ||
-                params[0]?.genesisHash !== pins.genesisHash || params[0]?.chainId !== "0x" + pins.chainId.toString(16)) {
+            if (method === "eth_accounts") return [sender];
+            if (method === "eth_signTypedData_v4") {
+              if (params?.length !== 2 || typeof params[0] !== "string" ||
+                  params[0].toLowerCase() !== sender.toLowerCase() || typeof params[1] !== "string") throw new Error(stale);
+            } else if (method !== "eth_sendTransaction" || params?.length !== 1 ||
+                typeof params[0]?.from !== "string" || params[0].from.toLowerCase() !== sender.toLowerCase() ||
+                params[0]?.chainId !== "0x" + pins.chainId.toString(16)) {
               throw new Error(stale);
             }
             const result = await client.request({ topic: session.topic, chainId: chain,
-              request: { method: method as "pali_getFrameAccount" | "pali_sendFrameTransaction", params: params! },
+              request: { method, params },
               expiry: 300 });
             check();
             return result;
           },
         };
         update({ connecting: true });
-        sender = await shareFrame(wallet, pins);
+        await shareFrame(wallet, pins, sender);
         check();
         update({ connected: { wallet, pins, sender } });
       } catch {

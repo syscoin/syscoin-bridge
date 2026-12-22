@@ -89,14 +89,16 @@ it.each([false, true])("only offers a P2MR return with a Frame account on testne
   } finally { mockFrame = false; }
 });
 
-it("explains the extra fee and key rotation before starting a Frame transfer", () => {
+it("distinguishes a free Frame signature from the proof submission fee", () => {
   mockFrame = true;
   try {
     const html = renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, { transfer, isSaving: false }));
     expect(html).not.toContain("mint SYSX and convert it to SYS");
-    expect(html).toContain("extra NEVM fee");
-    expect(html).toContain("rotates your signing key");
+    expect(html).toContain("Signing the transfer details is free");
+    expect(html).toContain("approve transactions that move funds separately");
     expect(html).toContain("pay the proof submission fee");
+    const saving = renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, { transfer, isSaving: true }));
+    expect(saving).toContain("the bridge verifies your signature");
   } finally { mockFrame = false; }
 });
 

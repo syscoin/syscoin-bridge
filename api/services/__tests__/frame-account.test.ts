@@ -12,7 +12,7 @@ import { assertPaliFrameAccount } from "../frame-account";
 
 // Public bootstrap and synthetic signed birth from the paired chain-57 native
 // account execution. Call matching and receipt inclusion have separate tests.
-const implementation = "0x70b7426e91eeecda5f91dccd43165d074a93e6ce";
+const implementation = "0x71e9258f6075db445bb4efef14c1336610e0d0c3";
 const proxy = "0x363d3d373d3d3d363d73" + implementation.slice(2) + "5af43d82803e903d91602b57fd5bf3";
 function fixture() {
   const envelope = utils.decodeFrameTransaction(birth.raw);

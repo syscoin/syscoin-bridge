@@ -1,7 +1,7 @@
 import { FRAME_CLIENT_REQUIRED, FRAME_PROOF_HEADER, FRAME_PROOF_PROFILE, hasFrameProofSupport } from "utils/frame-sdk";
 import { type FramePins, sameFramePins } from "utils/frame-mode";
-import { frameCreationMessage } from "utils/frame-transfer";
-import { sendFrame, type FrameWallet } from "./frame-wallet";
+import { frameCreationMessage, isFrameSignature, TRANSFER_CREATION_TTL_MS } from "utils/frame-transfer";
+import { shareFrame, type FrameWallet } from "./frame-wallet";
 import type { ITransfer } from "@contexts/Transfer/types";
 import { Buffer } from "buffer";
 import { normalizeEvmChainId } from "utils/network-config";
@@ -9,7 +9,7 @@ import { normalizeEvmChainId } from "utils/network-config";
 export type TransferCreationAuthorization = {
   challenge: string;
   signedMessage: string;
-} | { challenge: string; frameTransactionHash: string };
+};
 
 type CreationOptions = {
   transfer: ITransfer;
@@ -84,12 +84,26 @@ export const requestTransferCreationAuthorization = async ({
   if (frame) {
     const parts = typeof prepared?.challenge === "string" &&
       /^([a-f0-9]{64})\.([0-9]{13})\.([a-f0-9]{64})$/.exec(prepared.challenge);
-    if (!parts || frame.chainId !== Number(expectedChain) || Number(parts[2]) <= Date.now() ||
+    const now = Date.now();
+    if (!parts || frame.chainId !== Number(expectedChain) || Number(parts[2]) <= now ||
+        Number(parts[2]) > now + TRANSFER_CREATION_TTL_MS ||
         prepared.message !== frameCreationMessage(transfer, frame, window.location.origin, writeToken, parts[1], Number(parts[2]))) {
       throw new Error("The Frame authorization does not match this transfer.");
     }
-    const frameTransactionHash = await sendFrame(wallet, frame, signer, { action: "authorize", message: prepared.message });
-    return { challenge: prepared.challenge, frameTransactionHash };
+    await shareFrame(wallet, frame, signer);
+    let signedMessage: unknown;
+    try {
+      signedMessage = await wallet.request({
+        method: "eth_signTypedData_v4",
+        params: [signer, prepared.message],
+      });
+    } catch (error) {
+      if (walletRequestRejected(error)) throw new Error("Transfer approval was cancelled. You can try again.");
+      throw error;
+    }
+    if (!isFrameSignature(signedMessage)) throw new Error("Approve this transfer with your NEVM Frame account.");
+    await shareFrame(wallet, frame, signer);
+    return { challenge: prepared.challenge, signedMessage };
   }
   if (
     typeof prepared?.challenge !== "string" || !prepared.challenge ||

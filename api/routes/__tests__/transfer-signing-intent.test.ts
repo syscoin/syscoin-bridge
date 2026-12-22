@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import { ETH_TO_SYS_TRANSFER_STATUS, SYS_TO_ETH_TRANSFER_STATUS } from "@contexts/Transfer/types";
 import * as frameReadiness from "api/services/frame-readiness";
 import { verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
+import { frameAuthorizationDomain } from "utils/api/transfer-creation-authorization";
 import { createHash } from "crypto";
 import TransferModel from "models/transfer";
 import type { NextApiRequest, NextApiResponse } from "next";
@@ -82,7 +83,7 @@ describe("GET transfer signing intent", () => {
         NEVM_RPC_URL: "https://nevm.invalid", SYS5_ENABLED: "true", PALI_V2_NEVM_ENABLED: "true",
         ERC20_MANAGER_CONTRACT_ADDRESS: pins.vault, RELAY_CONTRACT_ADDRESS: pins.relay });
       jest.spyOn(frameReadiness, "checkFrameReadiness").mockResolvedValue(pins);
-      const domain = createHash("sha256").update(JSON.stringify(pins)).digest("hex");
+      const domain = frameAuthorizationDomain(pins);
       const row = { ...expected, progressStatus: expected.status, frameAuthorization: domain + ":0x" + "44".repeat(32),
         logs: entries.map((data, date) => ({ status: "burn-sysx", date, payload: { data, message: "SYSX" } })) };
       jest.spyOn(TransferModel.collection, "findOne").mockImplementation((async () => row) as any);

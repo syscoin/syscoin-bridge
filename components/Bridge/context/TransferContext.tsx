@@ -201,21 +201,12 @@ export const TransferContextProvider: React.FC<
         },
       };
       // A correction in another tab can arrive during propagation backoff.
-      let res = creating ? await fetch(url, request) : await patchTransferProgress(url, request, () => {
+      const res = creating ? await fetch(url, request) : await patchTransferProgress(url, request, () => {
         const state = burnSaveState(updatedTransfer, true);
         if (state === "changed") throw new Error("The saved burn ID changed. Review the updated ID.");
         return state === "pending" ? undefined : state;
       });
       if ("saved" in res) return res.saved;
-      // Only poll for the existing approval. Retain the same proof on transport
-      // failures and on manual retry so a slow block never triggers a second fee.
-      if (authorization && "frameTransactionHash" in authorization) {
-        for (let poll = 0; res.status === 425 && poll < 12 && creation.current === pendingCreation; ++poll) {
-          await new Promise(resolve => setTimeout(resolve, 15000));
-          if (creation.current !== pendingCreation) break;
-          res = await fetch(url, request);
-        }
-      }
       if (pendingCreation && creation.current === pendingCreation && res.status === 401) {
         // The challenge may have expired. The next explicit submit can sign
         // a fresh one. Transport failures retain the current authorization.

@@ -7,7 +7,6 @@ import { QueryClient, isCancelledError } from "react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { clearPendingNativeConversion, confirmNoConversionSent, recordNativeConversion, recoverNativeConversion, sysxSubmissionId } from "../pending-native-conversion";
-import { id } from "ethers";
 import { utils } from "syscoinjs-lib";
 import { ETH_TO_SYS_TRANSFER_STATUS, type ITransfer } from "@contexts/Transfer/types";
 import { issueTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
@@ -228,7 +227,7 @@ describe("transfer save recovery", () => {
     }));
   });
 
-  describe.each([57, 5700])("paid Frame creation on %i", chain => {
+  describe.each([57, 5700])("typed Frame creation on %i", chain => {
     const env = { ...process.env };
     const win = Object.getOwnPropertyDescriptor(global, "window");
     const origin = "https://bridge.example";
@@ -248,8 +247,10 @@ describe("transfer save recovery", () => {
     };
     const draft = { ...newTransfer, id: transfer.id };
     const request = jest.fn<FrameWallet["request"]>();
-    const paid = () => request.mock.calls.filter(([arg]) => arg.method === "pali_sendFrameTransaction");
-    const hashes = ["0x" + "ac".repeat(32), "0x" + "be".repeat(32)];
+    const approvals = () => request.mock.calls.filter(([arg]) => arg.method === "eth_signTypedData_v4");
+    const signatures = ["0x" + "ac".repeat(5857), "0x" + "be".repeat(6336)];
+    const sign = jest.fn<() => Promise<string>>();
+    let selected: string | undefined;
     let patches: RequestInit[];
     let issued: ReturnType<typeof issueTransferCreationAuthorization>[];
     const patch = jest.fn<(payload: ITransfer) => Promise<Response>>();
@@ -266,10 +267,13 @@ describe("transfer save recovery", () => {
       mockGetWriteToken.mockReturnValue(token);
       jest.spyOn(frameSDK, "hasFrameProofSupport").mockReturnValue(true);
       mockAuthorizeCreation.mockImplementation(requestTransferCreationAuthorization);
+      selected = transfer.nevmAddress;
+      sign.mockReset().mockImplementation(async () => signatures[approvals().length - 1]);
       request.mockReset().mockImplementation(async ({ method }) => {
         if (method === "eth_chainId") return chainId;
-        if (method !== "pali_sendFrameTransaction") throw Error("Unexpected wallet method");
-        return hashes[paid().length - 1];
+        if (method === "eth_accounts") return [selected];
+        if (method !== "eth_signTypedData_v4") throw Error("Unexpected wallet method");
+        return sign();
       });
       cachedTransfer = draft;
       issued = [];
@@ -297,54 +301,64 @@ describe("transfer save recovery", () => {
       else Reflect.deleteProperty(global, "window");
       frameConfig = {};
       frameNetwork = { expectedChainId: "0x39" };
-      expect(request.mock.calls.every(([arg]) => ["eth_chainId", "pali_sendFrameTransaction"].includes(arg.method))).toBe(true);
+      expect(request.mock.calls.every(([arg]) => ["eth_chainId", "eth_accounts", "eth_signTypedData_v4"].includes(arg.method))).toBe(true);
     });
 
     it("requires an explicit fresh review after refusal, without submitting the declined challenge", async () => {
-      request.mockResolvedValueOnce(chainId).mockRejectedValueOnce(Object.assign(Error("Cancelled"), { code: 4001 }));
-      await expect(saveTransfer(transfer)).rejects.toThrow("Cancelled");
+      sign.mockRejectedValueOnce(Object.assign(Error("Cancelled"), { code: 4001 }));
+      await expect(saveTransfer(transfer)).rejects.toThrow("Transfer approval was cancelled");
       expect(patches).toHaveLength(0);
-      expect(paid()).toHaveLength(1);
+      expect(approvals()).toHaveLength(1);
       await expect(saveTransfer(transfer)).resolves.toEqual(transfer);
       expect(issued).toHaveLength(2);
       expect(issued[1].challenge).not.toBe(issued[0].challenge);
-      expect(paid()[1][0].params).toEqual([{ chainId, genesisHash, from: transfer.nevmAddress, action: "authorize",
-        to: "0x0000000000000000000000000000000000000004", value: "0x0",
-        data: id(issued[1].message), message: issued[1].message }]);
+      expect(approvals()[1][0].params).toEqual([transfer.nevmAddress, issued[1].message]);
+      expect(JSON.parse(issued[1].message)).toMatchObject({
+        primaryType: "BridgeTransfer", domain: { chainId: chain },
+        message: { origin, sender: transfer.nevmAddress, genesisHash, vault, relay, transferId: transfer.id },
+      });
       expect(JSON.parse(String(patches[0].body)).creationAuthorization).toEqual({
-        challenge: issued[1].challenge, frameTransactionHash: hashes[1],
+        challenge: issued[1].challenge, signedMessage: signatures[1],
       });
     });
 
-    it("keeps the same paid proof after the 425 limit, lost PATCH response and explicit retries", async () => {
-      jest.useFakeTimers();
-      for (let i = 0; i < 13; ++i) patch.mockResolvedValueOnce(Response.json({ message: "Pending" }, { status: 425 }));
-      patch.mockRejectedValueOnce(new TypeError("Response lost"));
-      const pending = expect(saveTransfer(transfer)).rejects.toThrow("Pending");
-      await jest.advanceTimersByTimeAsync(179999);
-      expect(patches).toHaveLength(12);
-      await jest.advanceTimersByTimeAsync(1);
-      await pending;
-      expect(patches).toHaveLength(13);
+    it("keeps the same signature across a temporary outage, lost PATCH response and explicit retries", async () => {
+      patch.mockResolvedValueOnce(Response.json({ message: "Unavailable" }, { status: 503 }))
+        .mockRejectedValueOnce(new TypeError("Response lost"));
+      await expect(saveTransfer(transfer)).rejects.toThrow("Unavailable");
+      expect(patches).toHaveLength(1);
       await expect(saveTransfer({ ...transfer })).rejects.toThrow("Response lost");
       await expect(saveTransfer(transfer)).resolves.toEqual(transfer);
-      expect(patches).toHaveLength(15);
+      expect(patches).toHaveLength(3);
       for (const retry of patches) expect(retry).toEqual(patches[0]);
       expect(issued).toHaveLength(1);
-      expect(paid()).toHaveLength(1);
+      expect(approvals()).toHaveLength(1);
       expect(JSON.parse(String(patches[0].body)).creationAuthorization).toEqual({
-        challenge: issued[0].challenge, frameTransactionHash: hashes[0],
+        challenge: issued[0].challenge, signedMessage: signatures[0],
       });
     });
 
     it("stops before authorization if the wallet switched networks", async () => {
       request.mockResolvedValueOnce(chain === 57 ? "0x1644" : "0x39");
       await expect(saveTransfer(transfer)).rejects.toThrow("Switch to the selected NEVM network");
-      expect(paid()).toHaveLength(0);
+      expect(approvals()).toHaveLength(0);
       expect(patches).toHaveLength(0);
     });
 
-    it("keeps a newer paid proof if a stale PATCH returns 401", async () => {
+    it("discards the signature when the selected account changes during review", async () => {
+      sign.mockImplementationOnce(async () => {
+        selected = "0x" + "44".repeat(20);
+        return signatures[0];
+      });
+      await expect(saveTransfer(transfer)).rejects.toThrow("Select the NEVM account");
+      expect(patches).toHaveLength(0);
+      selected = transfer.nevmAddress;
+      await expect(saveTransfer(transfer)).resolves.toEqual(transfer);
+      expect(approvals()).toHaveLength(2);
+      expect(issued[1].challenge).not.toBe(issued[0].challenge);
+    });
+
+    it("keeps a newer signature if a stale PATCH returns 401", async () => {
       let release!: (response: Response) => void;
       let entered!: () => void;
       const started = new Promise<void>(resolve => { entered = resolve; });
@@ -359,7 +373,7 @@ describe("transfer save recovery", () => {
       release(Response.json({ message: "Expired" }, { status: 401 }));
       await stale;
       await expect(saveTransfer(edited)).resolves.toEqual(edited);
-      expect(paid()).toHaveLength(2);
+      expect(approvals()).toHaveLength(2);
       expect(patches).toHaveLength(3);
       expect(patches[1]).toEqual(patches[2]);
     });
@@ -367,42 +381,20 @@ describe("transfer save recovery", () => {
     it.each(["amount", "sender", "credential", "401"])("requires a new review on explicit retry (%s)", async change => {
       patch.mockResolvedValueOnce(Response.json({ message: "Stopped" }, { status: change === "401" ? 401 : 503 }));
       await expect(saveTransfer(transfer)).rejects.toThrow("Stopped");
-      expect(paid()).toHaveLength(1);
+      expect(approvals()).toHaveLength(1);
       if (change === "credential") mockGetWriteToken.mockReturnValue("c169810e-04fd-48e1-b81c-c41032eb5d00");
       const next = change === "amount" ? { ...transfer, amount: "0.6" }
         : change === "sender" ? { ...transfer, nevmAddress: "0x" + "44".repeat(20) } : transfer;
+      selected = next.nevmAddress;
       await expect(saveTransfer(next)).resolves.toEqual(next);
-      expect(paid()).toHaveLength(2);
+      expect(approvals()).toHaveLength(2);
       expect(issued).toHaveLength(2);
       expect(issued[1].challenge).not.toBe(issued[0].challenge);
       expect(patches).toHaveLength(2);
       expect(JSON.parse(String(patches[1].body))).toEqual({
-        ...next, creationAuthorization: { challenge: issued[1].challenge, frameTransactionHash: hashes[1] },
+        ...next, creationAuthorization: { challenge: issued[1].challenge, signedMessage: signatures[1] },
       });
     });
-  });
-
-  it("polls an unconfirmed Frame with the same request without charging a second fee", async () => {
-    cachedTransfer = newTransfer;
-    const proof = { challenge: "challenge", frameTransactionHash: "0x" + "ab".repeat(32) };
-    mockAuthorizeCreation.mockResolvedValueOnce(proof);
-    const fetchMock = jest.spyOn(global, "fetch")
-      .mockResolvedValueOnce(new Response(null, { status: 425 }))
-      .mockResolvedValueOnce(Response.json(createdTransfer));
-    renderProvider(newTransfer);
-    jest.useFakeTimers();
-    try {
-      const saving = saveTransfer(createdTransfer);
-      await jest.advanceTimersByTimeAsync(14999);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      await jest.advanceTimersByTimeAsync(1);
-      await expect(saving).resolves.toEqual(createdTransfer);
-      expect(mockAuthorizeCreation).toHaveBeenCalledTimes(1);
-      expect(fetchMock.mock.calls[0]).toEqual(fetchMock.mock.calls[1]);
-      expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).creationAuthorization).toEqual(proof);
-    } finally {
-      jest.useRealTimers();
-    }
   });
 
   it("reuses the same wallet authorization after a transport failure", async () => {

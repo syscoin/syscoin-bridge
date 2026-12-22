@@ -18,7 +18,7 @@ const mockEth = { getChainId: jest.fn<any>(), getBlock: jest.fn<any>(), getBlock
 const mockAuthorize = jest.fn<any>();
 jest.mock("models/transfer", () => ({ __esModule: true, default: mockModel }));
 jest.mock("utils/get-web3", () => ({ __esModule: true, default: { eth: mockEth } }));
-jest.mock("../frame-authorization", () => ({ assertFrameAuthorization: mockAuthorize }));
+jest.mock("../frame-authorization", () => ({ verifyFrameAuthorization: mockAuthorize }));
 jest.mock("../sponsor-wallet", () => ({ SponsorWalletService: jest.fn() }));
 jest.mock("@constants", () => ({
   ERC20_MANAGER_CONTRACT_ADDRESS: "0x28bD37C0926575f2568ea8f297c0745EF16174Ab".toLowerCase(),
@@ -43,7 +43,8 @@ const transfer: ITransfer = {
 };
 const token = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
 const origin = "https://bridge.example";
-const proof = "0x" + "12".repeat(32);
+const invalidGenesis = "0x" + "12".repeat(32);
+const signedMessage = "0x" + "12".repeat(80) + "ff" + "34".repeat(5776);
 const rules = { ...status, backend: { ...status.backend, p2mr: { ...status.backend.p2mr,
   bridgeActivationHeight: 60, nevmStartHeight: 20, bridgeRequiresP2MR: true,
   shrincsPaymentActive: true, paymentSignatureSuite: "shrincs-sha256-v1",
@@ -59,6 +60,7 @@ beforeEach(() => {
     NEVM_RPC_URL: "https://offline.invalid", NEVM_FRAME_GENESIS_HASH: genesis,
     SECRET_COOKIE_PASSWORD: "a".repeat(32), ERC20_MANAGER_CONTRACT_ADDRESS: vault, RELAY_CONTRACT_ADDRESS: relay });
   jest.resetAllMocks();
+  mockAuthorize.mockResolvedValue(true);
   state = supplied();
   jest.spyOn(global, "fetch").mockImplementation(async () => Response.json(rules));
   mockEth.getChainId.mockResolvedValue(57);
@@ -120,7 +122,7 @@ describe("Frame SDK", () => {
       const charge = jest.fn(async () => undefined);
       mockModel.findOne.mockReturnValue({ select: jest.fn<any>().mockResolvedValue(null) });
       await expect(new TransferService().upsertTransfer(transfer, token, {
-        origin, authorization: { challenge, frameTransactionHash: proof }, charge,
+        origin, authorization: { challenge, signedMessage }, charge,
         chargeContractVerification: jest.fn(async () => undefined),
       })).rejects.toMatchObject(unavailable);
       expect(charge).not.toHaveBeenCalled();
@@ -226,11 +228,11 @@ describe("Frame SDK", () => {
     await expect(checkFrameReadiness(transfer)).resolves.toEqual(configuredFramePins());
     expect(mockEth.call).toHaveBeenCalledTimes(6);
     expect(mockEth.getBlockNumber).toHaveBeenCalledTimes(1);
-    mockEth.getBlock.mockResolvedValueOnce({ number: 0, hash: proof });
+    mockEth.getBlock.mockResolvedValueOnce({ number: 0, hash: invalidGenesis });
     await expect(checkFrameReadiness(transfer)).rejects.toThrow();
     await expect(checkFrameReadiness({ ...transfer, utxoXpub: "" })).rejects.toThrow();
     await expect(checkFrameReadiness({ ...transfer, paymentCommitment: undefined })).rejects.toThrow();
-    process.env.NEVM_FRAME_GENESIS_HASH = proof;
+    process.env.NEVM_FRAME_GENESIS_HASH = invalidGenesis;
     await expect(checkFrameReadiness(transfer)).rejects.toThrow();
   });
 
@@ -266,14 +268,19 @@ describe("Frame SDK", () => {
     mockModel.findOne.mockReturnValue({ select });
     mockModel.create.mockImplementation(async (data: unknown) => data);
     const saved = await service.upsertTransfer(transfer, token, {
-      origin, authorization: { challenge, frameTransactionHash: proof }, charge, chargeContractVerification: charge,
+      origin, authorization: { challenge, signedMessage }, charge, chargeContractVerification: charge,
     });
-    expect(mockAuthorize).toHaveBeenCalledWith(expect.objectContaining({ hash: proof, sender: transfer.nevmAddress }));
+    expect(mockAuthorize).toHaveBeenCalledWith(expect.objectContaining({ signature: signedMessage, sender: transfer.nevmAddress }));
     expect(saved.transfer).not.toHaveProperty("frameAuthorization");
     const stored = mockModel.create.mock.calls[0][0] as { frameAuthorization: string };
-    expect(stored.frameAuthorization).toMatch(new RegExp("^[a-f0-9]{64}:" + proof + "$"));
+    const fingerprint = createHash("sha256").update(signedMessage).digest("hex");
+    expect(stored.frameAuthorization).toMatch(new RegExp("^[a-f0-9]{64}:0x" + fingerprint + "$"));
+    expect(JSON.stringify(stored)).not.toContain(signedMessage);
     select.mockResolvedValue(stored);
     await expect(service.getAuthorizedTransfer(transfer.id, token)).resolves.toMatchObject({ id: transfer.id });
+    const oldDomain = createHash("sha256").update(JSON.stringify(configuredFramePins())).digest("hex");
+    select.mockResolvedValueOnce({ ...stored, frameAuthorization: oldDomain + ":0x" + "34".repeat(32) });
+    await expect(service.getAuthorizedTransfer(transfer.id, token)).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
     process.env.RELAY_CONTRACT_ADDRESS = transfer.nevmAddress;
     await expect(service.getAuthorizedTransfer(transfer.id, token)).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
     await expect(service.getTransfer(transfer.id, [token])).resolves.toMatchObject({ id: transfer.id, viewOnly: true, previousDeployment: true });

@@ -39,10 +39,8 @@ jest.mock("react-query", () => ({
 
 import { utils } from "syscoinjs-lib";
 import { version as sdkVersion } from "syscoinjs-lib/package.json";
-import { frameAuthorizationTarget } from "utils/frame-transfer";
 import { useNevmTransferConfirmation as readConfirmation } from "components/Bridge/hooks/useNevmTransaction";
 import { getVerifiedFreezeBurnReceipt } from "../sponsor-utxo-eligibility";
-import { assertFrameAuthorization, FrameAuthorizationPending } from "../frame-authorization";
 import { findObservedProofPayouts, reconcileObservedPayouts } from "../observed-proof-payout";
 import { assertTransferCompleted } from "../transfer-completion";
 import { canonicalizeTransferProgress } from "../transfer-progress";
@@ -58,7 +56,6 @@ const payer = "0x" + "77".repeat(20);
 const genesisHash = "0x" + "aa".repeat(32);
 const blockHash = "0x" + "bb".repeat(32);
 const pins = { chainId: 57, genesisHash, vault, relay };
-const identityData = "0x" + "cc".repeat(32);
 const wei = "1000000000000000000", sats = "100000000";
 const freeze = abi.encodeFunctionCall(managerAbi.find(entry => entry.name === "freezeBurnP2MR")!,
   [wei, "0x" + "00".repeat(20), "0", "0x" + commitment]);
@@ -94,7 +91,7 @@ function fixture(options: {
   const { to = vault, chain = 57, proofs = true } = options;
   const from = options.external ? "0x" + "88".repeat(20) : sender;
   const selected = frame(2, options.atomic ? 4 : 0, to,
-    to === vault ? freeze : to === relay ? relayInput(options.burn ?? "01000000") : identityData,
+    to === vault ? freeze : relayInput(options.burn ?? "01000000"),
     options.value ?? (to === vault ? wei : "0"));
   const frames = [
     ...(proofs ? [frame(3, 0, null, "0x" + "44".repeat(64) + "deadbeef"),
@@ -126,8 +123,7 @@ function fixture(options: {
     data: toBeHex(BigInt(sats), 32) + (to === vault ? commitment : "") };
   const earlier = { ...paid, address: from, logIndex: "0x9", data: "0x1234", topics: [] };
   const historical = { ...paid, logIndex: "0xb", topics: [abi.encodeEventSignature(historicalFreezeEvent), ...paid.topics.slice(1)] };
-  const events = to === frameAuthorizationTarget ? [] :
-    options.mixedEvent ? [paid, historical] :
+  const events = options.mixedEvent ? [paid, historical] :
     options.duplicateEvent ? [paid, { ...paid, logIndex: "0xb" }] : [paid];
   const frameReceipts = frames.map((f, i) => ({
     status: options.failedTail && i === frames.length - 1 ? "0x0" : "0x1",
@@ -150,7 +146,7 @@ function fixture(options: {
 
 describe("Frame SDK", () => {
   if (sdkVersion === "2.1.1") {
-    it("rejects a paid identity call without the Frame SDK even when the RPC reports success", async () => {
+    it("rejects a deposit without the Frame SDK even when the RPC reports success", async () => {
       expect(utils.validateFrameReceipts).toBeUndefined();
       const hash = "0x" + "dc".repeat(32);
       mockEth.getChainId.mockResolvedValue(pins.chainId);
@@ -159,7 +155,7 @@ describe("Frame SDK", () => {
         hash, type: 6, frameProfile: "eip8141", to: null, input: "0x", raw: "0x06",
       });
       mockEth.getTransactionReceipt.mockResolvedValue({ transactionHash: hash, status: true });
-      await expect(assertFrameAuthorization({ ...pins, hash, sender, data: identityData }))
+      await expect(getVerifiedFreezeBurnReceipt(base, hash))
         .rejects.toThrow("Frame-capable Syscoin SDK required");
       expect(mockAccount).not.toHaveBeenCalled();
     });
@@ -258,18 +254,6 @@ describe("Frame SDK", () => {
     const input = fixture();
     change(input);
     await expect(getVerifiedFreezeBurnReceipt(base, input.hash)).rejects.toThrow();
-  });
-
-  it("requires canonical, matching challenge bytes and retries only while authorization is pending", async () => {
-    const { hash } = fixture({ to: frameAuthorizationTarget });
-    const request = { ...pins, hash, sender, data: identityData };
-    mockEth.getTransactionReceipt.mockResolvedValueOnce(null);
-    await expect(assertFrameAuthorization(request)).rejects.toBeInstanceOf(FrameAuthorizationPending);
-    await expect(assertFrameAuthorization(request)).resolves.toBeUndefined();
-    await expect(assertFrameAuthorization({ ...request, data: genesisHash })).rejects.toThrow("challenge");
-    await expect(assertFrameAuthorization({ ...request, sender: payer })).rejects.toThrow();
-    const reverted = fixture({ to: frameAuthorizationTarget, atomic: true, failedTail: true });
-    await expect(assertFrameAuthorization({ ...request, hash: reverted.hash })).rejects.toThrow("did not succeed");
   });
 
   // Synthetic, unsigned Core-format transactions let the bridge exercise the
@@ -397,16 +381,13 @@ describe("Frame SDK", () => {
     expect((await findObservedProofPayouts([row], mockEth as any)).size).toBe(0);
   });
 
-  it("requires the Pali runtime for authorization, deposit and wallet-submitted relay", async () => {
+  it("requires the Pali runtime for deposit and wallet-submitted relay", async () => {
     mockAccount.mockRejectedValue(new Error("Unknown account"));
-    const authorization = fixture({ to: frameAuthorizationTarget });
-    await expect(assertFrameAuthorization({ ...pins, hash: authorization.hash, sender, data: identityData }))
-      .rejects.toThrow("Unknown account");
     const { hash } = fixture();
     await expect(getVerifiedFreezeBurnReceipt(base, hash)).rejects.toThrow("Unknown account");
     const { transfer } = outbound();
     await expect(canonicalizeTransferProgress(transfer)).rejects.toThrow();
     await expect(assertTransferCompleted(transfer)).rejects.toThrow();
-    expect(mockAccount).toHaveBeenCalledTimes(4);
+    expect(mockAccount).toHaveBeenCalledTimes(3);
   });
 });

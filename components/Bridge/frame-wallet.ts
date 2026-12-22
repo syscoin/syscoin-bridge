@@ -2,7 +2,7 @@ import { Buffer } from "buffer";
 import { Interface, ZeroAddress } from "ethers";
 import { utils } from "syscoinjs-lib";
 import { type FramePins, parseFramePins, sameFramePins } from "utils/frame-mode";
-import { assertFrameTransfer, frameAuthorizationTarget, frameMessageHash, frameTxHash } from "utils/frame-transfer";
+import { assertFrameTransfer, frameTxHash } from "utils/frame-transfer";
 import { isValidNevmRecipient } from "utils/nevm-recipient";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { assertSerializedOutboundBurn } from "utils/wallet-burn-intent";
@@ -21,38 +21,32 @@ async function requireChain(wallet: FrameWallet, pins: FramePins) {
   if (await wallet.request({ method: "eth_chainId" }) !== chainId) {
     throw new Error("Switch to the selected NEVM network before continuing.");
   }
-  return chainId;
 }
 
-// Sharing a Frame address is interactive. Never treat the site's EVM permission
-// grant as a signing account or open wallet prompts during background discovery.
+// Read the selected account again before each approval. Origin, genesis and
+// contract checks are made independently by the wallet and by the server.
 export async function connectFrame(wallet: FrameWallet, pins: FramePins) {
-  await wallet.request({ method: "eth_requestAccounts", params: [] });
-  return shareFrame(wallet, pins);
+  const granted = await wallet.request({ method: "eth_requestAccounts", params: [] });
+  if (!Array.isArray(granted) || !isValidNevmRecipient(granted[0])) throw new Error("Select a Frame account in Pali.");
+  return shareFrame(wallet, pins, granted[0]);
 }
 
-export async function shareFrame(wallet: FrameWallet, pins: FramePins) {
-  const chainId = await requireChain(wallet, pins);
-  const result = await wallet.request({ method: "pali_getFrameAccount", params: [] }) as
-    { chainId?: string; genesisHash?: string; sender?: string; vault?: string; relay?: string } | null;
-  if (!result || result.chainId !== chainId || typeof result.sender !== "string" ||
-      !isValidNevmRecipient(result.sender) ||
-      !sameFramePins(pins, parseFramePins({ ...result, chainId: pins.chainId }))) {
-    throw new Error("Pali's Frame account does not match this bridge network.");
+export async function shareFrame(wallet: FrameWallet, pins: FramePins, expected: string) {
+  await requireChain(wallet, pins);
+  const accounts = await wallet.request({ method: "eth_accounts" });
+  if (!Array.isArray(accounts) || typeof accounts[0] !== "string" || !isValidNevmRecipient(accounts[0]) ||
+      accounts[0].toLowerCase() !== expected.toLowerCase()) {
+    throw new Error("Select the NEVM account shown in the transfer, then try again.");
   }
   await requireChain(wallet, pins);
-  return result.sender;
+  return accounts[0];
 }
 
 type Action =
-  | { action: "authorize"; message: string }
   | { action: "deposit"; intent: TransferSigningIntent }
   | { action: "relay"; intent: TransferSigningIntent; data: string; preflight: () => Promise<void> };
 
 function frameCall(pins: FramePins, from: string, input: Action) {
-  if (input.action === "authorize") {
-    return { to: frameAuthorizationTarget, value: "0x0", message: input.message, data: frameMessageHash(input.message) };
-  }
   const { intent } = input;
   assertFrameTransfer(intent, pins);
   if (!sameFramePins(pins, intent.frame) || intent.nevmAddress.toLowerCase() !== from.toLowerCase()) {
@@ -82,10 +76,11 @@ export async function sendFrame(wallet: FrameWallet | undefined, pins: FramePins
   const profile = parseFramePins(pins);
   const call = frameCall(profile, from, input);
   if (input.action === "relay") await input.preflight();
-  const chainId = await requireChain(wallet, profile);
+  await shareFrame(wallet, profile, from);
+  const chainId = "0x" + profile.chainId.toString(16);
   const result = await wallet.request({
-    method: "pali_sendFrameTransaction",
-    params: [{ chainId, genesisHash: profile.genesisHash, from, action: input.action, ...call }],
+    method: "eth_sendTransaction",
+    params: [{ chainId, from, ...call }],
   });
   if (!frameTxHash(result)) throw new Error("Pali did not return a valid Frame transaction ID.");
   return result;

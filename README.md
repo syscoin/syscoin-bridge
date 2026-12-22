@@ -49,22 +49,29 @@ a block with 1,390 other transactions cost 0.00122430 SYS to mint and 0.00031700
 to convert at 10 sat/vB. If the balance falls short, add native SYS to the same
 receiving address and resume the existing transfer. Do not repeat the NEVM deposit.
 
-Approve sharing your Frame address. Review the network, amount, payment address and
-direction in Pali. Starting the transfer submits a **separate, zero-value NEVM
-transaction**. It costs one network fee and rotates the owner key. It commits the
-digest of the 30-minute authorization to the identity precompile. The message
-binds the HTTPS origin, chain and genesis, vault, relay, account pair, action,
-source asset, amount, transfer ID, credential commitment, nonce and expiry.
-Keep the page open until confirmation. Pending retries reuse the transaction ID
-in the open page. Reopening the site before the transfer is saved can require a
-new paid authorization. Review the wallet history first.
+Connect the Frame account you intend to use. For an injected wallet, the browser
+requests the selected account with `eth_requestAccounts`. The bridge checks
+`eth_accounts` before each approval.
+Review the amount, direction, payment address and network in Pali. Starting a
+transfer signs a **free, five-minute EIP-712 request** using
+`eth_signTypedData_v4`. This registers the transfer without moving funds,
+broadcasting a transaction or rotating the payment key.
+
+The `BridgeTransfer` message binds the HTTPS origin, chain and genesis, vault,
+relay, both addresses, payment commitment, direction, initial step, source
+asset, amount, transfer ID, credential commitment, nonce and expiry. The API
+checks the challenge HMAC and verifies the signature against both finalized
+and latest NEVM state. It uses ERC-1271 for a deployed account and a read-only
+ERC-6492 simulation for first use. If the connection drops while saving, retry
+on the same page to reuse the signature. If it expires, review a fresh request.
 
 The NEVM relay accepts proof blocks at or above its configured minimum. Sysgeth can read the previous 50,000 blocks at execution. If the proof is already 50,000 blocks behind the current tip, it cannot land in time. The wallet submission checks both limits before signing and warns during the last 100 blocks. Inclusion can still be delayed while the wallet is open. Drain outstanding burns before pausing because the settlement window continues to advance during a pause.
 
-The deposit or relay requires a separate approval. Only the selected account
-submits the relay in this UI. The bridge still observes verified permissionless
-payouts. For a submitted deposit use the original Frame ID for recovery. Avoid
-sending a second deposit when the first request has an uncertain outcome.
+The deposit or relay requires a separate `eth_sendTransaction` approval and
+a network fee. Only the selected account submits the relay in this UI. The
+bridge still observes verified permissionless payouts. For a submitted deposit,
+use the original Frame ID for recovery. Avoid sending a second deposit when the
+first request has an uncertain outcome.
 
 This profile requires the reviewed native Pali account with a single SHRINCS
 owner. Protected accounts, external validators, separate recovery modules,
@@ -539,7 +546,9 @@ commitment for every mint, including claims for earlier deposits.
 4. Configure `FOUNDATION_FUNDED=false` and `NEVM_FRAME_GENESIS_HASH` on every
    backend. Set `CHAIN_ID` to 57 or 5700 and match `IS_TESTNET`, `NEVM_RPC_URL`,
    `ERC20_MANAGER_CONTRACT_ADDRESS` and `RELAY_CONTRACT_ADDRESS`. Use an RPC
-   with historical account code and state for the receipt block. These settings
+   with historical account code and state for the receipt block. For transfer
+   creation it must also support the finalized tag, canonical block-hash reads
+   for code, nonce and `eth_call`, and contract creation simulation. These settings
    identify the deployment. They cannot move the cutoff. Early configuration
    blocks new transfers until activation. Missing pins or SDK support after
    activation also block them.
@@ -554,9 +563,10 @@ paused vaults cannot accept new deposits. Keep the vault paused if checks
 disagree. The old `freezeBurn` calls and `TokenFreeze` logs are used only for
 historical verification. A Frame receipt containing either a legacy payment
 event alone or both payment event types fails verification. Historical transfers
-remain readable under existing access controls. Old authorizations cannot
-initiate Frame signatures. The pinned Frame deployment disables sponsor signing
-and legacy wallet-based admin changes.
+remain readable under existing access controls. This release requires a fresh
+typed authorization. Records created with earlier transaction-based approvals
+remain read-only even when the chain, vault and relay are unchanged. The pinned
+Frame deployment disables sponsor signing and legacy wallet-based admin changes.
 
 ### Pali Mobile for the Syscoin UTXO leg
 
@@ -572,12 +582,13 @@ Before P2MR activation, keep a separate supported NEVM wallet connected in the B
 
 Choose **Connect Pali Mobile (NEVM)** on the transfer page. Pair the selected
 NEVM network separately from UTXO. Pali must recognize the verified HTTPS
-origin and have a compatible software HD account active. The EIP155 grant
-requests only `pali_getFrameAccount` and `pali_sendFrameTransaction`. Share
-the Frame address in the separate approval prompt. The HD grant address never
-acts as the signing account. Reconnect after expiry, account changes or network
-switches. If a wallet disconnects during a send, check the existing wallet
-activity and recover the submitted transaction before attempting another.
+origin and have a compatible software account active. Approve one Frame
+account in the EIP-155 session for the selected network. The session requests
+only `eth_signTypedData_v4` and `eth_sendTransaction`. The bridge reads
+the account and chain directly from that grant. Reconnect after expiry,
+account changes or network switches. If a wallet disconnects during a send,
+check the existing wallet activity and recover the submitted transaction
+before attempting another.
 
 Test both connection types with matched software on physical devices before
 enabling the feature. Offline tests do not qualify the deployed wallet,

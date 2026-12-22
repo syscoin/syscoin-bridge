@@ -1,3 +1,4 @@
+import type { FrameWallet } from "../frame-wallet";
 import * as frameSDK from "utils/frame-sdk";
 import { useReturnDepositsOpen } from "./useReturnDepositsOpen";
 import { requestTransferCreationAuthorization } from "../transfer-creation-authorization";
@@ -21,7 +22,7 @@ const paymentTransfer: ITransfer = {
   logs: [], createdAt: 1, version: "v2", agreedToTerms: true,
 };
 let mockWeb3: Web3;
-let mockFrameWallet: { request(args: { method: string; params?: any[] }): Promise<string> } | undefined;
+let mockFrameWallet: FrameWallet | undefined;
 let mockConstants: object = {};
 jest.mock("@contexts/ConnectedWallet/NEVMProvider", () => ({ useNEVM: () => ({ frameWallet: mockFrameWallet }) }));
 jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({ constants: mockConstants }) }));
@@ -111,7 +112,8 @@ it.each([
     let sends = 0;
     const request = async ({ method, params }: { method: string; params?: any[] }) => {
       if (method === "eth_chainId") return "0x39";
-      expect(method).toBe("pali_sendFrameTransaction");
+      if (method === "eth_accounts") return [sender];
+      expect(method).toBe("eth_sendTransaction");
       sends++;
       expect(dispatched).toBe(true);
       expect(params![0]).toMatchObject({ to: vault, from: sender, value: "0x16345785d8a0000" });
@@ -122,7 +124,7 @@ it.each([
       if (scenario === "operation only") return { userOperationHash: opHash };
       return scenario === "bundled hashes" ? { transactionHash: txHash, userOperationHash: opHash } : txHash;
     };
-    mockFrameWallet = { request } as unknown as typeof mockFrameWallet;
+    mockFrameWallet = { request };
     mockWeb3 = new Web3({ request } as any);
     jest.spyOn(global, "fetch").mockImplementation(async (url, init) => {
       if (String(url).endsWith("/signing-intent") && reservedAttempt && scenario === "paused after reserve") {
@@ -218,11 +220,13 @@ it.each(["active", "stale mode", "changed vault"])("dispatches only a reviewed F
   mockFrameWallet = { request: async ({ method, params }) => {
     methods.push(method);
     if (method === "eth_chainId") return "0x39";
+    if (method === "eth_accounts") return [sender];
+    expect(method).toBe("eth_sendTransaction");
     expect(actions).toEqual(["reserve", "dispatch"]);
     expect(reads).toBe(2);
     expect(params).toHaveLength(1);
-    expect(params![0]).toMatchObject({ to: vault, from: sender, action: "deposit", chainId: "0x39",
-      genesisHash: opHash, value: "0x16345785d8a0000" });
+    expect(params![0]).toEqual({ to: vault, from: sender, chainId: "0x39",
+      value: "0x16345785d8a0000", data: expect.any(String) });
     expect(params![0].data.endsWith(paymentCommitment)).toBe(true);
     return txHash;
   } };
@@ -236,5 +240,5 @@ it.each(["active", "stale mode", "changed vault"])("dispatches only a reviewed F
   await expect(run()).resolves.toBe(txHash);
   await expect(run()).resolves.toBe(txHash);
   expect(actions).toEqual(["reserve", "dispatch", "record"]);
-  expect(methods).toEqual(["eth_chainId", "eth_chainId", "pali_sendFrameTransaction"]);
+  expect(methods).toEqual(["eth_chainId", "eth_chainId", "eth_accounts", "eth_chainId", "eth_sendTransaction"]);
 });

@@ -4,6 +4,7 @@ import { randomUUID, createHash } from "node:crypto";
 import mongoose from "mongoose";
 import { utils } from "syscoinjs-lib";
 import TransferModel from "models/transfer";
+import { frameAuthorizationDomain } from "utils/api/transfer-creation-authorization";
 import { configuredFramePins } from "utils/frame-mode";
 import { TransferService, TransferWriteConflictError, TransferWriteUnauthorizedError } from "../transfer";
 import * as eligibility from "../sponsor-utxo-eligibility";
@@ -36,7 +37,7 @@ const mongoUrl = process.env.BRIDGE_TEST_MONGO_URL;
     jest.replaceProperty(process, "env", { ...process.env, CHAIN_ID: "57", NEVM_RPC_URL: "https://offline.invalid",
       NEVM_FRAME_GENESIS_HASH: "0x2112327cad6deec6ada8bd7e5d33d263b57742a8495f3b641faa326b55b1c666",
       ERC20_MANAGER_CONTRACT_ADDRESS: "0x" + "22".repeat(20), RELAY_CONTRACT_ADDRESS: "0x" + "33".repeat(20) });
-    const domain = createHash("sha256").update(JSON.stringify(configuredFramePins())).digest("hex");
+    const domain = frameAuthorizationDomain(configuredFramePins()!);
     await TransferModel.create({ ...transfer, utxoXpub: address, frameAuthorization: domain + ":0x" + "aa".repeat(32) });
   });
   afterEach(() => { jest.restoreAllMocks(); });

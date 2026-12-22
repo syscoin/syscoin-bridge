@@ -3,14 +3,8 @@ import type { utils } from "syscoinjs-lib";
 import type { TransactionReceipt } from "web3-core";
 import web3 from "utils/get-web3";
 
-// Pin the same minimal proxy, native owner implementation, and CREATE2 bootstrap as
-// Pali. An ordinary type-6 transaction can authorize a different account policy.
-const implementation = "0x70b7426e91eeecda5f91dccd43165d074a93e6ce";
-const implementationHash = "0x595a11f9aae5625bc7f056e1477775dc956e6c35fca523e258021af91eb201f9";
-const proxy = "0x363d3d373d3d3d363d73" + implementation.slice(2) + "5af43d82803e903d91602b57fd5bf3";
-const factory = "0x4e59b44847b379578588920ca78fbf26c0b4956c";
-const factoryHash = "0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989";
-const creationHash = "0x93be04731d88f479e84abd3b3246166900db91fbdb1b427763a6ecfed45e9d78";
+import { implementation, implementationHash, proxy, factory, factoryHash, creationHash } from "./frame-profile";
+
 const shrincs = "0x0000000000000000000000000000000000000102";
 const tag = sha256(toUtf8Bytes("Syscoin/Frame/SHRINCS/AccountKey/v1"));
 const rotate = id("rotateCommitment(bytes32)").slice(0, 10);
