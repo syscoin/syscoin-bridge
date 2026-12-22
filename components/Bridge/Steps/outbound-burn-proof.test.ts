@@ -1,5 +1,5 @@
 import { afterEach, expect, it, jest } from "@jest/globals";
-import { createElement } from "react";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { COMMON_STATUS, ITransfer, SYS_TO_ETH_TRANSFER_STATUS as Step } from "@contexts/Transfer/types";
 import { readTransferDetail } from "utils/transfer-detail";
@@ -11,13 +11,17 @@ const tx = "ab".repeat(32);
 const rpc = "https://utxo.example";
 const mockSave = jest.fn<(transfer: ITransfer) => void>();
 const mockLookup = jest.fn((id?: string) => ({ isFetched: true, data: { txid: id, confirmations: 2 } }));
-const mockProof = jest.fn(async (_url: string, _hash: string) => ({ result: { transaction: "proof-input" } }));
+const mockProof = jest.fn(async (_url: string, _hash: string): Promise<unknown> => ({ result: { transaction: "00" } }));
+const mockRefetch = jest.fn();
+let mockProofState: "loading" | "error" | "success" = "loading";
 let mockTransfer: ITransfer;
 let mockQuery: { enabled: boolean; run: () => Promise<unknown>; onSuccess: (value: unknown) => void };
 
 jest.mock("react", () => ({
   ...jest.requireActual<typeof import("react")>("react"),
-  useEffect: (effect: () => void) => effect(),
+  useEffect: (effect: () => void) => {
+    if (mockTransfer?.status === Step.CONFIRM_BURN_SYSX) effect();
+  },
 }));
 jest.mock("../context/TransferContext", () => ({ useTransfer: () => ({ transfer: mockTransfer, saveTransfer: mockSave }) }));
 jest.mock("../hooks/useUtxoTransaction", () => ({ useUtxoTransaction: (id?: string) => mockLookup(id) }));
@@ -29,7 +33,12 @@ jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({ constants: {
 jest.mock("react-query", () => ({
   useQuery: (_key: unknown, run: typeof mockQuery.run, options: Omit<typeof mockQuery, "run">) => {
     mockQuery = { ...options, run };
-    return { isFetched: false };
+    return {
+      isFetched: mockProofState !== "loading",
+      isError: mockProofState === "error",
+      isSuccess: mockProofState === "success",
+      refetch: mockRefetch,
+    };
   },
 }));
 jest.mock("syscoinjs-lib", () => ({ utils: {
@@ -37,6 +46,7 @@ jest.mock("syscoinjs-lib", () => ({ utils: {
 } }));
 
 afterEach(() => {
+  mockProofState = "loading";
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
@@ -102,3 +112,39 @@ it("keeps proof lookup disabled without a usable outbound burn ID", async () => 
   expect(mockProof).not.toHaveBeenCalled();
   expect(mockSave).not.toHaveBeenCalled();
 });
+
+it("offers a proof-only retry on error, then saves the same burn exactly once", async () => {
+  mockTransfer = await refetch(Step.GENERATE_PROOFS, { txid: tx });
+  mockProofState = "error";
+  const error = generate();
+  expect(error).toContain("Retry proof");
+  expect(error).not.toContain("Proof generated.");
+  expect(mockSave).not.toHaveBeenCalled();
+
+  const alert = Generate({ successStatus: Step.SUBMIT_PROOFS }) as ReactElement;
+  alert.props.action.props.onClick();
+  expect(mockRefetch).toHaveBeenCalledTimes(1);
+  expect(mockSave).not.toHaveBeenCalled();
+
+  const proof = { transaction: "00", blockhash: "11".repeat(32), nevm_blockhash: "22".repeat(32) };
+  mockProof.mockResolvedValueOnce({ result: JSON.stringify(proof) });
+  mockQuery.onSuccess(await mockQuery.run());
+  expect(mockProof).toHaveBeenCalledWith(rpc, tx);
+  expect(mockSave).toHaveBeenCalledTimes(1);
+  const saved = mockSave.mock.calls[0][0];
+  expect(saved.status).toBe(Step.SUBMIT_PROOFS);
+  expect(saved.logs.at(-1)?.payload.data).toEqual(proof);
+  mockProofState = "success";
+  expect(generate()).toContain("Proof generated.");
+});
+
+it.each([null, {}, { result: null }, { result: "{" }, { result: "{}" }, { result: { transaction: "" } },
+  { result: { transaction: "00" }, error: "Unavailable" }])(
+  "keeps an unusable proof response in the query error path %#", async response => {
+    mockTransfer = await refetch(Step.GENERATE_PROOFS, { tx });
+    mockProof.mockResolvedValueOnce(response);
+    generate();
+    await expect(mockQuery.run()).rejects.toThrow();
+    expect(mockSave).not.toHaveBeenCalled();
+  }
+);

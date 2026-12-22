@@ -1,4 +1,4 @@
-import { Alert, CircularProgress } from "@mui/material";
+import { Alert, Button, CircularProgress } from "@mui/material";
 import { useTransfer } from "../context/TransferContext";
 import {
   ITransferLog,
@@ -22,7 +22,7 @@ const BridgeStepGenerateProofs: React.FC<Props> = ({ successStatus }) => {
       {
         date: Date.now(),
         payload: {
-          data: typeof data === "string" ? JSON.parse(data) : data,
+          data,
           message: "Generated proofs",
           previousStatus: SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYSX,
         },
@@ -37,7 +37,7 @@ const BridgeStepGenerateProofs: React.FC<Props> = ({ successStatus }) => {
     });
   };
 
-  const { isFetched } = useProof(burnSysTxId, {
+  const { isSuccess, isError, isFetching, refetch } = useProof(burnSysTxId, {
     onSuccess,
   });
 
@@ -47,7 +47,22 @@ const BridgeStepGenerateProofs: React.FC<Props> = ({ successStatus }) => {
     );
   }
 
-  if (isFetched) {
+  if (isError && !isFetching) {
+    return (
+      <Alert
+        severity="error"
+        action={
+          <Button color="inherit" size="small" onClick={() => void refetch()}>
+            Retry proof
+          </Button>
+        }
+      >
+        Could not fetch the proof for your saved SYSX burn. You can retry without burning again.
+      </Alert>
+    );
+  }
+
+  if (isSuccess) {
     return <Alert severity="info">Proof generated.</Alert>;
   }
 
