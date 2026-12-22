@@ -46,7 +46,7 @@ const makePaymentPsbt = (outbound = false) => {
     expect(worker.run_payment(0, 0)).toBe(1);
     const publicKey = Uint8Array.from(memory().subarray(worker.public_address(), worker.public_address() + 48));
     const genesis = fromHex(findCoin({ name: "Syscoin Testnet" }).hashGenesisBlock).reverse();
-    const commitment = taggedHash("Syscoin/P2MR/SHRINCS/PaymentKey/dev", genesis, publicKey);
+    const commitment = taggedHash("Syscoin/P2MR/SHRINCS/PaymentKey/v1", genesis, publicKey);
     const leaf = script.compile([opcodes.OP_3, genesis, commitment, opcodes.OP_CHECKSIG]);
     const leafHash = leafHashOf(leaf);
     const sibling = fromHex(coreVectors.control).subarray(1);

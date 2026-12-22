@@ -54,8 +54,8 @@ type ShrincsPaymentWorker = WebAssembly.Exports & {
 };
 const shrincsPaymentLeafVersion = 0xc4;
 const shrincsControlBlock = Buffer.concat([Uint8Array.of(shrincsPaymentLeafVersion | 1), sibling]);
-const pinnedPaymentWorkerSha256 = "9bb6a07ac81e8249a609c9478ef28c30d8de4c6ff2e5503be051fa0d5cbd4276";
-const syscoinPaymentDomain = 0; // Core's SYS_P2MR_SHRINCS_DEV, not the owner or zkSYS domain.
+const pinnedPaymentWorkerSha256 = "9add66a071ce32107fe73fdf2c825126ec9f0ffe246cef14c33dee45e2d20b87";
+const syscoinPaymentDomain = 0; // Core’s SYS_P2MR_SHRINCS_PAYMENT_SPEND_V1.
 let shrincsPaymentWorker: WebAssembly.Module | undefined;
 
 function verifyShrincsPayment(key: Uint8Array, digest: Uint8Array, signature: Uint8Array): boolean {
@@ -105,7 +105,7 @@ export function createShrincsPaymentInputVerifier(
 
       const { Transaction, script: bitcoinScript, opcodes } = syscoinUtils.bitcoinjs as typeof import("bitcoinjs-lib");
       genesis ??= Uint8Array.from(Buffer.from(findCoin({ name: isTestnet ? "Syscoin Testnet" : "Syscoin Mainnet" }).hashGenesisBlock, "hex")).reverse();
-      const commitment = taggedHash("Syscoin/P2MR/SHRINCS/PaymentKey/dev", genesis, publicKey);
+      const commitment = taggedHash("Syscoin/P2MR/SHRINCS/PaymentKey/v1", genesis, publicKey);
       const paymentLeaf = bitcoinScript.compile([opcodes.OP_3, genesis, commitment, opcodes.OP_CHECKSIG]);
       if (!Buffer.from(script).equals(paymentLeaf)) return false;
       const leafHash = taggedHash("TapLeaf", Uint8Array.of(shrincsPaymentLeafVersion, script.length), script);

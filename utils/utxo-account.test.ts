@@ -31,12 +31,12 @@ afterEach(() => {
 describe("UTXO public account validation", () => {
   // Deriving the expected recipient with the installed SDK would hide a payment leaf change.
   it.each([
-    ["sys", "sys1ztz77c8yxksj4v5vjagxj05l2jgxlesgu36q62shhfux83j70539svmdhes",
-      "sys1zp5arjpfl7gcalpsdj5sckhkej2ud9ssvktyhycpax6ua6hedgzxqc90umf"],
-    ["tsys", "tsys1zrw0ac6qa8we4jlmssegxzsqcvpw904n2yv6ckk8t38spyt0rgwaq40c5dd",
-      "tsys1z6aeg0g5v979rafyld4pxecg84h03pdcsuz90qndwwcs65f70v3vsgs0ju5"],
+    ["sys", "sys1zgj467tcjnuh2dnw8synf4efkg9zv80a43j97srhjgjldf74q6qyslfj2sl",
+      "sys1z2fegfzxpp5hj2a02nh8t6vmhl45zpllqfr9ve8jfz89ce4a8rklq7jmn7j"],
+    ["tsys", "tsys1z6vaj4duae82zcyfejkfx9fg9re4js4hu8ne2d4ggtm8umlpz3z4q988khq",
+      "tsys1zhfsxzm38sgkcqad289a09pxe5yhcz2sty2k8z7r66a30drkpgprq4jlma3"],
   ])("matches the 0xc4 mint recipient and rejects its 0xc2 counterpart on %s", (prefix, recipient, retired) => {
-    const commitment = "da39f041063a0390f5346f958350043a6a31bb9e84936f51402d5f9ba5ce93a4";
+    const commitment = "90e91743a9829cab07165fe1856b2a59a264d5174d760527930e291e68735e0e";
     expect(isValidSyscoinAddress(retired, prefix === "tsys")).toBe(true);
     expect(matchesPaymentCommitment(recipient, commitment)).toBe(true);
     expect(matchesPaymentCommitment(retired, commitment)).toBe(false);

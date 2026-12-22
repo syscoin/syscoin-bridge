@@ -484,15 +484,15 @@ stateless SHRINCS fee estimate for that funding address only.
 Before release, test a matching Core, Blockbook and wallet that produces the
 same SHA-256 payment commitment and supplies full authenticated parents.
 
-The WASM bytes pin the existing Pali payment worker (Pali commit
-`bfae4548d8c9cb21248f4cb12d46e452969dae71`,
-`source/wallet/regtestShrincsPaymentBytes.ts`). Build at that commit
+The WASM bytes pin the Pali v1 payment worker (Pali Git blob
+`8dd0751e083e7486e027b3bdd715acfe2c27398d`,
+`source/wallet/regtestShrincsPaymentBytes.ts`). Verify the blob with `git hash-object` and rebuild
 with `scripts/shrincs-dev/build-worker.sh` (Rust 1.97.1; AppliedPQC
 shrincs-rs `0ba917d9f0a9989d033d9fc2a31b97de9e1de35f` with the pinned
-grind-padding patch). Decoded SHA-256:
-`9bb6a07ac81e8249a609c9478ef28c30d8de4c6ff2e5503be051fa0d5cbd4276`.
+grind-padding and SHA-256 prefix-cache patches). Decoded SHA-256:
+`9add66a071ce32107fe73fdf2c825126ec9f0ffe246cef14c33dee45e2d20b87`.
 The bridge uses only the public verification exports in payment context 0
-(`SYS_P2MR_SHRINCS_DEV`, also used for the named Core release suite).
+(`SYS_P2MR_SHRINCS_PAYMENT_SPEND_V1`, also used for the named Core release suite).
 The pinned worker accepts the exact 5,777-byte stateless proof and the
 548/564/580-byte compact proofs, not all compact shapes that Core can parse.
 Software native payment signing currently uses the stateless path.
