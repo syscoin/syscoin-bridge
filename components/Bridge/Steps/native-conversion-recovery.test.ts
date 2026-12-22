@@ -9,14 +9,21 @@ import {
 import NativeConversionRecovery from "./NativeConversionRecovery";
 import BurnSys from "./BurnSys";
 import BurnSysx from "./BurnSysx";
+import Confirm from "./ConfirmUTXOTransaction";
 
 const mockSave = jest.fn();
 const mockSign = jest.fn();
+const mockLookup = jest.fn<(tx?: string, confirmations?: number) => void>();
 let mockTransfer: ITransfer;
 jest.mock("../context/TransferContext", () => ({ useTransfer: () => ({ transfer: mockTransfer, saveTransfer: mockSave }) }));
 jest.mock("../hooks/useBurnSys", () => ({ useBurnSys: () => ({ mutate: mockSign }) }));
 jest.mock("../hooks/useBurnSysx", () => ({ useBurnSysx: () => ({ mutate: mockSign }) }));
 jest.mock("../UTXOStepWrapper", () => () => "Disconnected");
+jest.mock("../hooks/useUtxoTransaction", () => ({ useUtxoTransaction: (id?: string, confirmations?: number) => {
+  mockLookup(id, confirmations);
+  return { isFetched: false };
+} }));
+jest.mock("@contexts/useConstants", () => ({ useConstants: () => ({ constants: { explorer: { utxo: "https://test.invalid" } } }) }));
 
 const tx = "af".repeat(32);
 const browser = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -25,6 +32,24 @@ afterEach(() => {
   jest.clearAllMocks();
   if (browser) Object.defineProperty(globalThis, "window", browser);
   else Reflect.deleteProperty(globalThis, "window");
+});
+
+it.each(["tx", "txid"])("confirms a refetched outbound burn recorded as %s without another signature", field => {
+  const status = SYS_TO_ETH_TRANSFER_STATUS.BURN_SYSX;
+  mockTransfer = { id: "refetched", type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.CONFIRM_BURN_SYSX,
+    logs: [
+      { status, date: 1, payload: { data: { error: "Cancelled" }, message: "Earlier attempt" } },
+      { status, date: 2, payload: { data: { [field]: tx.toUpperCase() }, message: "Burn SYSX" } },
+    ],
+    amount: "2", version: "v2", createdAt: 1, agreedToTerms: true };
+  const html = renderToStaticMarkup(React.createElement(Confirm, {
+    sourceStatus: status, successStatus: SYS_TO_ETH_TRANSFER_STATUS.GENERATE_PROOFS,
+    loadingMessage: "Waiting for burn", invalidStateMessage: "Missing burn",
+  }));
+  expect(html).toContain("Waiting for burn");
+  expect(mockLookup).toHaveBeenCalledWith(tx, undefined);
+  expect(mockSign).not.toHaveBeenCalled();
+  expect(mockSave).not.toHaveBeenCalled();
 });
 
 it.each(["sys-to-nevm", "nevm-to-sys"] as const)(

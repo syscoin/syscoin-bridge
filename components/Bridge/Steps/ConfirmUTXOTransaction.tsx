@@ -1,5 +1,6 @@
 import { Alert, CircularProgress, Link } from "@mui/material";
 import { useTransfer } from "../context/TransferContext";
+import { outboundBurnId } from "utils/transfer-detail";
 import { useUtxoTransaction } from "components/Bridge/hooks/useUtxoTransaction";
 import { ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 import React, { useEffect, useState } from "react";
@@ -25,11 +26,9 @@ const BridgeStepConfirmUTXOTransaction: React.FC<Props> = ({
   const { transfer, saveTransfer } = useTransfer();
   const { constants } = useConstants();
 
-  const utxoStepLog = transfer.logs.find(
-    (log) => log.status === sourceStatus && Boolean(log.payload?.data?.tx)
-  );
-
-  const txId: string | undefined = utxoStepLog?.payload?.data?.tx;
+  const txId: string | undefined = sourceStatus === "burn-sysx" && transfer.type === "sys-to-nevm"
+    ? outboundBurnId(transfer)
+    : transfer.logs.find(log => log.status === sourceStatus && log.payload?.data?.tx)?.payload.data.tx;
 
   const { data, isFetched } = useUtxoTransaction(txId, confirmations);
 

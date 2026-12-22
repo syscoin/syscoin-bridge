@@ -1,6 +1,9 @@
 import { getFramePins } from "utils/frame-mode";
 import { useConstants } from "@contexts/useConstants";
-import { isWatchingPayout, ObservedPayoutWatch, observedPayoutPollInterval, passivelyCheckingPayout } from "utils/transfer-progress";
+import {
+  isWatchingPayout, ObservedPayoutWatch, observedPayoutPollInterval, passivelyCheckingPayout,
+  routeSteps, stepForStatus,
+} from "utils/transfer-progress";
 import { TransferAccessError } from "utils/transfer-access";
 import { COMMON_STATUS, ITransfer } from "@contexts/Transfer/types";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
@@ -12,6 +15,7 @@ import { UseMutateFunction, useMutation, useQuery, useQueryClient } from "react-
 import isTransfer from "utils/isTransfer";
 import {
   buildTransferPath,
+  outboundBurnId,
   patchTransferProgress,
   readTransferDetail,
   TransferReadError,
@@ -29,13 +33,6 @@ import {
   requestTransferCreationAuthorization,
   TransferCreationAuthorization,
 } from "../transfer-creation-authorization";
-
-function outboundBurnId(detail?: ITransfer): string | undefined {
-  if (detail?.type !== "sys-to-nevm") return;
-  const data = detail.logs?.find(log => log.status === "burn-sysx")?.payload?.data;
-  const tx = data?.tx ?? data?.txid;
-  return typeof tx === "string" ? tx.toLowerCase() : undefined;
-}
 
 export interface ITransferContext {
   transfer: ITransfer;
@@ -110,19 +107,27 @@ export const TransferContextProvider: React.FC<
     }
   }, [transfer]);
 
-  // A corrected ID can be acknowledged and removed by another tab entirely
-  // between attempts. A save that never had a local ID can still retry.
-  const burnIdChanged = (update?: ITransfer, track = false) => {
-    if (update?.status !== "confirm-burn-sysx") return false;
+  // A refresh can acknowledge our own PATCH and clear the local ID before
+  // its response arrives. A clear alone can also mean another tab corrected it.
+  const burnSaveState = (update?: ITransfer, track = false): "pending" | "changed" | ITransfer => {
+    if (update?.status !== "confirm-burn-sysx" || update.id !== initialData.id) return "pending";
     const tx = outboundBurnId(update);
-    if (!tx) return false;
+    if (!tx) return "pending";
     const { id } = update;
     const current = pendingConversionId(sysxSubmissionId(id, "burn-sysx"))?.toLowerCase();
     if (track && current !== undefined) trackedBurn.current = { id, tx };
-    const saved = outboundBurnId(queryClient.getQueryData<ITransfer>(["transfer", id]));
-    if (saved && saved !== tx) return true;
-    if (current !== undefined) return current !== tx;
-    return trackedBurn.current?.id === id && trackedBurn.current.tx === tx;
+    if (current !== undefined && current !== tx) return "changed";
+
+    const detail = queryClient.getQueryData<ITransfer>(["transfer", id]);
+    const saved = outboundBurnId(detail);
+    if (saved && saved !== tx) return "changed";
+    if (detail?.id === id && saved === tx) {
+      if (detail.status === update.status) return detail;
+      const steps = routeSteps(detail);
+      if (steps.indexOf(stepForStatus(detail, detail.status)) > steps.indexOf(update.status)) return detail;
+    }
+    if (current === undefined && trackedBurn.current?.id === id && trackedBurn.current.tx === tx) return "changed";
+    return "pending";
   };
 
   const {
@@ -196,8 +201,11 @@ export const TransferContextProvider: React.FC<
       };
       // A correction in another tab can arrive during propagation backoff.
       let res = creating ? await fetch(url, request) : await patchTransferProgress(url, request, () => {
-        if (burnIdChanged(updatedTransfer, true)) throw new Error("The saved burn ID changed. Review the updated ID.");
+        const state = burnSaveState(updatedTransfer, true);
+        if (state === "changed") throw new Error("The saved burn ID changed. Review the updated ID.");
+        return state === "pending" ? undefined : state;
       });
+      if ("saved" in res) return res.saved;
       // Only poll for the existing approval. Retain the same proof on transport
       // failures and on manual retry so a slow block never triggers a second fee.
       if (authorization && "frameTransactionHash" in authorization) {
@@ -228,14 +236,23 @@ export const TransferContextProvider: React.FC<
     },
     {
       onSuccess: (savedTransfer) => {
-        queryClient.setQueryData(["transfer", initialData.id], savedTransfer);
+        const key = ["transfer", initialData.id];
+        if (savedTransfer === queryClient.getQueryData(key)) return;
+        queryClient.setQueryData(key, savedTransfer);
         return refetchTransfer();
       },
     }
   );
 
-  const checkBurn = () => burnIdChanged(unsavedTransfer);
-  const staleBurn = useSyncExternalStore(subscribeNativeConversion, checkBurn, checkBurn);
+  const checkBurn = () => burnSaveState(unsavedTransfer);
+  const burnState = useSyncExternalStore(subscribeNativeConversion, checkBurn, checkBurn);
+  const staleBurn = burnState === "changed";
+  const acknowledged = typeof burnState === "object";
+
+  // The refetch can also finish after the last retry has failed.
+  useEffect(() => {
+    if (isSaveError && acknowledged) resetSave();
+  }, [isSaveError, acknowledged, resetSave]);
 
   if (
     initialData.status !== COMMON_STATUS.INITIALIZE &&
@@ -266,7 +283,7 @@ export const TransferContextProvider: React.FC<
     >
       {transfer?.status !== COMMON_STATUS.COMPLETED && !transfer?.viewOnly &&
       !passivelyCheckingPayout(transfer, watchingPayout) &&
-      (isSaving || isSaveError || isRetryingSave) &&
+      (isSaving || (isSaveError && !acknowledged) || isRetryingSave) &&
       unsavedTransfer &&
       !showCreationForm ? (
         <Alert
@@ -276,7 +293,7 @@ export const TransferContextProvider: React.FC<
             <Button
               disabled={isSaving}
               onClick={() => {
-                if (checkBurn()) {
+                if (checkBurn() !== "pending") {
                   resetSave();
                   void refetchTransfer();
                   return;
@@ -303,7 +320,7 @@ export const TransferContextProvider: React.FC<
             pendingConversionId(recoveryId) === pendingBurn && (
             <PendingBurnRecovery key={pendingBurn} transfer={transfer} txid={pendingBurn}
               onRecovered={() => {
-                if (!checkBurn() && pendingConversionId(recoveryId) === pendingBurn) saveTransfer(unsavedTransfer);
+                if (checkBurn() === "pending" && pendingConversionId(recoveryId) === pendingBurn) saveTransfer(unsavedTransfer);
               }} />
           )}
           {!staleBurn && isSaveError && !isSaving && recoveryId && nativeConversionState(recoveryId) === "review" && (

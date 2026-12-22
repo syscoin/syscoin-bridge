@@ -499,6 +499,105 @@ describe("transfer save recovery", () => {
     }
   );
 
+  describe("lost outbound burn save reply", () => {
+    const tx = "ab".repeat(32);
+    const id = sysxSubmissionId(persisted.id, "burn-sysx");
+    const detail = { ...createdTransfer, type: "sys-to-nevm", status: "burn-sysx" };
+    const update = { ...detail, status: "confirm-burn-sysx",
+      logs: [{ status: "burn-sysx", payload: { data: { tx } } }] };
+    const saved = { ...update, updatedAt: 42,
+      logs: [{ status: "burn-sysx", payload: { data: { txid: tx.toUpperCase() } } }] };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      cachedTransfer = detail;
+      renderProvider();
+    });
+
+    afterEach(() => {
+      clearPendingNativeConversion(id, tx);
+      confirmNoConversionSent(id);
+    });
+
+    it.each(["wallet", "pasted"])("accepts a refetched %s burn during backoff without another PATCH", async source => {
+      if (source === "wallet") recordNativeConversion(id, tx);
+      else recoverNativeConversion(id, tx, jest.fn());
+      const patch = jest.spyOn(global, "fetch").mockRejectedValue(new TypeError("lost reply"));
+      const saving = saveTransfer(update);
+      await jest.advanceTimersByTimeAsync(500);
+      expect(patch).toHaveBeenCalledTimes(1);
+      cachedTransfer = saved;
+      clearPendingNativeConversion(id, tx);
+      await Promise.all([expect(saving).resolves.toBe(saved), jest.advanceTimersByTimeAsync(7000)]);
+      await mutationOptions.onSuccess(saved);
+      expect(mockSetQueryData).not.toHaveBeenCalled();
+      expect(mockRefetch).not.toHaveBeenCalled();
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(mockAuthorizeCreation).not.toHaveBeenCalled();
+    });
+
+    it("resumes confirmation when a refresh acknowledges the burn after retries run out", async () => {
+      recoverNativeConversion(id, tx, jest.fn());
+      const patch = jest.spyOn(global, "fetch").mockRejectedValue(new TypeError("lost reply"));
+      const result = expect(saveTransfer(update)).rejects.toThrow("lost reply");
+      await jest.advanceTimersByTimeAsync(7000);
+      await result;
+      const reset = jest.fn();
+      mutation = { isError: true, variables: update, reset };
+      expect(renderToStaticMarkup(renderProvider())).toContain("Retry save");
+      expect(reset).not.toHaveBeenCalled();
+      cachedTransfer = saved;
+      clearPendingNativeConversion(id, tx);
+      const html = renderToStaticMarkup(renderProvider());
+      expect(html).toContain("Transaction step");
+      expect(html).not.toContain("another tab");
+      expect(reset).toHaveBeenCalledTimes(1);
+      expect(mockSave).not.toHaveBeenCalled();
+      expect(patch).toHaveBeenCalledTimes(4);
+    });
+
+    it("does not replay a burn after the server has already reached the proof step", async () => {
+      recordNativeConversion(id, tx);
+      const patch = jest.spyOn(global, "fetch").mockRejectedValue(new TypeError("lost reply"));
+      const advanced = { ...saved, status: "generate-proofs" };
+      const saving = saveTransfer(update);
+      await jest.advanceTimersByTimeAsync(500);
+      cachedTransfer = advanced;
+      clearPendingNativeConversion(id, tx);
+      await Promise.all([expect(saving).resolves.toBe(advanced), jest.advanceTimersByTimeAsync(500)]);
+      expect(patch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([{ id: "different" }, { type: "nevm-to-sys" }, { status: "burn-sysx" }])(
+      "does not count a matching hash as a saved burn with %j", async mismatch => {
+        recordNativeConversion(id, tx);
+        const patch = jest.spyOn(global, "fetch").mockRejectedValue(new TypeError("lost reply"));
+        const saving = saveTransfer(update);
+        await jest.advanceTimersByTimeAsync(500);
+        cachedTransfer = { ...saved, ...mismatch };
+        clearPendingNativeConversion(id, tx);
+        await Promise.all([expect(saving).rejects.toThrow("burn ID changed"), jest.advanceTimersByTimeAsync(500)]);
+        expect(patch).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it("keeps a newer local correction visible even if the original burn was saved", async () => {
+      recoverNativeConversion(id, tx, jest.fn());
+      const patch = jest.spyOn(global, "fetch").mockRejectedValue(new TypeError("lost reply"));
+      const result = expect(saveTransfer(update)).rejects.toThrow("burn ID changed");
+      await jest.advanceTimersByTimeAsync(500);
+      recoverNativeConversion(id, "cd".repeat(32), jest.fn());
+      cachedTransfer = saved;
+      await jest.advanceTimersByTimeAsync(500);
+      await result;
+      const reset = jest.fn();
+      mutation = { isError: true, variables: update, reset };
+      expect(renderToStaticMarkup(renderProvider())).toContain("Review updated burn ID");
+      expect(reset).not.toHaveBeenCalled();
+      expect(patch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("stops a delayed PATCH retry when another tab corrects the burn ID", async () => {
     jest.useFakeTimers();
     const id = sysxSubmissionId(persisted.id, "burn-sysx");
@@ -712,7 +811,8 @@ describe("transfer save recovery", () => {
     cachedTransfer = { ...persisted, type: "sys-to-nevm", status: "burn-sysx", logs: [] };
     const saved = { ...persisted, type: "sys-to-nevm", status: "confirm-burn-sysx",
       logs: [{ status: "burn-sysx", payload: { data: { tx } } }] };
-    mutation = { isError: true, variables: saved, error: new Error("Still waiting") };
+    const reset = jest.fn();
+    mutation = { isError: true, variables: saved, error: new Error("Still waiting"), reset };
     const provider = renderProvider(newTransfer);
     const html = renderToStaticMarkup(provider);
     expect(html).toContain("Retry save");
@@ -723,7 +823,8 @@ describe("transfer save recovery", () => {
     expect(mockSave).toHaveBeenCalledWith(saved, expect.anything());
     expect(mockClearPending).not.toHaveBeenCalled();
     cachedTransfer = saved;
-    renderProvider();
+    expect(renderToStaticMarkup(renderProvider())).toContain("Transaction step");
+    expect(reset).toHaveBeenCalledTimes(1);
     expect(mockClearPending).toHaveBeenCalledWith(sysxSubmissionId(persisted.id, "burn-sysx"), tx);
   });
 
@@ -733,7 +834,8 @@ describe("transfer save recovery", () => {
     cachedTransfer = { ...persisted, type: "sys-to-nevm", status: "burn-sysx", logs: [] };
     const saved = { ...persisted, type: "sys-to-nevm", status: "confirm-burn-sysx",
       logs: [{ status: "burn-sysx", payload: { data: { tx } } }] };
-    mutation = { isError: true, variables: saved, error: new Error("Still waiting") };
+    const reset = jest.fn();
+    mutation = { isError: true, variables: saved, error: new Error("Still waiting"), reset };
     if (origin === "wallet") recordNativeConversion(id, tx);
     else recoverNativeConversion(id, tx.toUpperCase(), jest.fn());
     try {
