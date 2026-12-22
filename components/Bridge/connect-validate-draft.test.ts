@@ -5,6 +5,7 @@ import {
   clearConnectValidateDraft,
   getDraftUtxoSelection,
   getSelectedSourceAsset,
+  hasVerifiedZeroSysx,
   readConnectValidateDraft,
   writeConnectValidateDraft,
 } from "./connect-validate-draft";
@@ -85,4 +86,15 @@ describe("draft direction changes", () => {
     expect(getDraftUtxoSelection("nevm-to-sys", legacy)).toEqual(legacy);
     expect(getDraftUtxoSelection("sys-to-nevm", legacy)).toEqual(legacy);
   });
+});
+
+it("defaults to SYS only after a successful, empty SYSX inventory", () => {
+  const ready = { isFetched: true, isError: false, data: "0" };
+  expect(hasVerifiedZeroSysx(ready)).toBe(true);
+  expect(hasVerifiedZeroSysx({ ...ready, isFetched: false })).toBe(false);
+  for (const data of [undefined, "0", "1"]) {
+    expect(hasVerifiedZeroSysx({ ...ready, isError: true, data })).toBe(false);
+  }
+  expect(hasVerifiedZeroSysx({ ...ready, data: undefined })).toBe(false);
+  expect(hasVerifiedZeroSysx({ ...ready, data: "1" })).toBe(false);
 });

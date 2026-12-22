@@ -9,6 +9,7 @@ import UTXOConnect from "./UTXOConnect";
 let isTestnet = false;
 let mockFunded = false;
 let mockSysxError = false;
+let mockSysError = false;
 const address = "selected-address";
 const mockWallet = {
   version: "v2",
@@ -29,7 +30,7 @@ jest.mock("../hooks/useFeatureFlags", () => ({
 
 let sys: number, sysx: number;
 const mockBalance = jest.fn((_account: string, options?: { assetGuid?: string }) => ({
-  isFetched: true, isError: Boolean(options?.assetGuid && mockSysxError), data: options?.assetGuid ? sysx : sys,
+  isFetched: true, isError: options?.assetGuid ? mockSysxError : mockSysError, data: options?.assetGuid ? sysx : sys,
 }));
 jest.mock("utils/balance-hooks", () => ({
   useUtxoBalance: (...args: Parameters<typeof mockBalance>) => mockBalance(...args),
@@ -50,6 +51,7 @@ beforeEach(() => {
   isTestnet = false;
   mockFunded = false;
   mockSysxError = false;
+  mockSysError = false;
   Object.assign(mockWallet, {
     connectedAccount: address, xpubAddress: address, isTestnet: false, supportsPartialUtxoSigning: false,
   });
@@ -166,4 +168,23 @@ test.each(["mainnet", "testnet"] as const)("%s return fees follow the recipient 
   expect(render(incoming)).toContain("0.001 SYS to this receiving address");
   mockFunded = true;
   expect(render(incoming)).not.toContain("Add at least");
+});
+
+test("a failed SYSX lookup preserves an explicit choice, including with cached funds", () => {
+  mockSysxError = true;
+  for (sysx of [0, 5]) {
+    expect(render()).toContain("Select an asset");
+    expect(render({}, "sysx")).toContain("SYSX unavailable");
+    expect(render()).toContain("Retry balance");
+  }
+  mockSysxError = false;
+  expect(render()).not.toContain("Retry balance");
+});
+
+test("an unavailable SYS balance offers retry instead of suggesting a deposit", () => {
+  mockSysError = true;
+  const html = render();
+  expect(html).toContain("Retry balance");
+  expect(html).not.toContain("Add at least");
+  expect(html).not.toContain("4.0000 SYS");
 });

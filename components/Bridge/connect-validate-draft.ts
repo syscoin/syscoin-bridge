@@ -37,6 +37,12 @@ export const canOfferSysxSponsorship = (
 ) => wallet.supportsPartialUtxoSigning && wallet.isTestnet === isTestnet &&
   Boolean(address && account && wallet.connectedAccount === address && wallet.xpubAddress === account);
 
+export const hasVerifiedZeroSysx = (balance: {
+  isFetched: boolean;
+  isError: boolean;
+  data?: string;
+}) => balance.isFetched && !balance.isError && balance.data === "0";
+
 export const getSelectedSourceAsset = (
   direction: TransferType,
   selectedUtxoAsset: unknown

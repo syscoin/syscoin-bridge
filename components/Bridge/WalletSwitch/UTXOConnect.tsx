@@ -113,7 +113,11 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
       ? "SYSX unavailable"
       : `${sysxBalance.data.toFixed(4)} SYSX`;
 
-  const showSelector = transfer.type === "sys-to-nevm" && (hasSysx || selectedAsset === "sysx");
+  const sysUnavailable = balance.isFetched && gasBalance === undefined;
+  const sysxUnavailable = transfer.type === "sys-to-nevm" && sysxBalance.isFetched &&
+    (sysxBalance.isError || sysxBalance.data === undefined);
+  const showSelector = transfer.type === "sys-to-nevm" &&
+    (hasSysx || selectedAsset === "sysx" || sysxUnavailable);
   const assetBalance = !showSelector ? (
     sysBalanceText
   ) : (
@@ -152,7 +156,20 @@ const ConnectedUtxoWallet: React.FC<ConnectedUtxoWalletProps> = ({
         )
       }
       onChange={change}
-      faucetLink={faucetLink}
+      faucetLink={sysUnavailable || sysxUnavailable ? (
+        <Box>
+          <Alert severity="warning" action={
+            <Button type="button" color="inherit" disabled={balance.isFetching || sysxBalance.isFetching}
+              onClick={() => {
+                if (sysUnavailable) void balance.refetch();
+                if (sysxUnavailable) void sysxBalance.refetch();
+              }}>Retry balance</Button>
+          }>
+            {sysUnavailable ? "SYS fee balance unavailable." : "SYSX balance unavailable."}
+          </Alert>
+          {faucetLink}
+        </Box>
+      ) : faucetLink}
     />
   );
 };

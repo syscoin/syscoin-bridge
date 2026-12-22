@@ -31,7 +31,7 @@ import {
 import { Box, Button, Stack, TextField, Typography } from "@mui/material";
 
 import { useTransfer } from "../context/TransferContext";
-import { getSelectedSourceAsset, type ConnectValidateDraft } from "../connect-validate-draft";
+import { getSelectedSourceAsset, hasVerifiedZeroSysx, type ConnectValidateDraft } from "../connect-validate-draft";
 import BridgeLoading from "../Loading";
 import { ConnectValidateAgreeToTermsCheckbox } from "./ConnectValidate/AgreeToTermsCheckbox";
 import { ConnectValidateAmountField } from "./ConnectValidate/AmountField";
@@ -40,7 +40,11 @@ import { matchesPaymentCommitment, isP2mrPaymentAddress } from "utils/utxo-accou
 import { resolveSyscoinIsTestnet } from "utils/network-config";
 import { useCallback, useEffect, useState } from "react";
 
-const UTXOWrapped: React.FC<{ transfer: ITransfer }> = ({ transfer }) => {
+const UTXOWrapped: React.FC<{
+  transfer: ITransfer;
+  external: boolean;
+  setExternal: (open: boolean) => void;
+}> = ({ transfer, external, setExternal }) => {
   const { setValue, watch } = useFormContext();
 
   const utxoAssetType = watch("utxoAssetType");
@@ -60,7 +64,6 @@ const UTXOWrapped: React.FC<{ transfer: ITransfer }> = ({ transfer }) => {
   );
 
   const { constants } = useConstants();
-  const [external, setExternal] = useState(false);
   const [recipient, setRecipient] = useState("");
   const [commitment, setCommitment] = useState("");
   const isTestnet = resolveSyscoinIsTestnet(constants);
@@ -91,7 +94,6 @@ const UTXOWrapped: React.FC<{ transfer: ITransfer }> = ({ transfer }) => {
         setSelectedAsset={setSelectedAsset} />
       {transfer.type === "nevm-to-sys" && (
         <Button onClick={() => {
-          setUtxo({ address: "", xpub: "" });
           setRecipient("");
           setCommitment("");
           setExternal(true);
@@ -158,6 +160,8 @@ const BridgeConnectValidateStep: React.FC<
   const { replace } = useRouter();
   const { transfer, isSaving, saveTransfer } = useTransfer();
   const { isLoading } = usePaliWalletV2();
+  const [editingRecipient, setEditingRecipient] = useState(false);
+  useEffect(() => setEditingRecipient(false), [transfer.id, transfer.type]);
   const { constants } = useConstants();
   const form = useForm<ConnectValidateFormData>({
     mode: "all",
@@ -248,7 +252,8 @@ const BridgeConnectValidateStep: React.FC<
   const sourceAsset = getSelectedSourceAsset(transfer.type, utxoAssetType);
   const useSysx = sourceAsset === "sysx";
 
-  const maxUtxoBalance = useSysx ? sysxBalance.data : utxoBalance.data;
+  const selectedBalance = useSysx ? sysxBalance : utxoBalance;
+  const maxUtxoBalance = selectedBalance.isError ? undefined : selectedBalance.data;
   const maxBalance =
     fromUtxo ? maxUtxoBalance : nevmBalance.isError ? undefined : nevmBalance.data;
   const maximumBaseUnits = getTransferableSyscoinBaseUnits({
@@ -259,8 +264,7 @@ const BridgeConnectValidateStep: React.FC<
 
   // Default only a new choice after the form has initialized. A refresh
   // must never silently turn a SYSX transfer into a native SYS transfer.
-  const onlySys = sysxBalance.isFetched &&
-    (sysxBalance.isError || sysxBalance.data === undefined || sysxBalance.data === "0");
+  const onlySys = hasVerifiedZeroSysx(sysxBalance);
   useEffect(() => {
     if (fromUtxo && utxoAddress && !sourceAsset && onlySys) setValue("utxoAssetType", "sys");
   }, [fromUtxo, utxoAddress, sourceAsset, onlySys, setValue]);
@@ -273,6 +277,7 @@ const BridgeConnectValidateStep: React.FC<
   const modifiedTransfer = { ...transfer, amount, utxoAddress, utxoXpub, paymentCommitment, nevmAddress };
 
   const onSubmit: SubmitHandler<ConnectValidateFormData> = (data) => {
+    if (editingRecipient) return;
     const { amount, ...rest } = data;
     const modifiedTransfer: ITransfer = {
       ...transfer,
@@ -307,7 +312,7 @@ const BridgeConnectValidateStep: React.FC<
             {transfer.type === "sys-to-nevm" ? "UTXO" : "NEVM"}:
           </Typography>
           {transfer.type === "sys-to-nevm" ? (
-            <UTXOWrapped transfer={modifiedTransfer} />
+            <UTXOWrapped transfer={modifiedTransfer} external={false} setExternal={setEditingRecipient} />
           ) : (
             <NEVMWrapped transfer={modifiedTransfer} />
           )}
@@ -318,7 +323,7 @@ const BridgeConnectValidateStep: React.FC<
             {transfer.type === "nevm-to-sys" ? "UTXO" : "NEVM"}:
           </Typography>
           {transfer.type === "nevm-to-sys" ? (
-            <UTXOWrapped transfer={modifiedTransfer} />
+            <UTXOWrapped transfer={modifiedTransfer} external={editingRecipient} setExternal={setEditingRecipient} />
           ) : (
             <NEVMWrapped transfer={modifiedTransfer} />
           )}
@@ -332,6 +337,7 @@ const BridgeConnectValidateStep: React.FC<
         <ConnectValidateAgreeToTermsCheckbox />
         <ConnectValidateStartTransferButton
           isSaving={isSaving}
+          editingRecipient={editingRecipient}
           transfer={modifiedTransfer}
         />
       </form>

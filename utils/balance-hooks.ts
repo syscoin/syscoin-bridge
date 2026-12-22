@@ -44,12 +44,19 @@ export const fetchUtxoBalanceBaseUnits = async (
   const url = buildApiUrl(
     `/api/utxo/xpub/${encodeURIComponent(account)}?details=${details}`
   );
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error("Unable to load UTXO balance");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  let result: BalanceResp;
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error("Unable to load UTXO balance");
+    result = await response.json();
+    if (!result || typeof result.balance !== "string" || !/^\d+$/.test(result.balance)) {
+      throw new Error("Invalid UTXO balance response");
+    }
+  } finally {
+    clearTimeout(timeout);
   }
-
-  const result: BalanceResp = await response.json();
   if (assetGuid && address) {
     if (!result.tokensAsset) return "0";
 
@@ -69,7 +76,7 @@ export const fetchUtxoBalanceBaseUnits = async (
 
 export const useUtxoBalance = (
   account: string,
-  options: Options = { retry: true }
+  options: Options = {}
 ) => {
   const { address, assetGuid, retry } = options;
   const { data: constants } = useConstants();
@@ -77,7 +84,7 @@ export const useUtxoBalance = (
     ["utxo", "balance", account, address, assetGuid],
     () => fetchUtxoBalanceBaseUnits(account, address, assetGuid),
     {
-      retry,
+      retry: retry === false ? false : 2,
       enabled: Boolean(constants),
       select: (balance: string) => Number(balance) / Math.pow(10, 8),
     }
@@ -86,7 +93,7 @@ export const useUtxoBalance = (
 
 export const useUtxoBalanceBaseUnits = (
   account: string,
-  options: Options = { retry: true }
+  options: Options = {}
 ) => {
   const { address, assetGuid, retry } = options;
   const { data: constants } = useConstants();
@@ -94,7 +101,7 @@ export const useUtxoBalanceBaseUnits = (
     ["utxo", "balance", account, address, assetGuid],
     () => fetchUtxoBalanceBaseUnits(account, address, assetGuid),
     {
-      retry,
+      retry: retry === false ? false : 2,
       enabled: Boolean(constants),
     }
   );

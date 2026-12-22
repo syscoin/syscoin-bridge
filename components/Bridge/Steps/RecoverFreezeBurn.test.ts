@@ -240,7 +240,10 @@ describe("persisted error recovery routing", () => {
     const element = switchExports.default({});
     expect(element.type).toBe(recover); expect(element.props.transferId).toBe("transfer-1");
     transfer = { ...transfer, type: "sys-to-nevm" };
-    expect(switchExports.default({})).toBeNull();
+    const html = renderToStaticMarkup(switchExports.default({}));
+    expect(html).toContain("Contact support with transfer ID transfer-1");
+    expect(html).toContain("Do not repeat the burn");
+    expect(html).not.toContain("<button");
   });
   it("keeps a freeze submission error recovery-only instead of re-signing", () => {
     transfer = { type: "nevm-to-sys", status: "error", id: "transfer-1", freezeRecoveryAllowed: true, logs: [

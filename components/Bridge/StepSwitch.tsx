@@ -177,6 +177,15 @@ const BridgeStepSwitch: React.FC<BridgeStepSwitchProps> = ({
     return <BridgeCompleteSysToNevm transfer={transfer} />;
   }
 
+  if (transfer.type === "sys-to-nevm" &&
+      (transfer.status === COMMON_STATUS.ERROR || transfer.status === "switch")) {
+    return (
+      <Alert severity="warning">
+        This transfer needs a manual review. Contact support with transfer ID {transfer.id}.
+        Do not repeat the burn.
+      </Alert>
+    );
+  }
   return null;
 };
 

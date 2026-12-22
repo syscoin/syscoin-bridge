@@ -67,8 +67,8 @@ it.each([false, true])("blocks a zero NEVM recipient in Start on testnet=%s", te
 it.each([false, true])("only offers a P2MR return with a Frame account on testnet=%s", testnet => {
   isTestnet = testnet;
   recipient = "0x" + "11".repeat(20);
-  const render = () => renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, {
-    transfer: { ...transfer, type: "nevm-to-sys" }, isSaving: false,
+  const render = (editingRecipient = false) => renderToStaticMarkup(createElement(ConnectValidateStartTransferButton, {
+    transfer: { ...transfer, type: "nevm-to-sys" }, isSaving: false, editingRecipient,
   }));
   try {
     legacyAddress = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(20, 1), 0, testnet ? "tsys" : "sys");
@@ -84,6 +84,7 @@ it.each([false, true])("only offers a P2MR return with a Frame account on testne
   expect(render()).toMatch(/<button[^>]*disabled/);
   mockFrame = true;
   try {
+    expect(render(true)).toMatch(/<button[^>]*disabled/);
     expect(render()).not.toMatch(/<button[^>]*disabled/);
   } finally { mockFrame = false; }
 });

@@ -34,7 +34,8 @@ const ErrorMessage = ({ message }: { message: string }) => (
 export const ConnectValidateStartTransferButton: React.FC<{
   transfer: ITransfer;
   isSaving: boolean;
-}> = ({ isSaving, transfer }) => {
+  editingRecipient?: boolean;
+}> = ({ isSaving, transfer, editingRecipient }) => {
   const { constants } = useConstants();
   const { isExpectedChain, account } = useNEVM();
   const frame = constants?.frameDepositsOnly;
@@ -183,7 +184,7 @@ export const ConnectValidateStartTransferButton: React.FC<{
         sx={{ display: "block" }}
         variant="contained"
         color="primary"
-        disabled={!isReady || isSaving}
+        disabled={!isReady || isSaving || !!editingRecipient}
         type="submit"
       >
         Start Transfer

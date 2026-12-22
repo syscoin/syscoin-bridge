@@ -15,6 +15,8 @@ export const isWatchingPayout = (row: PayoutRow | undefined, watched: ReadonlySe
 
 export const passivelyCheckingPayout = (transfer: ITransfer | undefined, watching: boolean) => {
   if (isObservedPayoutFinalizing(transfer)) return true;
+  if (transfer?.type === "sys-to-nevm" && transfer.payoutLookupAvailable &&
+      (transfer.status === COMMON_STATUS.ERROR || transfer.status === "switch")) return true;
   if (transfer?.viewOnly && isNevmPayoutSubmitted(transfer)) return true;
   // After the server withdraws a payout, keep using its fresh observations.
   // The owner can still explicitly submit a proof if that step becomes actionable.
