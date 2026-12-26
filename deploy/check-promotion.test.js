@@ -63,6 +63,12 @@ describe.each([
   });
 });
 
+it("holds Vercel deployments from main while keeping branch previews available", () => {
+  const config = JSON.parse(fs.readFileSync(path.join(__dirname, "../vercel.json"), "utf8"));
+  // Vercel deploys if any matching rule is true, including a wildcard.
+  expect(config.git.deploymentEnabled).toStrictEqual({ main: false });
+});
+
 it("a push can build but cannot deploy or update the default main image", () => {
   const workflow = fs.readFileSync(path.join(__dirname, "../.github/workflows/ghcr.yaml"), "utf8");
   const [build, deploy] = workflow.split("\n  promote-backend:\n");

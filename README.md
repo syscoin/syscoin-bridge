@@ -318,6 +318,26 @@ yarn build
 docker build -t syscoin/bridge .
 ```
 
+### Keep both frontends on the legacy release during the drain
+
+Before merging, check that the Vercel projects `syscoin-bridge` (mainnet)
+and `bridge-testnet` (Tanenbaum) use this repository's root and `main` as
+their production branch. The root [vercel.json](vercel.json) disables
+[automatic Git deployments from main](https://vercel.com/docs/project-configuration/git-configuration#git.deploymentenabled).
+Other branches can still build previews. Keep manual deployments and domain
+changes on hold too. This frontend cannot mint legacy deposits, and the old
+API cannot prepare wallet-funded outbound burns for it.
+
+For each network, keep the old site available until the legacy drain below
+is complete. Once the release is cleared and the matching backend is running,
+verify the exact revision, network and API origin before explicitly deploying
+that revision to production in the corresponding Vercel project. Keep the
+vault paused through the separate activation checks.
+
+Leave the hold in place for the other network. To resume automatic deployments,
+remove the `main` rule and its regression test in a separate reviewed change
+only after **both** networks are cleared. Merging that change can deploy both sites.
+
 ### Promote one backend after the legacy drain
 
 A push to `main` builds a candidate image tagged `sha-<full revision>`.
