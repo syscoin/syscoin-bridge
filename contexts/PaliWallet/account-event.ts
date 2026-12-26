@@ -1,4 +1,4 @@
-import { isValidEthereumAddress } from "@sidhujag/sysweb3-utils";
+import { isAddress as isValidEthereumAddress } from "ethers/address";
 
 /**
  * Return an authoritative EVM account update from an accountsChanged payload.

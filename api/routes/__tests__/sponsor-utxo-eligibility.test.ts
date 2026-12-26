@@ -1,10 +1,11 @@
+import { historicalFreeze, historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import {
   ETH_TO_SYS_TRANSFER_STATUS,
   ITransfer,
 } from "@contexts/Transfer/types";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
-import Web3 from "web3";
-import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
+import Web3 from "utils/web3";
+import { utils as syscoinUtils } from "syscoinjs-lib";
 
 const mockWeb3 = {
   eth: {
@@ -68,7 +69,7 @@ describe("sponsored UTXO eligibility", () => {
       to: managerAddress,
       from: transfer.nevmAddress,
       value: "100000000000000000",
-      input: mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find((item) => item.name === "freezeBurn")!,
+      input: mockWeb3.eth.abi.encodeFunctionCall(historicalFreeze,
         ["100000000000000000", "0x0000000000000000000000000000000000000000", "0", transfer.utxoAddress!]),
     });
     mockWeb3.eth.getTransactionReceipt.mockResolvedValue({
@@ -80,7 +81,7 @@ describe("sponsored UTXO eligibility", () => {
         {
           address: managerAddress,
           topics: [
-            mockWeb3.eth.abi.encodeEventSignature(managerAbi.find((item) => item.name === "TokenFreeze")!),
+            mockWeb3.eth.abi.encodeEventSignature(historicalFreezeEvent),
             `0x${BigInt(123456).toString(16).padStart(64, "0")}`,
             `0x${transfer.nevmAddress!.slice(2).padStart(64, "0")}`,
           ],
@@ -97,11 +98,35 @@ describe("sponsored UTXO eligibility", () => {
     ).toThrow("only available for V2");
   });
 
+  it("requires the saved payment address for sponsored burns and mints", async () => {
+    const payment = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 17), 2, "sys");
+    const mismatched = { ...transfer, utxoXpub: payment };
+    expect(() => assertSponsoredUtxoTransfer({ ...mismatched, utxoAddress: payment })).not.toThrow();
+    expect(() => assertSponsoredUtxoTransfer(mismatched)).toThrow("transfer address");
+    await expect(assertSponsoredMintEligible(mismatched)).rejects.toThrow("transfer address");
+    expect(mockWeb3.eth.getTransaction).not.toHaveBeenCalled();
+  });
+
   it("accepts a matching confirmed freeze burn", async () => {
     await expect(assertSponsoredMintEligible(transfer)).resolves.toEqual({
       blockNumber: 100,
       transactionHash: txHash,
     });
+  });
+
+  it("keeps a legacy freeze carrying a native payment-address string distinct from a commitment event", async () => {
+    const commitment = "12".repeat(32);
+    const destination = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
+    const tx = await mockWeb3.eth.getTransaction();
+    const receipt = await mockWeb3.eth.getTransactionReceipt();
+    mockWeb3.eth.getTransaction.mockResolvedValue({ ...tx,
+      input: mockWeb3.eth.abi.encodeFunctionCall(historicalFreeze,
+        [tx.value, "0x" + "00".repeat(20), "0", destination]) });
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue({ ...receipt, logs: [{ ...receipt.logs[0],
+      data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], ["10000000", destination]) }] });
+    const saved = { ...transfer, utxoAddress: destination, utxoXpub: destination };
+    await expect(assertFreezeBurnMatchesTransfer(saved)).resolves.toMatchObject({ transactionHash: txHash });
+    await expect(assertFreezeBurnMatchesTransfer({ ...saved, paymentCommitment: commitment })).rejects.toThrow("verified NEVM Frame receipt");
   });
 
   it("rejects pre-activation mints", async () => {

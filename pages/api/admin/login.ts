@@ -1,3 +1,4 @@
+import { frameDeploymentConfigured } from "utils/frame-mode";
 import { withSessionRoute } from "lib/session";
 import { NextApiHandler } from "next";
 import dbConnect from "lib/mongodb";
@@ -21,6 +22,7 @@ export const adminLoginRequest: NextApiHandler = async (req, res) => {
     return res.status(405).json({ message: "Method not allowed" });
   }
 
+  if (frameDeploymentConfigured()) return res.status(403).json({ message: "Legacy administrator signatures are disabled." });
   const origin = getAdminOrigin(req);
   if (!origin) return res.status(403).json({ message: "Origin required" });
 

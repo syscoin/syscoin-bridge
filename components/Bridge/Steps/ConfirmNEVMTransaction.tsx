@@ -1,10 +1,12 @@
 import { COMMON_STATUS, ITransferLog, TransferStatus } from "@contexts/Transfer/types";
 import { useTransfer } from "../context/TransferContext";
-import { Alert, CircularProgress, Link } from "@mui/material";
+import { Alert, Button, CircularProgress, Link } from "@mui/material";
 import { useNevmTransferConfirmation } from "../hooks/useNevmTransaction";
 import { useEffect } from "react";
 import NEVMStepWrapper from "../NEVMStepWrapepr";
 import { useConstants } from "@contexts/useConstants";
+import { outboundBurnId, outboundBurnLogs } from "utils/transfer-detail";
+import { getFramePins } from "utils/frame-mode";
 import ReceivedNevmPayout from "./ReceivedNevmPayout";
 
 type Props = {
@@ -30,18 +32,24 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
   const sourceTxHash = sourceLog?.payload.data.hash;
 
   const isPayout = successStatus === COMMON_STATUS.COMPLETED;
-  const query = useNevmTransferConfirmation(sourceTxHash, {
+  const frame = getFramePins(constants);
+  const query = useNevmTransferConfirmation(constants ? sourceTxHash : undefined, {
+    frame,
+    deposit: frame && !isPayout ? {
+      amount: transfer.amount, sender: transfer.nevmAddress, destination: transfer.utxoAddress,
+      paymentCommitment: transfer.paymentCommitment,
+    } : undefined,
     refetch: true,
     finalizedPayout: isPayout ? {
       manager: constants?.contracts.ecr20ManagerContract.address,
       relay: constants?.contracts.relayContract.address,
-      sourceBurn: transfer.logs.find((log) => log.status === "burn-sysx" && typeof log.payload?.data?.tx === "string")?.payload.data.tx,
+      sourceBurn: outboundBurnId(transfer),
       recipient: transfer.nevmAddress,
       amount: transfer.amount,
     } : undefined,
   });
   // The server can invalidate an observed payout while this wallet step is unmounted.
-  const confirmation = isPayout && !(query.isFetchedAfterMount && query.isSuccess) ? undefined : query.data;
+  const confirmation = (isPayout || frame) && !(query.isFetchedAfterMount && query.isSuccess) ? undefined : query.data;
   const confirmedReceipt = confirmation?.confirmedReceipt;
   const isFetched = query.isFetched;
 
@@ -50,7 +58,7 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
       return;
     }
     const updatedLogs: ITransferLog[] = [
-      ...transfer.logs,
+      ...(isPayout ? outboundBurnLogs(transfer) : transfer.logs),
       {
         date: Date.now(),
         payload: {
@@ -61,10 +69,21 @@ const BridgeConfirmNEVMTransaction: React.FC<Props> = ({
       },
     ];
     saveTransfer({ ...transfer, logs: updatedLogs, status: successStatus });
-  }, [confirmedReceipt, isFetched, saveTransfer, transfer, successStatus]);
+  }, [confirmedReceipt, isFetched, isPayout, saveTransfer, transfer, successStatus]);
 
   if (!sourceTxHash) {
     return <Alert severity="error">{invalidStateMessage}</Alert>;
+  }
+  if (!isPayout && confirmation?.failedDepositHash) {
+    return (
+      <Alert severity="error">
+        The NEVM deposit failed in the current chain. No mint was requested.
+        Check the receipt before sending again. If you need help, share this transaction ID with support.
+        <Link href={`${constants?.explorer.nevm}/tx/${sourceTxHash}`} target="_blank"
+          rel="noopener noreferrer" sx={{ display: "block", overflowWrap: "anywhere" }}>{sourceTxHash}</Link>
+        <Button disabled={query.isFetching} onClick={() => void query.refetch()}>Check receipt again</Button>
+      </Alert>
+    );
   }
   if (confirmation?.receivedPayoutHash) {
     return <ReceivedNevmPayout transactionHash={confirmation.receivedPayoutHash} />;

@@ -8,7 +8,7 @@ import { ITransfer } from "contexts/Transfer/types";
 import { NextPage } from "next";
 import { useEffect, useState } from "react";
 import BridgeNewTransferButton from "components/Bridge/NewTransferButton";
-import { readStoredTransfers } from "utils/stored-transfers";
+import { readBrowserTransfers } from "utils/stored-transfers";
 
 const TransfersPage: NextPage = () => {
   const [items, setItems] = useState<ITransfer[]>([]);
@@ -31,10 +31,7 @@ const TransfersPage: NextPage = () => {
   ]);
 
   useEffect(() => {
-    if (!localStorage) {
-      return;
-    }
-    setItems(readStoredTransfers(localStorage));
+    setItems(readBrowserTransfers(window));
   }, []);
 
   return (

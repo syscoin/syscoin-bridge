@@ -5,7 +5,7 @@ import Link from "next/link";
 
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { useConnectedWallet } from "@contexts/ConnectedWallet/useConnectedWallet";
 import WalletList from "components/WalletList";
 

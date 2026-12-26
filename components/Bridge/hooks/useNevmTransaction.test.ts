@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import relayAbi from "@contexts/Transfer/relay-abi";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";

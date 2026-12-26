@@ -2,6 +2,8 @@ import { TransferAccessError } from "utils/transfer-access";
 import { ITransfer } from "@contexts/Transfer/types";
 import { useMutation } from "react-query";
 import {
+  ProofBlockExpiredError,
+  PROOF_BLOCK_EXPIRED_CODE,
   ProofBlockPendingError,
   PROOF_BLOCK_PENDING_CODE,
   ProofSponsorshipUnavailableError,
@@ -42,6 +44,7 @@ const useSyscoinSubmitProofs = (
         }
         if (res.status === 401) throw new TransferAccessError(transfer.id);
         const error = await res.json();
+        if (error.code === PROOF_BLOCK_EXPIRED_CODE) throw new ProofBlockExpiredError(error.message);
         if (error.code === PROOF_BLOCK_PENDING_CODE) {
           throw new ProofBlockPendingError(error.message, error.retryAfterMs);
         }
@@ -61,6 +64,7 @@ const useSyscoinSubmitProofs = (
         !(error instanceof TransferAccessError) &&
         !(error instanceof TransferSigningIntentError) &&
         !(error instanceof ProofSponsorshipUnavailableError) &&
+        !(error instanceof ProofBlockExpiredError) &&
         !isProofBlockPendingError(error) &&
         failureCount < 3,
     }

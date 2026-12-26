@@ -1,8 +1,11 @@
 import { describe, expect, it, jest } from "@jest/globals";
+import { utils } from "syscoinjs-lib";
 
 import {
   clearConnectValidateDraft,
+  getDraftUtxoSelection,
   getSelectedSourceAsset,
+  hasVerifiedZeroSysx,
   readConnectValidateDraft,
   writeConnectValidateDraft,
 } from "./connect-validate-draft";
@@ -61,4 +64,37 @@ describe("connect and validate draft storage", () => {
 
     expect(readConnectValidateDraft(storage)).toEqual({});
   });
+});
+
+describe("draft direction changes", () => {
+  it.each(["mainnet", "testnet"] as const)("requires a matching %s commitment only for a P2MR recipient", network => {
+    const paymentCommitment = "24".repeat(32);
+    const address = utils.paymentAddressFromCommitment(paymentCommitment, utils.syscoinNetworks[network]);
+    const outbound = { utxoAddress: address, utxoXpub: address };
+    const incoming = { ...outbound, paymentCommitment };
+    const fromSys = getDraftUtxoSelection("sys-to-nevm", incoming);
+    expect(fromSys).toEqual(outbound);
+    expect(getDraftUtxoSelection("nevm-to-sys", fromSys)).toEqual({});
+    expect(getDraftUtxoSelection("nevm-to-sys", { ...incoming, paymentCommitment: "25".repeat(32) })).toEqual({});
+    expect(getDraftUtxoSelection("nevm-to-sys", incoming)).toEqual(incoming);
+    const otherPayer = { ...incoming, utxoXpub: "legacy-fee-account" };
+    expect(getDraftUtxoSelection("nevm-to-sys", otherPayer)).toEqual(otherPayer);
+  });
+
+  it("keeps an ordinary UTXO address and fee account in either direction", () => {
+    const legacy = { utxoAddress: "tsys1q56292azekef7fcnydp5v6mwrm5w7cacw9ahy70", utxoXpub: "upub-selected-account" };
+    expect(getDraftUtxoSelection("nevm-to-sys", legacy)).toEqual(legacy);
+    expect(getDraftUtxoSelection("sys-to-nevm", legacy)).toEqual(legacy);
+  });
+});
+
+it("defaults to SYS only after a successful, empty SYSX inventory", () => {
+  const ready = { isFetched: true, isError: false, data: "0" };
+  expect(hasVerifiedZeroSysx(ready)).toBe(true);
+  expect(hasVerifiedZeroSysx({ ...ready, isFetched: false })).toBe(false);
+  for (const data of [undefined, "0", "1"]) {
+    expect(hasVerifiedZeroSysx({ ...ready, isError: true, data })).toBe(false);
+  }
+  expect(hasVerifiedZeroSysx({ ...ready, data: undefined })).toBe(false);
+  expect(hasVerifiedZeroSysx({ ...ready, data: "1" })).toBe(false);
 });

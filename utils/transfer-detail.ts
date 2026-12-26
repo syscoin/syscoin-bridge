@@ -1,5 +1,27 @@
-import type { ITransfer } from "@contexts/Transfer/types";
+import type { ITransfer, ITransferLog } from "@contexts/Transfer/types";
 import isTransfer from "./isTransfer";
+
+export function outboundBurnId(detail?: ITransfer): string | undefined {
+  if (detail?.type !== "sys-to-nevm") return;
+  for (const { status, payload } of detail.logs ?? []) {
+    if (status !== "burn-sysx") continue;
+    const tx = payload?.data?.tx ?? payload?.data?.txid;
+    if (typeof tx === "string" && /^[a-f0-9]{64}$/i.test(tx)) return tx.toLowerCase();
+  }
+}
+
+// The API expects a submission reference (tx) and allows only one confirmation
+// (txid). Preserve a restored receipt and supply its missing reference on save.
+export function outboundBurnLogs(detail: ITransfer, confirmation?: ITransferLog): ITransferLog[] {
+  const tx = outboundBurnId(detail);
+  const receipt = tx && detail.logs.find(log => log.status === "burn-sysx" &&
+    typeof log.payload?.data?.txid === "string" && log.payload.data.txid.toLowerCase() === tx);
+  if (!receipt) return confirmation ? [...detail.logs, confirmation] : detail.logs;
+  if (detail.logs.some(log => log.status === "burn-sysx" && log.payload?.data?.tx)) return detail.logs;
+  return [...detail.logs, {
+    status: receipt.status, date: Date.now(), payload: { data: { tx }, message: "Recovered SYSX burn ID" },
+  }];
+}
 
 export const isSafeTransferId = (id: string) =>
   typeof id === "string" && id.length > 0 && !/[^A-Za-z0-9_-]/.test(id);
@@ -14,8 +36,12 @@ export const buildTransferPath = (id: string) => {
 
 // Reuse the serialized progress update, including its original transaction ID.
 // Wallet requests and transfer creation are outside this retry loop.
-export const patchTransferProgress = async (url: string, request: RequestInit): Promise<Response> => {
+export const patchTransferProgress = async (
+  url: string, request: RequestInit, beforeAttempt?: () => ITransfer | undefined,
+): Promise<Response | { saved: ITransfer }> => {
   for (let attempt = 0; ; attempt++) {
+    const saved = beforeAttempt?.();
+    if (saved) return { saved };
     let delay = 1000 * 2 ** attempt;
     try {
       const response = await fetch(url, request);

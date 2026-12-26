@@ -1,3 +1,4 @@
+import { useConstants } from "@contexts/useConstants";
 import {
   createContext,
   useCallback,
@@ -32,7 +33,7 @@ import { buildApiUrl } from "utils/api-base-url";
 import { TransferStep, nevmToSysSteps, sysToNevmSteps } from "./Steps";
 import { captureException } from "@sentry/nextjs";
 import { useRelayContract } from "components/Bridge/hooks/useRelayContract";
-import { useErc20ManagerContract } from "components/Bridge/hooks/useErc20ManagerContract";
+import { verifyTransferSigningIntent } from "components/Bridge/transfer-signing-intent";
 
 interface ITransferContext {
   transfer: ITransfer;
@@ -71,6 +72,7 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
 
   const relayContract = useRelayContract();
 
+  const [createdAt] = useState(() => Date.now());
   const baseTransfer: Partial<ITransfer> = useMemo(() => {
     return {
       amount: "0",
@@ -78,10 +80,10 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
       type: "sys-to-nevm",
       status: COMMON_STATUS.INITIALIZE,
       logs: [],
-      createdAt: Date.now(),
+      createdAt,
       version: "v1",
     };
-  }, [id]);
+  }, [id, createdAt]);
 
   const [transfer, dispatch] = useReducer<typeof reducer>(reducer, {
     ...baseTransfer,
@@ -90,7 +92,7 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
 
   const [initialized, setIsInitialized] = useState(false);
   const [previousStatus, setPreviousStatus] = useState<TransferStatus>();
-  const [error, setError] = useState();
+  const [error, setError] = useState<unknown>();
 
   const steps = useMemo(() => {
     let conditionalSteps: TransferStep[] = [];
@@ -197,9 +199,12 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
     }
   }, [steps, transfer.status, dispatch]);
 
-  const erc20ManagerContract = useErc20ManagerContract();
-
+  const { constants } = useConstants();
   const runSideEffects = useCallback(() => {
+    if (!constants || constants.frameDepositsOnly) {
+      setError(new Error("Legacy transfers cannot submit actions in this bridge mode."));
+      return;
+    }
     let sideEffectPromise =
       transfer.type === "sys-to-nevm"
         ? runWithSysToNevmStateMachine({
@@ -207,18 +212,19 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
             syscoinInstance,
             web3,
             dispatch,
-            sendUtxoTransaction,
+            sendUtxoTransaction: async (transaction, fundingAccount) => {
+              await verifyTransferSigningIntent(transfer);
+              return sendUtxoTransaction(transaction, fundingAccount);
+            },
             relayContract,
             confirmTransaction,
           })
         : runWithNevmToSysStateMachine(
             transfer,
-            web3,
             syscoinInstance,
             sendUtxoTransaction,
             dispatch,
-            confirmTransaction,
-            erc20ManagerContract
+            confirmTransaction
           );
     sideEffectPromise
       .then(() => {
@@ -232,6 +238,7 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
         setError(err);
       });
   }, [
+    constants,
     transfer,
     syscoinInstance,
     web3,
@@ -239,7 +246,6 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
     relayContract,
     confirmTransaction,
     proceedNextStep,
-    erc20ManagerContract,
   ]);
 
   const revertToPreviousStatus = () => {
@@ -261,7 +267,7 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
 
   useEffect(() => {
     if (
-      ["initialize", "completed", "error"].includes(transfer.status) ||
+      !constants || ["initialize", "completed", "error"].includes(transfer.status) ||
       previousStatus === transfer.status
     ) {
       return;
@@ -269,7 +275,7 @@ const TransferProvider: React.FC<TransferProviderProps> = ({
     setError(undefined);
     runSideEffects();
     setPreviousStatus(transfer.status);
-  }, [initialized, previousStatus, runSideEffects, transfer.status]);
+  }, [constants, initialized, previousStatus, runSideEffects, transfer.status]);
 
   useEffect(() => {
     if (!transfer.id || transfer.status === "initialize") {

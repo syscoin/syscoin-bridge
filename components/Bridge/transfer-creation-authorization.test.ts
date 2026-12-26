@@ -33,6 +33,18 @@ const activeWallet = (chainId: unknown, accounts: string[], sign = () => "create
 });
 
 describe("transfer creation with an NEVM wallet", () => {
+  it("never asks an ordinary wallet to authorize a new return", async () => {
+    const getWallet = jest.fn(() => activeWallet("0x39", [selected]));
+    const switchToNevm = jest.fn(async () => undefined);
+    const request = mockChallenge();
+    await expect(requestTransferCreationAuthorization({
+      transfer: { ...transfer, type: "nevm-to-sys" }, url, writeToken, expectedChainId: "0x39", getWallet, switchToNevm,
+    })).rejects.toThrow(/active Frame bridge/);
+    expect(request).not.toHaveBeenCalled();
+    expect(getWallet).not.toHaveBeenCalled();
+    expect(switchToNevm).not.toHaveBeenCalled();
+  });
+
   it("switches out of UTXO mode before reading the wallet and signs the selected NEVM address", async () => {
     let ready = false;
     const wallet = activeWallet("0x39", [selected]);

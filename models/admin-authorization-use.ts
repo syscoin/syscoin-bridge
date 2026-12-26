@@ -5,9 +5,7 @@ const schema = new mongoose.Schema<{ _id: string; expiresAt: Date }>({
   expiresAt: { type: Date, required: true, expires: 0 },
 });
 
-const makeModel = () => mongoose.model("AdminAuthorizationUse", schema);
-
-const AdminAuthorizationUse: ReturnType<typeof makeModel> =
-  mongoose.models.AdminAuthorizationUse ?? makeModel();
-
-export default AdminAuthorizationUse;
+export default mongoose.model<typeof schema>(
+  "AdminAuthorizationUse",
+  mongoose.models.AdminAuthorizationUse ? undefined : schema
+);

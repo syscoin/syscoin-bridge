@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { utils as syscoinUtils } from "syscoinjs-lib";
+import { fetchUtxoBalanceBaseUnits } from "utils/balance-hooks";
 import handler from "../../../pages/api/utxo/xpub/[xpub]";
 
 type MockResponse = NextApiResponse & {
@@ -71,6 +72,27 @@ afterEach(() => {
 });
 
 describe("UTXO xpub proxy", () => {
+  it.each(["basic", "tokenBalances"])("loads %s from the payment address endpoint", async (details) => {
+    const payment = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 17), 2, "tsys");
+    process.env.UTXO_EXPLORER = "https://testnet-blockbook.example";
+    const tokens = details === "tokenBalances";
+    const fetchMock = jest.spyOn(global, "fetch").mockImplementation(async (url) => {
+      if (String(url) === `/api/utxo/xpub/${payment}?details=${details}`) {
+        const response = createResponse();
+        await handler(createRequest(details, payment), response);
+        return new Response(response.body as string, { status: response.statusCode });
+      }
+      return Response.json({ balance: "123", tokensAsset: [{ assetGuid: "123456", balance: "456" }] });
+    });
+    await expect(fetchUtxoBalanceBaseUnits(payment, tokens ? payment : undefined, tokens ? "123456" : undefined))
+      .resolves.toBe(tokens ? "456" : "123");
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://testnet-blockbook.example/api/v2/address/${payment}?details=${details}`,
+      { headers: { Accept: "application/json" } }
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("falls back to the configured UTXO RPC and proxies the response", async () => {
     delete process.env.UTXO_EXPLORER;
     process.env.UTXO_RPC_URL = "https://testnet-blockbook.example";

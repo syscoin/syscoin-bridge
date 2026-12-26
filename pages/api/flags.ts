@@ -1,3 +1,4 @@
+import { frameDeploymentConfigured } from "utils/frame-mode";
 import { NextApiRequest, NextApiResponse } from "next";
 import { getSponsoredProofMinimum } from "api/services/sponsor-proof";
 import { applyApiCors } from "utils/api/cors";
@@ -17,7 +18,8 @@ function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(405).json({ message: "Method not allowed" });
   }
 
-  const foundationFundingAvailable = process.env.FOUNDATION_FUNDED === "true";
+  res.setHeader("Cache-Control", "private, no-store");
+  const foundationFundingAvailable = !frameDeploymentConfigured() && process.env.FOUNDATION_FUNDED === "true";
   let proofSponsorshipMinimumBaseUnits: string | null = null;
   if (foundationFundingAvailable) {
     try {
@@ -26,7 +28,7 @@ function handler(req: NextApiRequest, res: NextApiResponse) {
       if (!(error instanceof ProofSponsorshipUnavailableError)) throw error;
     }
   }
-  const adminEnabled = process.env.ADMIN_API_KEY !== undefined;
+  const adminEnabled = !frameDeploymentConfigured() && process.env.ADMIN_API_KEY !== undefined;
   const isSys5Enabled = process.env.SYS5_ENABLED !== "false";
   const isPaliV2NevmEnabled = process.env.PALI_V2_NEVM_ENABLED !== "false";
   return res

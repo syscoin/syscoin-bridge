@@ -1,5 +1,7 @@
+import { historicalFreeze, historicalFreezeEvent } from "@contexts/Transfer/abi/historical-freeze";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
-import Web3 from "web3";
+import Web3 from "utils/web3";
+import { utils as syscoinUtils } from "syscoinjs-lib";
 import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
@@ -41,13 +43,13 @@ const transfer: ITransfer = {
 };
 const freeze = () => ({ hash, from: owner, to: manager, value: "1000000000000000000",
   blockHash, blockNumber: 100, transactionIndex: 2,
-  input: mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find((v) => v.name === "freezeBurn")!,
+  input: mockWeb3.eth.abi.encodeFunctionCall(historicalFreeze,
     ["1000000000000000000", "0x0000000000000000000000000000000000000000", "0", transfer.utxoAddress!]),
 });
 const receipt = (amount = "100000000", recipient = transfer.utxoAddress!, asset = SYSX_ASSET_GUID) => ({
   transactionHash: hash, status: true, to: manager, from: owner, blockHash, blockNumber: 100, transactionIndex: 2,
   logs: [{ address: manager, topics: [
-    mockWeb3.eth.abi.encodeEventSignature(managerAbi.find((v) => v.name === "TokenFreeze")!),
+    mockWeb3.eth.abi.encodeEventSignature(historicalFreezeEvent),
     mockWeb3.eth.abi.encodeParameter("uint64", asset), mockWeb3.eth.abi.encodeParameter("address", owner),
   ], data: mockWeb3.eth.abi.encodeParameters(["uint256", "string"], [amount, recipient]) }],
 });
@@ -77,6 +79,25 @@ beforeEach(() => {
 });
 
 describe("capability-authorized existing freeze recovery", () => {
+  it.each(["direct", "constructor", "intermediary", "multiple deposits"])("refuses a non-Frame P2MR return before recovery (%s)", async route => {
+    const commitment = "12".repeat(32);
+    const address = syscoinUtils.paymentAddressFromCommitment(commitment, syscoinUtils.syscoinNetworks.mainnet);
+    Object.assign(stored, { paymentCommitment: commitment, utxoAddress: address, utxoXpub: address });
+    const tx = freeze();
+    tx.input = mockWeb3.eth.abi.encodeFunctionCall(managerAbi.find(v => v.name === "freezeBurnP2MR")!,
+      [tx.value, "0x0000000000000000000000000000000000000000", "0", "0x" + commitment]);
+    const confirmed = receipt();
+    confirmed.logs[0].topics[0] = mockWeb3.eth.abi.encodeEventSignature(managerAbi.find(v => v.name === "TokenFreezeP2MR")!);
+    confirmed.logs[0].data = mockWeb3.eth.abi.encodeParameters(["uint256", "bytes32"], ["100000000", "0x" + commitment]);
+    const to = route === "constructor" ? null : route === "intermediary" ? owner : manager;
+    if (route === "multiple deposits") confirmed.logs.push(confirmed.logs[0]);
+    mockWeb3.eth.getTransaction.mockResolvedValue({ ...tx, to });
+    mockWeb3.eth.getTransactionReceipt.mockResolvedValue({ ...confirmed, to });
+    const recovery = new TransferService().recoverFreezeBurn(transfer.id, hash, token);
+    await expect(recovery).rejects.toThrow("verified NEVM Frame receipt");
+    expect(mockModel.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
   it("records only verified canonical evidence and advances through the normal CAS writer", async () => {
     const result = await new TransferService().recoverFreezeBurn(transfer.id, hash.toUpperCase().replace("0X", "0x"), token);
     expect(result.status).toBe("mint-sysx");

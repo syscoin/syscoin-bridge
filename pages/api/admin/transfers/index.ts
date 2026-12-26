@@ -2,8 +2,10 @@ import { NextApiHandler } from "next";
 import adminSessionGuard from "utils/api/admin-session-guard";
 import dbConnect from "lib/mongodb";
 import TransferModel from "models/transfer";
-import { FilterQuery } from "mongoose";
+import { QueryFilter } from "mongoose";
 import { ITransfer } from "@contexts/Transfer/types";
+import { COMMON_STATUS } from "@contexts/Transfer/types";
+import { pendingReturnFinality } from "utils/core-chainlock";
 
 const PAGE_SIZE = 10;
 
@@ -16,7 +18,7 @@ const AdminTransfersHandler: NextApiHandler = adminSessionGuard(
     await dbConnect();
 
     const { id, page } = req.query;
-    const filters: FilterQuery<ITransfer> = {};
+    const filters: QueryFilter<ITransfer> = {};
 
     if (typeof id === "string" && id.trim().length > 0) {
       filters.id = id;
@@ -31,9 +33,12 @@ const AdminTransfersHandler: NextApiHandler = adminSessionGuard(
       .lean();
 
     const total = await TransferModel.countDocuments();
+    const pending = await pendingReturnFinality(transfers);
 
     return res.status(200).json({
-      transfers,
+      transfers: transfers.map((transfer, index) => pending[index]
+        ? { ...transfer, status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true }
+        : transfer),
       total,
       pageSize: PAGE_SIZE,
       user: { address: req.session.user!.address, name: req.session.user!.name },

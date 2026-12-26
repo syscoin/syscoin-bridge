@@ -4,9 +4,15 @@ import type { TransferHistoryEvidence } from "api/services/transfer-progress";
 
 export type Transfer = mongoose.Document &
   ITransfer & {
+    __v?: number;
+    frameAuthorization?: string;
     writeTokenHash?: string;
     progressStatus?: ITransfer["status"];
     historyEvidence?: TransferHistoryEvidence;
+    pendingOutboundBurnRaw?: string;
+    freezeReservationId?: string;
+    freezeAttemptId?: string;
+    freezeSubmittedHash?: string;
   };
 
 const TransferLogSchema = new mongoose.Schema<ITransferLog>({
@@ -48,6 +54,7 @@ const TransferSchema = new mongoose.Schema<Transfer>({
   updatedAt: {
     type: Number,
   },
+  paymentCommitment: String,
   utxoAddress: {
     type: String,
   },
@@ -74,6 +81,7 @@ const TransferSchema = new mongoose.Schema<Transfer>({
   utxoAssetType: {
     type: String,
   },
+  frameAuthorization: { type: String, immutable: true },
   writeTokenHash: {
     type: String,
     select: false,
@@ -82,6 +90,10 @@ const TransferSchema = new mongoose.Schema<Transfer>({
     type: String,
     select: false,
   },
+  pendingOutboundBurnRaw: { type: String, select: false },
+  freezeReservationId: { type: String, select: false },
+  freezeAttemptId: { type: String, select: false },
+  freezeSubmittedHash: { type: String, select: false },
   historyEvidence: {
     type: TransferHistoryEvidenceSchema,
     select: false,

@@ -1,3 +1,5 @@
+import PaliFrameMobile from "components/WalletList/PaliFrameMobile";
+import { useConstants } from "@contexts/useConstants";
 import { useNEVM } from "@contexts/ConnectedWallet/NEVMProvider";
 import { usePaliWalletV2 } from "@contexts/PaliWallet/usePaliWallet";
 import { Alert, Button, Link, Typography } from "@mui/material";
@@ -20,11 +22,15 @@ const minAmount = MIN_GAS_AMOUNT;
 const NEVMConnect: React.FC<NEVMConnectProps> = ({ setNevm, transfer }) => {
   const {
     account,
+    frameError,
+    frameMobile,
     connect,
     expectedChainId,
     isWrongChain,
     switchToMainnet,
   } = useNEVM();
+  const { constants } = useConstants();
+  const frame = constants?.frameDepositsOnly;
   const { canSponsorProof } = useFeatureFlags();
   const {
     bindWallet,
@@ -38,12 +44,18 @@ const NEVMConnect: React.FC<NEVMConnectProps> = ({ setNevm, transfer }) => {
 
   const setTransferNevm = () => {
     if (!account) return;
-    if (isEVMInjected) bindWallet(true);
+    if (isEVMInjected && !frameMobile?.state.connected) bindWallet(true);
     setNevm({ address: account });
   };
 
   const change = () => {
     setNevm({ address: "" });
+    if (frame) {
+      if (frameMobile?.state.connected) frameMobile.disconnect();
+      else if (isBitcoinBased && isEVMInjected) void switchTo("ethereum");
+      else connect();
+      return;
+    }
     if (nevm.type === "metamask") {
       connectNEVM("metamask");
       return;
@@ -60,25 +72,23 @@ const NEVMConnect: React.FC<NEVMConnectProps> = ({ setNevm, transfer }) => {
   }
   
   // If the address is already set but the user switched to a wrong EVM chain, prompt to switch back
-  if (hasNevmAddress && isWrongChain) {
+  if ((hasNevmAddress || frame) && isWrongChain) {
     return (
-      <Button variant="contained" onClick={switchToMainnet}>
+      <><Button variant="contained" onClick={switchToMainnet}>
         Switch to NEVM Network
-      </Button>
+      </Button><PaliFrameMobile /></>
     );
   }
 
   // Show the card with the selected address if we have a nevmAddress
-  if (hasNevmAddress) {
-    let balanceNum = balance.data ?? 0;
-    if (isNaN(balanceNum)) {
-      balanceNum = 0;
-    }
+  if (hasNevmAddress && (!frame || account?.toLowerCase() === transfer.nevmAddress?.toLowerCase())) {
+    const balanceNum = balance.isError || !Number.isFinite(balance.data) ? undefined : balance.data;
     const proofSponsored =
       transfer.type === "sys-to-nevm" && canSponsorProof(transfer.amount);
     const faucetLink =
-      balance.isFetched &&
-      balanceNum < minAmount &&
+      balance.isFetched && balanceNum === undefined ? (
+        <Button disabled={balance.isFetching} onClick={() => void balance.refetch()}>Retry balance</Button>
+      ) : balance.isFetched && balanceNum !== undefined && balanceNum < minAmount &&
       !proofSponsored ? (
         <Alert severity="warning">
           <Typography variant="body2">
@@ -95,7 +105,7 @@ const NEVMConnect: React.FC<NEVMConnectProps> = ({ setNevm, transfer }) => {
         address={transfer.nevmAddress ?? ""}
         allowChange={allowChange}
         balance={
-          balance.isLoading ? "Loading..." : `${balanceNum?.toFixed(4)} SYS`
+          !balance.isFetched ? "Loading..." : balanceNum === undefined ? "Balance unavailable" : `${balanceNum.toFixed(4)} SYS`
         }
         onChange={change}
         faucetLink={faucetLink}
@@ -103,23 +113,27 @@ const NEVMConnect: React.FC<NEVMConnectProps> = ({ setNevm, transfer }) => {
     );
   }
 
-  if (isBitcoinBased && isEVMInjected) {
+  if (!frameMobile?.state.connected && isBitcoinBased && isEVMInjected) {
     return (
-      <Button variant="contained" onClick={() => switchTo("ethereum")}>
+      <><Button variant="contained" onClick={() => switchTo("ethereum")}>
         Select NEVM Account
-      </Button>
+      </Button><PaliFrameMobile /></>
     );
   }
 
   if (!account) {
-    return <Button onClick={() => connect()}>Connect NEVM Wallet</Button>;
+    return <>
+      {frameError && <Alert severity="error">{frameError}</Alert>}
+      <PaliFrameMobile />
+      <Button onClick={() => connect()}>{frame ? "Connect Pali Frame account" : "Connect NEVM Wallet"}</Button>
+    </>;
   }
 
   if (isWrongChain) {
     return (
-      <Button variant="contained" onClick={switchToMainnet}>
+      <><Button variant="contained" onClick={switchToMainnet}>
         Switch to NEVM Network
-      </Button>
+      </Button><PaliFrameMobile /></>
     );
   }
 

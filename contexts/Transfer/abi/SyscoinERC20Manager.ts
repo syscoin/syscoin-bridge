@@ -1,6 +1,17 @@
 import { AbiItem } from "web3-utils";
 const SyscoinERC20ManagerABI: AbiItem[] = [
   {
+    type: "function", name: "freezeBurnP2MR", stateMutability: "payable",
+    inputs: [{ name: "value", type: "uint256" }, { name: "assetAddr", type: "address" },
+      { name: "tokenId", type: "uint256" }, { name: "paymentCommitment", type: "bytes32" }],
+    outputs: [{ name: "", type: "bool" }],
+  },
+  {
+    type: "event", name: "TokenFreezeP2MR", anonymous: false,
+    inputs: [{ name: "assetGuid", type: "uint64", indexed: true }, { name: "freezer", type: "address", indexed: true },
+      { name: "satoshiValue", type: "uint256", indexed: false }, { name: "paymentCommitment", type: "bytes32", indexed: false }],
+  },
+  {
     inputs: [
       {
         internalType: "address",
@@ -38,37 +49,6 @@ const SyscoinERC20ManagerABI: AbiItem[] = [
       },
     ],
     name: "OwnershipTransferred",
-    type: "event",
-  },
-  {
-    anonymous: false,
-    inputs: [
-      {
-        indexed: true,
-        internalType: "uint64",
-        name: "assetGuid",
-        type: "uint64",
-      },
-      {
-        indexed: true,
-        internalType: "address",
-        name: "freezer",
-        type: "address",
-      },
-      {
-        indexed: false,
-        internalType: "uint256",
-        name: "satoshiValue",
-        type: "uint256",
-      },
-      {
-        indexed: false,
-        internalType: "string",
-        name: "syscoinAddr",
-        type: "string",
-      },
-    ],
-    name: "TokenFreeze",
     type: "event",
   },
   {
@@ -185,40 +165,6 @@ const SyscoinERC20ManagerABI: AbiItem[] = [
       },
     ],
     stateMutability: "view",
-    type: "function",
-  },
-  {
-    inputs: [
-      {
-        internalType: "uint256",
-        name: "value",
-        type: "uint256",
-      },
-      {
-        internalType: "address",
-        name: "assetAddr",
-        type: "address",
-      },
-      {
-        internalType: "uint256",
-        name: "tokenId",
-        type: "uint256",
-      },
-      {
-        internalType: "string",
-        name: "syscoinAddr",
-        type: "string",
-      },
-    ],
-    name: "freezeBurn",
-    outputs: [
-      {
-        internalType: "bool",
-        name: "",
-        type: "bool",
-      },
-    ],
-    stateMutability: "payable",
     type: "function",
   },
   {

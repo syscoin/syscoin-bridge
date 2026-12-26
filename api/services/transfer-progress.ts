@@ -1,16 +1,22 @@
+import { assertPaliFrameAccount } from "./frame-account";
+import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
+import { assertMintTransactionHash, MintTransactionProof } from "./mint-transaction-proof";
 import { ERC20_MANAGER_CONTRACT_ADDRESS, RELAY_CONTRACT_ADDRESS } from "@constants";
-import managerAbi from "@contexts/Transfer/abi/SyscoinERC20Manager";
+import { historicalFreeze, historicalFreezeERC20 } from "@contexts/Transfer/abi/historical-freeze";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import relayAbi from "@contexts/Transfer/relay-abi";
-import { COMMON_STATUS, ITransfer, ITransferLog } from "@contexts/Transfer/types";
+import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer, ITransferLog } from "@contexts/Transfer/types";
 import { createHash } from "crypto";
 import { isDeepStrictEqual } from "util";
 import { SPVProof, utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
+import { configuredFramePins } from "utils/frame-mode";
+import { assertFrameTransfer } from "utils/frame-transfer";
+import { assertFrameDeposit, assertFrameNetwork, assertFramePlacement, framePayoutLog, frameRelayCall } from "utils/frame-receipt";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { syscoinTxIdFromWitnessStrippedHex } from "utils/syscoin-txid";
-import { isValidUtxoAccount } from "utils/utxo-account";
-import { AbiItem, toWei } from "web3-utils";
+import { matchesPaymentCommitment, isP2mrPaymentAddress, isValidUtxoAccount } from "utils/utxo-account";
+import { toWei } from "web3-utils";
 import {
   assertAccountInputs, assertAccountSysxInputs, blockbookUrl,
   encodedTransactionIndex, getDerivedUtxoAddresses, getHistoryUtxoAddresses,
@@ -37,7 +43,7 @@ const { getAllocationsFromTx, bufferUtils } = require("syscointx-js") as {
     deserializeAllocationBurn: (payload: Buffer, extractMemo: boolean) => {
       allocation: Allocation[]; ethaddress: Buffer;
     };
-    deserializeMintSyscoin: (payload: Buffer) => {
+    deserializeMintSyscoin: (payload: Buffer) => MintTransactionProof & {
       allocation: Allocation[]; blockhash: Buffer; txpath: Buffer;
     };
   };
@@ -48,13 +54,6 @@ const sameAddress = (left?: string | null, right?: string | null) =>
 const isHash = (hash: unknown, nevm = false): hash is string =>
   typeof hash === "string" && (nevm ? /^0x[a-f0-9]{64}$/i : /^[a-f0-9]{64}$/i).test(hash);
 const hashUtxoAccount = (xpub: string) => createHash("sha256").update(xpub).digest("hex");
-const legacyFreezeAbi: AbiItem = {
-  type: "function", name: "freezeBurnERC20", inputs: [
-    { name: "value", type: "uint256" },
-    { name: "assetGuid", type: "uint64" },
-    { name: "syscoinAddr", type: "string" },
-  ],
-};
 
 // Chain payloads are refreshed from trusted providers. Compare their stable
 // identity, not changing confirmation counts, object key order or Mongo log IDs.
@@ -87,9 +86,15 @@ const assertHistory = (transfer: ITransfer, existing?: ITransfer) => {
 
 /** Authorize progress from actual chain evidence, not client status/receipt claims. */
 export const canonicalizeTransferProgress = async (
-  transfer: ITransfer, existing?: ITransfer, onHistoryEvidence?: (evidence: TransferHistoryEvidence) => void
+  transfer: ITransfer, existing?: ITransfer, onHistoryEvidence?: (evidence: TransferHistoryEvidence) => void,
+  onPendingOutboundBurn?: (hex: string) => void,
+  reconcileMint?: (txid: string, source: string) => Promise<void>
 ): Promise<ITransfer> => {
   try {
+    requireEvidence(!isP2mrPaymentAddress(transfer.utxoXpub) || transfer.utxoXpub === transfer.utxoAddress,
+      "Single-address UTXO account does not match the transfer address");
+    const pins = configuredFramePins();
+    if (pins) assertFrameTransfer(transfer, pins);
     assertHistory(transfer, existing);
     const steps = routeSteps(transfer);
     requireEvidence(steps.includes(transfer.status) || transfer.status === COMMON_STATUS.ERROR ||
@@ -148,7 +153,7 @@ export const canonicalizeTransferProgress = async (
         return new Set<string>();
       }
     };
-    const rawTransactions = new Map<string, Promise<UtxoTransaction>>();
+    const rawTransactions = new Map<string, Promise<UtxoTransaction | null>>();
     const validatedTransactions = new Map<string, Promise<UtxoTransaction>>();
     const nevmTransactions = new Map<string, ReturnType<typeof web3.eth.getTransaction>>();
     const nevmReceipts = new Map<string, ReturnType<typeof web3.eth.getTransactionReceipt>>();
@@ -164,6 +169,8 @@ export const canonicalizeTransferProgress = async (
       log.status === "confirm-freeze-burn-sys" && !isErrorLog(log));
     let confirmedFreeze: ReturnType<typeof getVerifiedFreezeBurnReceipt> | undefined;
     const freezeReceipt = () => confirmedFreeze ??= (async () => {
+      requireEvidence(transfer.paymentCommitment === undefined || pins !== undefined,
+        "P2MR return deposits require a verified NEVM Frame receipt.");
       const hash = reference("freeze-burn-sys");
       requireEvidence(hasFreezeConfirmation, "Freeze and burn must be confirmed before minting SYSX");
       return getVerifiedFreezeBurnReceipt(transfer, hash);
@@ -172,10 +179,23 @@ export const canonicalizeTransferProgress = async (
     const utxoTransaction = async (stage: string, confirmations = 0): Promise<UtxoTransaction> => {
       const hash = reference(stage);
       if (!validatedTransactions.has(stage)) validatedTransactions.set(stage, (async () => {
+        // Before the first saved mint log, the normal confirmation poll cannot recover a dropped submission.
+        if (reconcileMint && stage === "mint-sysx" && existing?.status === "mint-sysx" &&
+            transfer.type === "nevm-to-sys" && transfer.status === "confirm-mint-sysx") {
+          await reconcileMint(hash, (await freezeReceipt()).transactionHash);
+        }
         if (!rawTransactions.has(hash)) rawTransactions.set(hash,
-          syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as Promise<UtxoTransaction>);
+          syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as Promise<UtxoTransaction | null>);
         const tx = await rawTransactions.get(hash)!;
-        requireEvidence(tx && tx.txid?.toLowerCase() === hash && Number.isSafeInteger(tx.confirmations) &&
+        if (tx == null) {
+          // Blockbook can lag a successful broadcast. A 503 retries the saved PATCH without signing again.
+          if (stage === "burn-sysx") {
+            throw new TransferValidationError(
+              "The SYSX burn is not visible yet. Retry saving this transfer without signing again.", 503);
+          }
+          throw new TransferValidationError("Transfer transaction is not available on Syscoin; retry saving once it propagates");
+        }
+        requireEvidence(tx.txid?.toLowerCase() === hash && Number.isSafeInteger(tx.confirmations) &&
           tx.confirmations >= 0 && Array.isArray(tx.vin) && Array.isArray(tx.vout) && typeof tx.hex === "string",
         "Transfer transaction is not available on Syscoin; retry saving once it propagates");
         const raw = syscoinUtils.bitcoinjs.Transaction.fromHex(tx.hex);
@@ -220,6 +240,7 @@ export const canonicalizeTransferProgress = async (
           requireEvidence(transfer.type === "nevm-to-sys" && raw.version === 140 && tx.tokenType === "SPTAssetAllocationMint", "Not a SYSX mint");
           const receipt = await freezeReceipt();
           const proof = bufferUtils.deserializeMintSyscoin(Buffer.from(payload));
+          if (transfer.paymentCommitment) assertMintTransactionHash(proof, receipt.transactionHash);
           requireEvidence(sameAddress(`0x${proof.blockhash.toString("hex")}`, receipt.blockHash) &&
             proof.txpath.toString("hex") === encodedTransactionIndex(receipt.transactionIndex),
           "SYSX mint does not prove this freeze-burn transaction");
@@ -248,6 +269,16 @@ export const canonicalizeTransferProgress = async (
           }
           await assertAccountSysxInputs(transfer, tx, lookupAccount);
         }
+        if (stage === "mint-sysx" || stage === "burn-sysx") {
+          const live = await getLiveUtxoTransaction(blockbookUrl(), hash, AbortSignal.timeout(5_000));
+          if (!live && stage === "burn-sysx" && transfer.type === "sys-to-nevm" &&
+              transfer.status === "confirm-burn-sysx") {
+            throw new TransferValidationError(
+              "The SYSX burn is not live on Syscoin yet. Retry saving this transfer without signing again.", 503);
+          }
+          requireEvidence(live, "Transfer transaction is not live on Syscoin; retry once it propagates");
+          return { ...tx, confirmations: live!.confirmations, hex: live!.hex };
+        }
         return tx;
       })());
       const tx = await validatedTransactions.get(stage)!;
@@ -255,24 +286,37 @@ export const canonicalizeTransferProgress = async (
       return tx;
     };
 
+    let networkCheck: Promise<void> | undefined;
     const freezeSubmission = async () => {
+      requireEvidence(transfer.paymentCommitment === undefined ||
+        matchesPaymentCommitment(transfer.utxoAddress, transfer.paymentCommitment), "Payment commitment does not match destination");
+      requireEvidence(transfer.paymentCommitment === undefined || pins !== undefined,
+        "P2MR return deposits require a verified NEVM Frame receipt.");
       const hash = reference("freeze-burn-sys");
       if (hasFreezeConfirmation) {
-        await freezeReceipt();
-        return { hash };
+        const receipt = await freezeReceipt();
+        return { hash: receipt.transactionHash };
       }
       const tx = await getNevmTransaction(hash);
-      requireEvidence(tx && sameAddress(tx.hash, hash) && sameAddress(tx.to, ERC20_MANAGER_CONTRACT_ADDRESS) &&
+      if (!tx) throw new TransferValidationError("Freeze transaction is unavailable or does not match this transfer");
+      if (pins) {
+        await (networkCheck ??= assertFrameNetwork(web3.eth, pins));
+        assertFrameDeposit(web3.eth.abi, tx, hash, pins, {
+          manager: pins.vault, sender: transfer.nevmAddress, destination: transfer.utxoAddress,
+          amount: transfer.amount, paymentCommitment: transfer.paymentCommitment,
+        });
+        return { hash };
+      }
+      requireEvidence(sameAddress(tx.hash, hash) && sameAddress(tx.to, ERC20_MANAGER_CONTRACT_ADDRESS) &&
         sameAddress(tx.from, transfer.nevmAddress) && tx.value === toWei(transfer.amount, "ether"),
       "Freeze transaction is unavailable or does not match this transfer");
-      const freeze = managerAbi.find((method) => method.type === "function" && method.name === "freezeBurn")!;
-      if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(freeze).toLowerCase()) {
-        const call = web3.eth.abi.decodeParameters(freeze.inputs!, tx.input.slice(10));
+      if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(historicalFreeze).toLowerCase()) {
+        const call = web3.eth.abi.decodeParameters(historicalFreeze.inputs!, tx.input.slice(10));
         requireEvidence(call.value === tx.value && sameAddress(call.assetAddr, "0x0000000000000000000000000000000000000000") &&
           call.tokenId === "0" && call.syscoinAddr === transfer.utxoAddress,
         "Freeze call does not match this transfer");
-      } else if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(legacyFreezeAbi).toLowerCase()) {
-        const call = web3.eth.abi.decodeParameters(legacyFreezeAbi.inputs!, tx.input.slice(10));
+      } else if (tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(historicalFreezeERC20).toLowerCase()) {
+        const call = web3.eth.abi.decodeParameters(historicalFreezeERC20.inputs!, tx.input.slice(10));
         requireEvidence(call.value === tx.value && call.assetGuid === SYSX_ASSET_GUID &&
           call.syscoinAddr === transfer.utxoAddress, "Freeze call does not match this transfer");
       } else {
@@ -298,10 +342,17 @@ export const canonicalizeTransferProgress = async (
         Array.isArray(proof.siblings) && proof.siblings.every((sibling) => isHash(sibling)), "Canonical SPV proof is unavailable");
       return proof;
     })();
+    let relayCall: ReturnType<typeof frameRelayCall> | undefined;
     const relaySubmission = async () => {
       await proofData();
       const hash = reference("submit-proofs");
       const tx = await getNevmTransaction(hash);
+      if (pins) {
+        await (networkCheck ??= assertFrameNetwork(web3.eth, pins));
+        relayCall ??= frameRelayCall(web3.eth.abi, tx, hash, pins, pins.relay, transfer.nevmAddress);
+        requireEvidence(relayCall.burn === reference("burn-sysx"), "Frame relay does not match this transfer's source burn");
+        return { hash };
+      }
       const method = relayAbi.find((item) => item.name === "relayTx")!;
       requireEvidence(tx && sameAddress(tx.hash, hash) && sameAddress(tx.to, RELAY_CONTRACT_ADDRESS) &&
         tx.input.slice(0, 10).toLowerCase() === web3.eth.abi.encodeFunctionSignature(method).toLowerCase(),
@@ -318,8 +369,10 @@ export const canonicalizeTransferProgress = async (
       if (!isErrorLog(log)) {
         if (["burn-sys", "burn-sysx", "mint-sysx"].includes(log.status)) {
           const isConfirmation = data.txid !== undefined;
-          const confirmations = isConfirmation && log.status === "burn-sysx" ? 1 : 0;
+          const confirmations = isConfirmation && (log.status === "burn-sysx" || log.status === "mint-sysx") ? 1 : 0;
           const tx = await utxoTransaction(log.status, confirmations);
+          if (!isConfirmation && log.status === "burn-sysx" && transfer.type === "sys-to-nevm" &&
+              transfer.status === "confirm-burn-sysx") onPendingOutboundBurn?.(tx.hex);
           data = isConfirmation ? tx : { tx: tx.txid };
         } else if (log.status === "freeze-burn-sys") data = await freezeSubmission();
         else if (log.status === "confirm-freeze-burn-sys") data = await freezeReceipt();
@@ -328,11 +381,18 @@ export const canonicalizeTransferProgress = async (
           data = await proofData();
         } else if (log.status === "submit-proofs") data = await relaySubmission();
         else if (log.status === "finalizing" && transfer.type === "sys-to-nevm") {
-          await relaySubmission();
-          const receipt = await getReceipt(reference("submit-proofs"));
-          requireEvidence(receipt && sameAddress(receipt.transactionHash, reference("submit-proofs")) &&
-            receipt.status === true && receipt.blockNumber != null && sameAddress(receipt.to, RELAY_CONTRACT_ADDRESS),
-          "Proof submission is not confirmed on NEVM");
+          const { hash } = await relaySubmission();
+          const receipt = await getReceipt(hash);
+          if (pins) {
+            const { call } = relayCall!;
+            framePayoutLog(web3.eth.abi, call, receipt, pins.vault, transfer.nevmAddress, amount);
+            await assertPaliFrameAccount(call, receipt);
+            await assertFramePlacement(web3.eth, receipt);
+          } else {
+            requireEvidence(receipt && sameAddress(receipt.transactionHash, hash) &&
+              receipt.status === true && receipt.blockNumber != null && sameAddress(receipt.to, RELAY_CONTRACT_ADDRESS),
+            "Proof submission is not confirmed on NEVM");
+          }
           data = receipt;
         } else if (log.status === "switch") {
           const address = transfer.type === "sys-to-nevm" ? transfer.nevmAddress : transfer.utxoAddress;
@@ -355,8 +415,8 @@ export const canonicalizeTransferProgress = async (
     } else {
       if (reached("freeze-burn-sys")) await freezeSubmission();
       if (reached("confirm-freeze-burn-sys")) await freezeReceipt();
-      if (reached("mint-sysx")) await utxoTransaction("mint-sysx");
-      if (reached("burn-sysx")) await utxoTransaction("burn-sysx");
+      if (reached("mint-sysx")) await utxoTransaction("mint-sysx", reached("confirm-mint-sysx") ? 1 : 0);
+      if (reached("burn-sysx")) await utxoTransaction("burn-sysx", reached("confirm-burn-sysx") ? 1 : 0);
     }
 
     if (onHistoryEvidence && transfer.type === "sys-to-nevm") {
@@ -407,10 +467,25 @@ export const verifyTransferHistoryEvidence = async (transfer: ITransfer): Promis
     .map((log) => log.status === "freeze-burn-sys" && typeof log.payload.data === "string"
       ? { ...log, payload: { ...log.payload, data: { hash: log.payload.data } } }
       : log);
-  const utxoXpub = isValidUtxoAccount(transfer.utxoXpub) ? transfer.utxoXpub : undefined;
+  const validAccount = isValidUtxoAccount(transfer.utxoXpub);
+  requireEvidence(validAccount || !isP2mrPaymentAddress(transfer.utxoXpub),
+    "Invalid UTXO payment account for this network");
+  const utxoXpub = validAccount ? transfer.utxoXpub : undefined;
   let historyEvidence: TransferHistoryEvidence | undefined;
   await canonicalizeTransferProgress({ ...transfer, utxoXpub, status: COMMON_STATUS.ERROR, logs }, undefined, (evidence) => {
     historyEvidence = evidence;
   });
   return historyEvidence;
 };
+
+/** Verify an already-paid mint from a wallet receipt or sponsor journal, without preparing another claim. */
+export async function verifyConfirmedTransferMint(transfer: ITransfer, hash: string) {
+  const live = await getLiveUtxoTransaction(blockbookUrl(), hash, AbortSignal.timeout(5_000));
+  if (!live || live.confirmations < 1) return;
+  await canonicalizeTransferProgress({
+    ...transfer, status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX,
+    logs: [...transfer.logs, { status: ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX, date: Date.now(),
+      payload: { message: "Mint SYSX", data: { tx: hash } } }],
+  }, transfer);
+  return hash;
+}

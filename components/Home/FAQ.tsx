@@ -52,7 +52,7 @@ const faqs: IFAQ[] = [
   {
     question: "Which wallets can I use?",
     answer:
-      "Use Pali Wallet for the Syscoin UTXO side. Use MetaMask or a supported Pali Wallet configuration for Syscoin NEVM. Hardware wallets are not supported by this app.",
+      "Use Pali Wallet for Syscoin UTXO. When the bridge requires Frames, use a single-owner Pali Frame account on NEVM and a P2MR payment account on UTXO. Earlier deployments also support MetaMask for NEVM. Hardware wallets are not supported by this app.",
   },
   {
     question: "Does the bridge preserve the represented SYS supply?",

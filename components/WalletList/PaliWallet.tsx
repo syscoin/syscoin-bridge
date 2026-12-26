@@ -6,7 +6,7 @@ import {
   usePaliWallet,
   usePaliWalletV2,
 } from "@contexts/PaliWallet/usePaliWallet";
-import Web3 from "web3";
+import Web3 from "utils/web3";
 import { useState, useEffect } from "react";
 
 const InstallPaliWallet = () => {
@@ -157,7 +157,7 @@ const PaliWalletV2 = () => {
 
 const WalletListPaliWallet = () => {
   const { utxo } = useConnectedWallet();
-  const { version, isInstalled } = usePaliWallet();
+  const { version, isInstalled, mobileSelected, connectedAccount } = usePaliWallet();
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -180,6 +180,14 @@ const WalletListPaliWallet = () => {
         </Button>
       </Box>
     );
+  }
+
+  if (mobileSelected) {
+    return connectedAccount ? (
+      <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>
+        Pali Mobile: {connectedAccount}
+      </Typography>
+    ) : null;
   }
 
   if (version === "v2") {

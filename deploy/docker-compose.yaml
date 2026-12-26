@@ -75,7 +75,7 @@ services:
       start_period: 2m
 
   syscoin-bridge:
-    image: ${BRIDGE_IMAGE:-ghcr.io/syscoin/syscoin-bridge:main}
+    image: ${BRIDGE_IMAGE:?Specify the approved bridge image digest}
     restart: unless-stopped
     init: true
     depends_on:

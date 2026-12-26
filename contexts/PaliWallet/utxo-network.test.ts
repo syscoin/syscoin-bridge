@@ -1,5 +1,6 @@
 import { describe, expect, it, jest } from "@jest/globals";
 import {
+  assertSelectedPaymentAccount,
   clearUtxoSelectionBeforeAccountChange,
   connectPaliUtxoAccount,
   discoverPaliUtxoAccount,
@@ -8,8 +9,30 @@ import {
   readPaliBitcoinBasedState,
   switchToSyscoinThenChangeAccount,
 } from "./utxo-network";
+import { utils as syscoinUtils } from "syscoinjs-lib";
 
 describe("Pali Syscoin UTXO network handling", () => {
+  it("rechecks both wallet fields for the saved payment address immediately before signing", async () => {
+    const payment = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 1), 2, "tsys");
+    const other = syscoinUtils.bitcoinjs.address.toBech32(Buffer.alloc(32, 2), 2, "tsys");
+    const readAccount = jest.fn(async () => ({ address: payment, xpub: payment }));
+    await assertSelectedPaymentAccount("xpub", readAccount);
+    expect(readAccount).not.toHaveBeenCalled();
+    await expect(assertSelectedPaymentAccount(payment, readAccount)).resolves.toBeUndefined();
+    for (const selected of [{ address: other, xpub: payment }, { address: payment, xpub: other }, null]) {
+      await expect(assertSelectedPaymentAccount(payment, async () => selected)).rejects.toThrow("before signing");
+    }
+  });
+  it("binds the redacted HD receive capability to its commitment and exact account", async () => {
+    const paymentCommitment = "40".repeat(32);
+    const address = syscoinUtils.paymentAddressFromCommitment(paymentCommitment, syscoinUtils.syscoinNetworks.mainnet);
+    const account = { address, paymentFundingAddress: address, paymentCommitment, paymentSignatureSuite: "shrincs-sha256-v1" };
+    await expect(assertSelectedPaymentAccount(address, async () => account)).resolves.toBeUndefined();
+    for (const override of [{ xpub: address }, { paymentCommitment: "11".repeat(32) }, { paymentSignatureSuite: undefined },
+      { isLedgerWallet: true }, { supportsPartialPsbt: true }, { paymentFundingAddress: "other" }]) {
+      await expect(assertSelectedPaymentAccount(address, async () => ({ ...account, ...override }))).rejects.toThrow("before signing");
+    }
+  });
   it("clears the bridge selection before opening the account picker", async () => {
     const calls: string[] = [];
     const setUtxo = jest.fn(() => calls.push("clear"));

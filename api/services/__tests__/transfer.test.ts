@@ -2,12 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 
 const TransferModelMock = {
   create: jest.fn<any>(),
+  find: jest.fn<any>(),
   findOne: jest.fn<any>(),
   findOneAndUpdate: jest.fn<any>(),
 };
 const mockAssertTransferCompleted = jest.fn<any>();
 const mockCanonicalizeTransferProgress = jest.fn<any>();
 const mockVerifiedTransferProgressStatus = jest.fn<any>();
+const mockPendingReturnFinality = jest.fn<any>();
+
+jest.mock("utils/core-chainlock", () => ({
+  ...jest.requireActual<typeof import("utils/core-chainlock")>("utils/core-chainlock"),
+  pendingReturnFinality: mockPendingReturnFinality,
+}));
 
 jest.mock("../transfer-completion", () => ({
   assertTransferCompleted: mockAssertTransferCompleted,
@@ -33,6 +40,7 @@ import { ecsign, hashPersonalMessage, privateToAddress, toRpcSig } from "ethereu
 import {
   COMMON_STATUS,
   ETH_TO_SYS_TRANSFER_STATUS,
+  SYS_TO_ETH_TRANSFER_STATUS,
   ITransfer,
 } from "@contexts/Transfer/types";
 import {
@@ -41,9 +49,10 @@ import {
   TransferWriteUnauthorizedError,
   TransferWriteConflictError,
 } from "../transfer";
-import { TransferValidationError } from "../transfer-validation";
+import { ReturnFinalityPending, TransferValidationError } from "../transfer-validation";
 import type { TransferHistoryEvidence } from "../transfer-progress";
 import { issueTransferCreationAuthorization } from "utils/api/transfer-creation-authorization";
+import bridgeStatus from "./fixtures/blockbook-bridge-status.json";
 
 const originalSecret = process.env.SECRET_COOKIE_PASSWORD;
 const origin = "https://bridge.example";
@@ -78,6 +87,7 @@ const findExisting = (value: unknown) => {
 describe("TransferService write capabilities", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPendingReturnFinality.mockImplementation(async (rows: ITransfer[]) => rows.map(() => false));
     process.env.IS_TESTNET = "false";
     mockAssertTransferCompleted.mockResolvedValue(undefined);
     mockCanonicalizeTransferProgress.mockImplementation(async (value: ITransfer) => value);
@@ -86,6 +96,7 @@ describe("TransferService write capabilities", () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     if (originalSecret === undefined) delete process.env.SECRET_COOKIE_PASSWORD;
     else process.env.SECRET_COOKIE_PASSWORD = originalSecret;
   });
@@ -153,6 +164,41 @@ describe("TransferService write capabilities", () => {
     expect(await new TransferService().getTransfer(transfer.id)).not.toHaveProperty("payoutTransactionHash");
   });
 
+  it("projects an older completed return as read-only pending until Core finality is verified", async () => {
+    findExisting({ ...transfer, status: COMMON_STATUS.COMPLETED, historyEvidence,
+      writeTokenHash: createHash("sha256").update("owner-token").digest("hex") });
+    mockPendingReturnFinality.mockResolvedValueOnce([true]);
+    await expect(new TransferService().getTransfer(transfer.id, "owner-token")).resolves.toMatchObject({
+      status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true, viewOnly: true,
+    });
+    expect(TransferModelMock.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("checks Core finality for the extra history row used to detect another page", async () => {
+    const rows = Array.from({ length: 51 }, (_, index) => ({
+      ...transfer, id: `return-${index}`, historyEvidence,
+      status: COMMON_STATUS.COMPLETED,
+    }));
+    const query: any = {};
+    for (const method of ["select", "sort", "skip", "limit"]) {
+      query[method] = jest.fn<any>().mockReturnValue(query);
+    }
+    query.maxTimeMS = jest.fn<any>().mockResolvedValue(rows);
+    TransferModelMock.find.mockReturnValue(query);
+    mockPendingReturnFinality.mockImplementation(async (checked: ITransfer[]) =>
+      checked.map((item) => item.id === rows[50].id));
+
+    const result = await new TransferService().getAll({ utxoAddress: transfer.utxoAddress });
+    expect(result).toHaveLength(51);
+    expect(result[50]).toMatchObject({
+      id: rows[50].id, status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true, viewOnly: true,
+    });
+    expect(mockPendingReturnFinality.mock.calls.flatMap(([checked]) =>
+      (checked as ITransfer[]).map((item) => item.id))).toEqual(rows.map((row) => row.id));
+    expect(mockPendingReturnFinality.mock.calls.map(([checked]) =>
+      (checked as ITransfer[]).length)).toEqual([50, 1]);
+  });
+
   it("allows payout polling only for the eligible stage of a verified Syscoin burn", async () => {
     const service = new TransferService();
     const pending = { ...transfer, type: "sys-to-nevm", status: "error", progressStatus: "submit-proofs",
@@ -203,9 +249,9 @@ describe("TransferService write capabilities", () => {
           writeTokenHash: expect.anything(),
         }),
       }),
-      { new: true }
+      { returnDocument: "after" }
     );
-    expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(transfer, { ...transfer, historyPublic: false }, expect.any(Function));
+    expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(transfer, { ...transfer, historyPublic: false }, expect.any(Function), expect.any(Function), expect.any(Function));
   });
 
   it("returns a transfer only when its capability matches", async () => {
@@ -257,10 +303,11 @@ describe("TransferService write capabilities", () => {
 
   it("binds an authorized new record to the signed capability and forces V2", async () => {
     findExisting(null);
+    jest.spyOn(global, "fetch").mockResolvedValue(Response.json(bridgeStatus));
     TransferModelMock.create.mockImplementation(async (value: any) => value);
     process.env.SECRET_COOKIE_PASSWORD = "transfer-creation-test-secret-at-least-32-characters";
     const candidate: ITransfer = {
-      ...transfer,
+      ...transfer, type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS,
       nevmAddress: `0x${privateToAddress(testKey).toString("hex")}`,
       version: "v1",
     };
@@ -289,7 +336,9 @@ describe("TransferService write capabilities", () => {
   it("rejects new records with a token but no wallet authorization", async () => {
     findExisting(null);
     const charge = jest.fn(async () => undefined);
-    await expect(new TransferService().upsertTransfer(transfer, creationToken, {
+    await expect(new TransferService().upsertTransfer({
+      ...transfer, type: "sys-to-nevm", status: SYS_TO_ETH_TRANSFER_STATUS.BURN_SYS,
+    }, creationToken, {
       origin, authorization: undefined, charge,
     })).rejects.toBeInstanceOf(TransferWriteUnauthorizedError);
     expect(charge).not.toHaveBeenCalled();
@@ -324,6 +373,32 @@ describe("TransferService write capabilities", () => {
     await expect(new TransferService().upsertTransfer(completed, writeToken)).rejects.toBe(error);
     expect(mockAssertTransferCompleted).toHaveBeenCalledWith(completed);
     expect(TransferModelMock.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("waits on the original return IDs and saves one confirmation after both lock", async () => {
+    const writeToken = "owner-token";
+    const mint = "a".repeat(64), payout = "b".repeat(64);
+    const submitted = { ...transfer, status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX, logs: [
+      { status: ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX, date: 1, payload: { message: "mint", data: { tx: mint } } },
+      { status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX, date: 2, payload: { message: "burn", data: { tx: payout } } },
+    ] };
+    findExisting({ ...submitted, writeTokenHash: createHash("sha256").update(writeToken).digest("hex") });
+    const completed = { ...submitted, status: COMMON_STATUS.COMPLETED, logs: [...submitted.logs,
+      { status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX, date: 3, payload: { message: "confirmed", data: { txid: payout } } },
+    ] };
+    const service = new TransferService();
+    mockAssertTransferCompleted.mockRejectedValueOnce(new ReturnFinalityPending());
+    await expect(service.upsertTransfer(completed, writeToken)).resolves.toMatchObject({ transfer: {
+      status: COMMON_STATUS.FINALIZING, utxoFinalityPending: true, viewOnly: true, logs: submitted.logs,
+    } });
+    expect(TransferModelMock.findOneAndUpdate).not.toHaveBeenCalled();
+    mockPendingReturnFinality.mockResolvedValueOnce([true]);
+    await expect(service.getTransfer(transfer.id, writeToken)).resolves.toMatchObject({ utxoFinalityPending: true });
+    await expect(service.getTransfer(transfer.id, writeToken)).resolves.toMatchObject({ ...submitted, viewOnly: false });
+    TransferModelMock.findOneAndUpdate.mockResolvedValue(completed);
+    await expect(service.upsertTransfer(completed, writeToken)).resolves.toMatchObject({ transfer: completed });
+    expect(mockAssertTransferCompleted).toHaveBeenCalledTimes(2);
+    expect(TransferModelMock.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
   it("revalidates completion on retries instead of trusting stored status", async () => {
@@ -373,8 +448,29 @@ describe("TransferService write capabilities", () => {
     });
     expect(TransferModelMock.findOneAndUpdate).toHaveBeenCalledWith(
       { id: transfer.id, writeTokenHash, __v: 3 },
-      { $set: expect.objectContaining({ logs: canonical.logs, historyEvidence }), $inc: { __v: 1 } }, { new: true }
+      { $set: expect.objectContaining({ logs: canonical.logs, historyEvidence }), $inc: { __v: 1 } }, { returnDocument: "after" }
     );
+  });
+
+  it("persists only the chain-verified outbound burn bytes with the same versioned update as the submission log", async () => {
+    const token = "test-account-capability", writeTokenHash = createHash("sha256").update(token).digest("hex");
+    const outbound: ITransfer = { ...transfer, type: "sys-to-nevm", status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX };
+    findExisting({ ...outbound, writeTokenHash, __v: 2 });
+    const pending: ITransfer = { ...outbound, status: ETH_TO_SYS_TRANSFER_STATUS.CONFIRM_BURN_SYSX };
+    const canonical = { ...pending, logs: [{date: 2, status: ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX,
+      payload: {message: "Burn SYSX", data: {tx: "ab".repeat(32)}}}] };
+    mockCanonicalizeTransferProgress.mockImplementationOnce(async (_input: ITransfer, _prior: ITransfer, _history: unknown, acceptRaw: (hex: string) => void) => {
+      acceptRaw("aabb");
+      return canonical;
+    });
+    TransferModelMock.findOneAndUpdate.mockResolvedValueOnce({ ...canonical, pendingOutboundBurnRaw: "aabb" });
+    const result = await new TransferService().upsertTransfer({ ...pending, pendingOutboundBurnRaw: "untrusted" } as ITransfer, token);
+    expect(TransferModelMock.findOneAndUpdate).toHaveBeenCalledWith(
+      {id: transfer.id, writeTokenHash, __v: 2},
+      expect.objectContaining({$set: expect.objectContaining({logs: canonical.logs, pendingOutboundBurnRaw: "aabb"})}),
+      {returnDocument: "after"}
+    );
+    expect(result.transfer).not.toHaveProperty("pendingOutboundBurnRaw");
   });
 
   it("retains a proven account match when its unchanged source is reverified without an xpub result", async () => {
@@ -398,7 +494,7 @@ describe("TransferService write capabilities", () => {
     expect(TransferModelMock.findOneAndUpdate).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ $set: expect.objectContaining({ historyEvidence: previousEvidence }) }),
-      { new: true }
+      { returnDocument: "after" }
     );
   });
 
@@ -420,7 +516,7 @@ describe("TransferService write capabilities", () => {
     const result = await new TransferService().upsertTransfer(errorTransfer, writeToken);
 
     expect(mockCanonicalizeTransferProgress).toHaveBeenCalledWith(errorTransfer,
-      { ...transfer, status: priorStatus, historyPublic: false }, expect.any(Function));
+      { ...transfer, status: priorStatus, historyPublic: false }, expect.any(Function), expect.any(Function), expect.any(Function));
     const update = TransferModelMock.findOneAndUpdate.mock.calls[0][1] as { $set: { progressStatus: unknown } };
     expect(update.$set.progressStatus).toBe(priorStatus);
     expect(result.transfer).not.toHaveProperty("progressStatus");

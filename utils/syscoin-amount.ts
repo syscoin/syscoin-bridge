@@ -33,6 +33,24 @@ const parseSyscoinBaseUnits = (amount: string): bigint => {
   return BigInt(`${match[1]}${fraction.padEnd(SYSCOIN_DECIMALS, "0")}`);
 };
 
+const historyAmount = (value: unknown): bigint | undefined => {
+  if (typeof value !== "string") return undefined;
+  try {
+    return parseSyscoinBaseUnits(value);
+  } catch {
+    return undefined;
+  }
+};
+
+export const compareSyscoinAmounts = (left: unknown, right: unknown): number => {
+  const a = historyAmount(left);
+  const b = historyAmount(right);
+  if (a === b) return 0;
+  if (a === undefined) return 1;
+  if (b === undefined) return -1;
+  return a < b ? -1 : 1;
+};
+
 export const getTransferableSyscoinBaseUnits = ({
   balanceBaseUnits,
   balanceDecimals,

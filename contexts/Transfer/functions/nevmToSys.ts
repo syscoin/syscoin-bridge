@@ -1,6 +1,5 @@
+import { LEGACY_MINT_CLOSED } from "utils/bridge-payment";
 import { Dispatch } from "react";
-import Web3 from "web3";
-import { Contract } from "web3-eth-contract";
 import { TransactionReceipt } from "web3-core";
 import { SYSX_ASSET_GUID } from "../constants";
 import { addLog, TransferActions } from "../store/actions";
@@ -8,68 +7,11 @@ import { COMMON_STATUS, ETH_TO_SYS_TRANSFER_STATUS, ITransfer } from "../types";
 import { syscoin, utils } from "syscoinjs-lib";
 import { SendUtxoTransaction } from "@contexts/ConnectedWallet/Provider";
 import burnSysx from "./burnSysx";
-import { exportPsbtWithPrevouts } from "utils/psbt-prevouts";
-import { toWei } from "web3-utils";
+import { assertMatchingPaymentAddress } from "utils/utxo-account";
 import { captureException } from "@sentry/nextjs";
-import { useErc20ManagerContract } from "components/Bridge/hooks/useErc20ManagerContract";
 
 const ERROR_MESSAGE_EVM_ONLY =
   "Method only available when connected on EVM chains";
-
-const freezeAndBurn = (
-  contract: Contract,
-  transfer: ITransfer,
-  dispatch: Dispatch<TransferActions>
-) => {
-  const amount = toWei(transfer.amount.toString(), "ether");
-
-  return new Promise((resolve, reject) => {
-    contract.methods
-      .freezeBurnERC20(amount, SYSX_ASSET_GUID, transfer.utxoAddress)
-      .send({
-        from: transfer.nevmAddress,
-        gas: 400000,
-        value: amount,
-      })
-      .once("transactionHash", (result: string | any) => {
-        // Handle both string hash and transaction object formats
-        let hash: string | undefined;
-        
-        if (typeof result === "string") {
-          hash = result;
-        } else if (result && typeof result === "object") {
-          // Extract hash from transaction object
-          hash = result.hash;
-        }
-        
-        if (!hash) {
-          dispatch(
-            addLog(COMMON_STATUS.ERROR, "Freeze and Burn error - no hash", {
-              error: result,
-            })
-          );
-          reject("Failed to freeze and burn - no transaction hash received");
-        } else {
-          dispatch(
-            addLog(
-              ETH_TO_SYS_TRANSFER_STATUS.FREEZE_BURN_SYS,
-              "Freeze and Burn SYS",
-              hash
-            )
-          );
-          resolve(hash);
-        }
-      })
-      .on("error", (error: { message: string }) => {
-        dispatch(
-          addLog(COMMON_STATUS.ERROR, "Freeze and Burn error", {
-            error,
-          })
-        );
-        reject(error.message);
-      });
-  });
-};
 
 const confirmFreezeAndBurnSys = async (
   transfer: ITransfer,
@@ -120,71 +62,6 @@ const confirmFreezeAndBurnSys = async (
   }
 };
 
-const mintSysx = async (
-  transfer: ITransfer,
-  syscoinInstance: syscoin,
-  dispatch: Dispatch<TransferActions>,
-  sendUtxoTransaction: SendUtxoTransaction
-) => {
-  const freezeBurnConfirmationLog = transfer.logs.find(
-    (log) => log.status === "confirm-freeze-burn-sys"
-  );
-  if (!freezeBurnConfirmationLog) {
-    return;
-  }
-  const receipt = freezeBurnConfirmationLog.payload.data as TransactionReceipt;
-
-  const feeRate = new utils.BN(10);
-  const txOpts = { rbf: true };
-  // web3 URL + ID and nevm burn txid
-  const assetOpts = {
-    web3url: process.env.NEXT_PUBLIC_NEVM_RPC_URL || "https://rpc.syscoin.org",
-    ethtxid: receipt.transactionHash,
-  };
-  // will be auto filled based on ethtxid eth-proof
-  const assetMap = null;
-  console.log("assetAllocationMint", {
-    assetOpts,
-    txOpts,
-    assetMap,
-    utxoAddress: transfer.utxoAddress,
-    feeRate,
-    xpub: transfer.utxoXpub,
-  });
-  const res = await syscoinInstance.assetAllocationMint(
-    assetOpts,
-    txOpts,
-    assetMap,
-    transfer.utxoAddress,
-    feeRate,
-    transfer.utxoXpub
-  );
-  if (!res) {
-    dispatch(
-      addLog(
-        ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX,
-        "Unable to mint SYSX: insufficient SYS for fees",
-        res
-      )
-    );
-    return Promise.reject(
-      new Error("Unable to mint SYSX: insufficient SYS for fees")
-    );
-  }
-  console.log("assetAllocationMint received", {
-    res,
-  });
-  const transaction = await exportPsbtWithPrevouts(res.psbt, res.assets);
-  const mintSysxTransactionReceipt = await sendUtxoTransaction(transaction);
-  dispatch(
-    addLog(
-      ETH_TO_SYS_TRANSFER_STATUS.MINT_SYSX,
-      "Mint SYSX",
-      mintSysxTransactionReceipt
-    )
-  );
-};
-
 const burnSysxToSys = async (
   transfer: ITransfer,
   syscoinInstance: syscoin,
@@ -215,7 +92,7 @@ const burnSysxToSys = async (
     return Promise.reject(new Error("Unable to burn SYSX"));
   }
 
-  const burnSysxTransactionReceipt = await sendUtxoTransaction(transaction);
+  const burnSysxTransactionReceipt = await sendUtxoTransaction(transaction, transfer.utxoXpub);
   dispatch(
     addLog(
       ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX,
@@ -227,7 +104,6 @@ const burnSysxToSys = async (
 
 const runWithNevmToSysStateMachine = async (
   transfer: ITransfer,
-  web3: Web3,
   syscoinInstance: syscoin,
   sendUtxoTransaction: SendUtxoTransaction,
   dispatch: Dispatch<TransferActions>,
@@ -237,18 +113,17 @@ const runWithNevmToSysStateMachine = async (
     duration?: number,
     confirmations?: number
   ) => Promise<utils.BlockbookTransactionBTC | TransactionReceipt>,
-  erc20Manager: ReturnType<typeof useErc20ManagerContract>,
   switchToUtxo?: () => Promise<string>
 ) => {
+  assertMatchingPaymentAddress(transfer.utxoXpub, transfer.utxoAddress);
   switch (transfer.status) {
-    case "freeze-burn-sys": {
-      return freezeAndBurn(erc20Manager, transfer, dispatch);
-    }
+    case "freeze-burn-sys":
+      throw new Error("Legacy deposits are closed. Recover an existing deposit with its transaction hash.");
     case "confirm-freeze-burn-sys": {
       return confirmFreezeAndBurnSys(transfer, confirmTransaction, dispatch);
     }
     case "mint-sysx": {
-      return mintSysx(transfer, syscoinInstance, dispatch, sendUtxoTransaction);
+      throw new Error(transfer.paymentCommitment ? "Use the Frame bridge to mint a P2MR deposit." : LEGACY_MINT_CLOSED);
     }
 
     case "confirm-mint-sysx": {

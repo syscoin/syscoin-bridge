@@ -1,4 +1,4 @@
-import mongoose, { type FilterQuery, Types } from "mongoose";
+import mongoose, { type QueryFilter, Types } from "mongoose";
 import type { Transfer } from "models/transfer";
 
 const DEFAULT_LIMIT = 25;
@@ -46,7 +46,7 @@ const parseOptions = (args: string[]): BackfillOptions => {
 
 const withoutEvidence = { historyEvidence: { $exists: false } };
 
-const candidates = (after?: Types.ObjectId): FilterQuery<Transfer> => ({
+const candidates = (after?: Types.ObjectId): QueryFilter<Transfer> => ({
   ...withoutEvidence,
   ...(after ? { _id: { $gt: after } } : {}),
   $or: [

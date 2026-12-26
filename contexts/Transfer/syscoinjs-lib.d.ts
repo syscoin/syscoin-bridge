@@ -30,6 +30,7 @@ declare module "syscoinjs-lib" {
   class syscoin {
     constructor(p1, blockbookAPIURL: string, network: Network): syscoin;
     readonly blockbookURL: string;
+    readonly network: Network;
     createTransaction(
       txOpts,
       changeAddress,
@@ -47,6 +48,7 @@ declare module "syscoinjs-lib" {
       sysChangeAddress,
       feeRate,
       sysFromXpubOrAddress,
+      utxos?,
       redeemOrWitnessScript?
     ): Promise<{ psbt; assets }>;
     assetAllocationBurn(
@@ -70,6 +72,14 @@ declare module "syscoinjs-lib" {
     ): Promise<{ psbt; assets }>;
   }
   declare module utils {
+    export function buildFrameEthProof(options: object): Promise<unknown>;
+    export function decodeFrameTransaction(raw: string): {
+      hash: string; chainId: bigint; sender: string; nonce: bigint; maxFee: bigint; tip: bigint;
+      frames: {mode: number; flags: number; target: string | null; executionGas: bigint; stateGas: bigint; value: bigint; data: string}[];
+    };
+    export function validateFrameReceipts(transaction: unknown, outcomes: unknown): boolean;
+    export function shrincsPaymentSuiteActive(network: Network, status: object): boolean;
+    export function paymentAddressFromCommitment(commitment: string, network: Network): string;
     export const BN: any;
     export const bitcoinjs: any;
     export function exportPsbtToJson(psbt: Psbt, assets): UTXOTransaction;
@@ -93,13 +103,19 @@ declare module "syscoinjs-lib" {
       fees: string;
       hex: string;
     }
+    export function sanitizeBlockbookUTXOs(
+      account: string, coins: object[], network: Network, options: object,
+      assets: Map<string, object>, excludeZeroConf: boolean
+    ): object;
+    export function fetchBackendUTXOS(backendURL: string, addressOrXpub: string): Promise<unknown>;
     export function fetchBackendSPVProof(
       blockbookAPIURL: string,
       txId: string
     ): Promise<any>;
     export function fetchBackendRawTx(
       backendUrl: string,
-      txid: string
+      txid: string,
+      transport?: { fetch: typeof globalThis.fetch; signal: AbortSignal }
     ): Promise<BlockbookTransactionBTC & { tokenType: string }>;
 
     export const syscoinNetworks: {

@@ -5,6 +5,15 @@ const WRITE_TOKEN_STORAGE_PREFIX = "transfer-write-token-";
 
 type StorageReader = Pick<Storage, "getItem" | "key" | "length">;
 
+export function readBrowserTransfers(browser: { readonly localStorage: StorageReader }): ITransfer[] {
+  try {
+    return readStoredTransfers(browser.localStorage);
+  } catch {
+    // The browser can deny the getter or a later read. Keep remote history available.
+    return [];
+  }
+}
+
 export const readStoredTransfers = (storage: StorageReader): ITransfer[] => {
   const transfers: ITransfer[] = [];
 

@@ -1,3 +1,4 @@
+import { useConstants } from "@contexts/useConstants";
 import { Box, Container, Grid, Typography, Link } from "@mui/material";
 
 import type { NextPage } from "next";
@@ -16,6 +17,7 @@ import PaliV2Bridge from "components/Home/PaliV2Bridge";
 
 const Home: NextPage = () => {
   const { isInstalled, version, isEVMInjected } = usePaliWalletV2();
+  const { constants } = useConstants();
 
   const isPaliVersion2 =
     isInstalled && version && version === "v2" && isEVMInjected;
@@ -59,8 +61,18 @@ const Home: NextPage = () => {
                 <Typography variant="h6" sx={{ mb: 4 }}>
                   Move SYS between Syscoin UTXO and Syscoin NEVM.
                 </Typography>
-                {isPaliVersion2 ? <PaliV2Bridge /> : <PaliAndMetamaskBridge />}
-                {isPaliVersion2 && <BridgeMetamaskNevmInstructions />}
+                {constants?.frameDepositsOnly ? (
+                  <>
+                    <Typography variant="body2" sx={{ mb: 2 }}>
+                      Connect Pali in the next step. Use a single-owner NEVM Frame account and a Syscoin P2MR payment account.
+                      Keep SYS on both networks for fees.
+                    </Typography>
+                    <PaliV2Bridge frame />
+                  </>
+                ) : constants && <>
+                  {isPaliVersion2 ? <PaliV2Bridge /> : <PaliAndMetamaskBridge />}
+                  {isPaliVersion2 && <BridgeMetamaskNevmInstructions />}
+                </>}
               </Grid>
             </Grid>
           </Grid>

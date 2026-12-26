@@ -1,6 +1,6 @@
-# Pull the latest patched Node 26 base and reject older cached runtimes.
-FROM node:26-alpine AS base
-RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 26 || minor < 12 || (minor === 12 && patch < 1)) throw new Error("Node.js >=26.12.1 <27 is required");'
+# Build and run on the same patched Node 26 release.
+FROM node:26.15.1-alpine AS base
+RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 26 || minor < 15 || (minor === 15 && patch < 1)) throw new Error("Node.js >=26.15.1 <27 is required");'
 
 # Node 26 images no longer bundle Yarn; keep it out of the production image.
 FROM base AS build-base

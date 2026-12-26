@@ -23,7 +23,7 @@ describe("hash-only recovery API", () => {
     expect(recover).toHaveBeenCalledWith("transfer-1", hash, ["scoped-token"]);
     expect(res.status).toHaveBeenCalledWith(200);
   });
-  it.each([{ txHash: hash, rpcUrl: "https://attacker.invalid" }, { txHash: hash, receipt: {} }, { txHash: hash, clearAll: true }, { txHash: [] }])("rejects extra or nonscalar input before DB/service", async (body) => {
+  it.each([{ txHash: hash, rpcUrl: "https://attacker.invalid" }, { txHash: hash, receipt: {} }, { txHash: hash, clearAll: true }, { txHash: [] }, { txHash: hash, freezeLogIndex: 0 }])("rejects extra or nonscalar input before DB/service", async (body) => {
     const res = response(); await handler({ method: "POST", query: { id: "transfer-1" }, body } as any, res as any);
     expect(res.status).toHaveBeenCalledWith(400); expect(connect).not.toHaveBeenCalled(); expect(recover).not.toHaveBeenCalled();
   });

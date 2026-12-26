@@ -73,6 +73,8 @@ export interface ITransfer {
   createdAt: number;
   updatedAt?: number;
   utxoAddress?: string;
+  paymentCommitment?: string;
+  /** Pali funding identifier: an HD extended public key or this transfer's P2MR payment address. */
   utxoXpub?: string;
   nevmAddress?: string;
   version: "v1" | "v2";
@@ -81,12 +83,19 @@ export interface ITransfer {
   utxoAssetType?: "sys" | "sysx";
   /** Computed response-only recovery availability; never accepted as write authority. */
   freezeRecoveryAllowed?: boolean;
+  /** An authorized wallet request may have submitted this transfer's NEVM freeze. */
+  freezeAttemptPending?: boolean;
+  /** Private, unverified wallet submission hint. Never establishes transfer progress. */
+  freezeSubmittedHash?: string;
   /** Capability of the current detail request. */
   viewOnly?: boolean;
+  previousDeployment?: boolean;
   /** Computed from verified source-chain evidence. */
   historyPublic?: boolean;
   /** The backend can find an NEVM payout for this verified source burn. */
   payoutLookupAvailable?: boolean;
   /** Receipt of the server-verified NEVM payout, including a replacement relay. */
   payoutTransactionHash?: string;
+  /** Read-only projection while a return awaits Core ChainLock finality. */
+  utxoFinalityPending?: boolean;
 }

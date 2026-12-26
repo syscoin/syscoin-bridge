@@ -1,20 +1,27 @@
+import { assertPaliFrameAccount } from "./frame-account";
 import { ERC20_MANAGER_CONTRACT_ADDRESS, RELAY_CONTRACT_ADDRESS } from "@constants";
 import { SYSX_ASSET_GUID } from "@contexts/Transfer/constants";
 import { ITransfer } from "@contexts/Transfer/types";
 import { utils as syscoinUtils } from "syscoinjs-lib";
 import web3 from "utils/get-web3";
+import { getLiveUtxoTransaction } from "utils/live-utxo-transaction";
+import { getCoreChainLocks } from "utils/core-chainlock";
 import { toSyscoinBaseUnits } from "utils/syscoin-amount";
 import { getNevmPayoutFinality } from "utils/nevm-payout-finality";
 import { isSysxPayoutLog } from "utils/sysx-payout-log";
 import { decodeRelaySourceBurn } from "utils/relay-source-burn";
 import { MAINNET_BLOCKBOOK_URL, resolveUtxoBlockbookUrl } from "utils/syscoin-urls";
-import { assertFreezeBurnMatchesTransfer } from "./sponsor-utxo-eligibility";
-import { TransferValidationError, transferVerificationError } from "./transfer-validation";
+import { isP2mrPaymentAddress } from "utils/utxo-account";
+import { assertMintTransactionHash, MintTransactionProof } from "./mint-transaction-proof";
+import { assertFreezeBurnMatchesTransfer, getConfirmedFreezeReceipt } from "./sponsor-utxo-eligibility";
+import { configuredFramePins } from "utils/frame-mode";
+import { assertFrameNetwork, assertFramePlacement, framePayoutLog, frameRelayCall } from "utils/frame-receipt";
+import { ReturnFinalityPending, TransferValidationError, transferVerificationError } from "./transfer-validation";
 
 // The Syscoin decoder is the same dependency used internally by syscoinjs-lib.
 const { bufferUtils } = require("syscointx-js") as {
   bufferUtils: {
-    deserializeMintSyscoin: (payload: Buffer) => { blockhash: Buffer; txpath: Buffer };
+    deserializeMintSyscoin: (payload: Buffer) => MintTransactionProof & { blockhash: Buffer; txpath: Buffer };
   };
 };
 
@@ -75,25 +82,30 @@ const derivedAddresses = (account?: UtxoAccount) => new Set(
   (account?.tokens ?? []).filter((token) => token.type === "XPUBAddress").map((token) => token.name)
 );
 
-export const getDerivedUtxoAddresses = async (xpub: string) =>
-  derivedAddresses(await fetchBackendAccount(blockbookUrl(), xpub, "details=tokens&tokens=used", true));
+export const getDerivedUtxoAddresses = async (account: string) =>
+  isP2mrPaymentAddress(account) ? new Set([account]) :
+    derivedAddresses(await fetchBackendAccount(blockbookUrl(), account, "details=tokens&tokens=used", true));
 
-export const getHistoryUtxoAddresses = async (xpub: string, tokens: "used" | "derived") => {
+export const getHistoryUtxoAddresses = async (account: string, tokens: "used" | "derived") => {
+  if (isP2mrPaymentAddress(account)) return new Set([account]);
   const response = await fetch(
-    `${blockbookUrl()}/api/v2/xpub/${encodeURIComponent(xpub)}?details=tokens&tokens=${tokens}`,
+    `${blockbookUrl()}/api/v2/xpub/${encodeURIComponent(account)}?details=tokens&tokens=${tokens}`,
     { signal: AbortSignal.timeout(2_000) }
   );
   return derivedAddresses(response.ok ? await response.json() as UtxoAccount : undefined);
 };
 
 const fetchUtxoTransaction = async (hash: string, tokenType: string) => {
-  const tx = await syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as UtxoTransaction;
+  const [tx, live] = await Promise.all([
+    syscoinUtils.fetchBackendRawTx(blockbookUrl(), hash) as unknown as Promise<UtxoTransaction>,
+    getLiveUtxoTransaction(blockbookUrl(), hash, AbortSignal.timeout(5_000)),
+  ]);
   requireEvidence(
-    tx && tx.txid?.toLowerCase() === hash && tx.confirmations >= 1 &&
+    live && live.confirmations >= 1 && tx && tx.txid?.toLowerCase() === hash &&
       tx.tokenType === tokenType && Array.isArray(tx.vin) && Array.isArray(tx.vout),
     "Transfer transaction is not confirmed on Syscoin"
   );
-  return tx;
+  return { ...tx, confirmations: live!.confirmations, hex: live!.hex };
 };
 
 const isSysx = (entry: UtxoEntry, amount?: string) =>
@@ -105,6 +117,12 @@ export const assertAccountInputs = async (
   message = "Source transaction does not match the transfer account",
   lookupAccount: AccountAddressLookup = getDerivedUtxoAddresses
 ) => {
+  if (isP2mrPaymentAddress(transfer.utxoXpub)) {
+    requireEvidence(transfer.utxoXpub === transfer.utxoAddress && inputs.length > 0 &&
+      inputs.every((input) => input.addresses?.length === 1 && input.addresses[0] === transfer.utxoAddress),
+    message);
+    return;
+  }
   const addresses = new Set([transfer.utxoAddress]);
   const matches = () => inputs.length > 0 && inputs.every((input) =>
     input.addresses?.some((address) => addresses.has(address))
@@ -140,19 +158,46 @@ export const successfulRelayReceipt = (
 ) => Boolean(receipt && successful(receipt.status) && receipt.blockNumber != null &&
   sameAddress(receipt.to, RELAY_CONTRACT_ADDRESS) && sameAddress(receipt.transactionHash, hash));
 
+// A restored confirmation can precede the submission. It must agree with
+// the saved transaction, but cannot authorize a relay by itself.
+export const submittedBurnHash = (transfer: ITransfer): string => {
+  const hash = transactionHash(transfer, "burn-sysx", "tx");
+  for (const log of transfer.logs) {
+    if (log.status !== "burn-sysx") continue;
+    const { tx, txid } = log.payload.data;
+    requireEvidence([tx, txid].every(value => value === undefined ||
+      (typeof value === "string" && value.toLowerCase() === hash)), "Conflicting burn-sysx transactions");
+  }
+  return hash;
+};
+
 const assertSysToNevmCompleted = async (transfer: ITransfer, amount: string, observedHash?: string) => {
   const hash = observedHash ?? transactionHash(transfer, "submit-proofs", "hash");
-  const burnHash = transactionHash(transfer, "burn-sysx", "tx");
+  const burnHash = submittedBurnHash(transfer);
   const [receipt, transaction, burn] = await Promise.all([
     web3.eth.getTransactionReceipt(hash),
     web3.eth.getTransaction(hash),
     fetchUtxoTransaction(burnHash, "SPTAssetAllocationBurnToNEVM"),
   ]);
-  requireEvidence(successfulRelayReceipt(receipt, hash) && transaction && sameAddress(transaction.to, RELAY_CONTRACT_ADDRESS),
-    "Proof submission is not a successful bridge transaction");
-  requireEvidence(relaySourceBurn(transaction) === burnHash, "Proof submission does not match the source burn");
+  const pins = configuredFramePins();
+  let payoutLog;
+  if (pins) {
+    await assertFrameNetwork(web3.eth, pins);
+    // A third party may have already claimed the exact burn on the recipient's
+    // behalf. Only the user's own submission is bound to their Frame sender.
+    const relay = frameRelayCall(web3.eth.abi, transaction, hash, pins, pins.relay,
+      observedHash ? undefined : transfer.nevmAddress);
+    requireEvidence(relay.burn === burnHash, "Frame relay does not match the source burn");
+    payoutLog = framePayoutLog(web3.eth.abi, relay.call, receipt, pins.vault, transfer.nevmAddress, amount);
+    if (!observedHash) await assertPaliFrameAccount(relay.call, receipt);
+    await assertFramePlacement(web3.eth, receipt);
+  } else {
+    requireEvidence(successfulRelayReceipt(receipt, hash) && transaction && sameAddress(transaction.to, RELAY_CONTRACT_ADDRESS),
+      "Proof submission is not a successful bridge transaction");
+    requireEvidence(relaySourceBurn(transaction) === burnHash, "Proof submission does not match the source burn");
+    payoutLog = receipt.logs.find((log) => payoutMatches(log, transfer.nevmAddress!, amount));
+  }
   await assertAccountSysxInputs(transfer, burn);
-  const payoutLog = receipt.logs.find((log) => payoutMatches(log, transfer.nevmAddress!, amount));
   requireEvidence(payoutLog, "Bridge payout does not match the transfer recipient and amount");
   const finality = await getNevmPayoutFinality(web3.eth, receipt, payoutLog);
   if (finality === "confirming") {
@@ -170,11 +215,14 @@ export const encodedTransactionIndex = (index: number): string => {
 };
 
 const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => {
-  const { transactionHash: freezeHash } = await assertFreezeBurnMatchesTransfer(transfer);
+  // Keep the exact checked Frame receipt. Its aggregate status can be zero
+  // when the deposit succeeded but another independent call failed.
+  const frameReceipt = configuredFramePins() ? await getConfirmedFreezeReceipt(transfer) : undefined;
+  const freezeHash = frameReceipt?.transactionHash ?? (await assertFreezeBurnMatchesTransfer(transfer)).transactionHash;
   const mintHash = transactionHash(transfer, "mint-sysx", "tx");
   const burnHash = transactionHash(transfer, "burn-sysx", "tx");
   const [receipt, mint, burn] = await Promise.all([
-    web3.eth.getTransactionReceipt(freezeHash),
+    frameReceipt ?? web3.eth.getTransactionReceipt(freezeHash),
     fetchUtxoTransaction(mintHash, "SPTAssetAllocationMint"),
     fetchUtxoTransaction(burnHash, "SPTAssetAllocationBurnToSyscoin"),
   ]);
@@ -185,11 +233,12 @@ const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => 
   requireEvidence(mintPayload, "SYSX mint proof is missing");
   const mintProof = bufferUtils.deserializeMintSyscoin(Buffer.from(mintPayload));
   requireEvidence(
-    receipt && successful(receipt.status) && mintProof &&
+    receipt && (frameReceipt || successful(receipt.status)) && mintProof &&
       sameAddress(`0x${mintProof.blockhash.toString("hex")}`, receipt.blockHash) &&
       mintProof.txpath.toString("hex") === encodedTransactionIndex(receipt.transactionIndex),
     "SYSX mint does not prove this freeze-burn transaction"
   );
+  if (transfer.paymentCommitment) assertMintTransactionHash(mintProof, freezeHash);
   const mintedOutputs = mint.vout.filter(
     (output) => isSysx(output, amount) && output.addresses?.includes(transfer.utxoAddress!)
   );
@@ -203,6 +252,15 @@ const assertNevmToSysCompleted = async (transfer: ITransfer, amount: string) => 
   );
   // SYSX is fungible: wallet coin selection can consume older account outputs.
   await assertAccountSysxInputs(transfer, burn);
+  let locks: ReadonlyMap<string, boolean>;
+  try {
+    locks = await getCoreChainLocks([mintHash, burnHash]);
+  } catch {
+    throw new TransferValidationError("Syscoin finality is unavailable; retry without signing again.", 503);
+  }
+  if (!locks.get(mintHash) || !locks.get(burnHash)) {
+    throw new ReturnFinalityPending();
+  }
 };
 
 /** Client logs identify transactions only; completion is checked against the chains. */

@@ -1,3 +1,4 @@
+import { MIN_GAS_AMOUNT } from "@constants";
 import { ITransfer } from "@contexts/Transfer/types";
 import {
   Alert,
@@ -75,14 +76,11 @@ export const ConnectValidateAmountField: React.FC<Props> = ({
             },
             maximum: (value: string) => {
               try {
-                return (
-                  BigInt(toSyscoinBaseUnits(value)) <= maximum ||
-                  `You can transfer up to ${formatSyscoinBaseUnits(
-                    maximumBaseUnits
-                  )} ${
-                    showSysx ? "SYSX" : "SYS"
-                  }`
-                );
+                if (BigInt(toSyscoinBaseUnits(value)) <= maximum) return true;
+                if (transfer.type === "sys-to-nevm" && !showSysx) {
+                  return `Reduce the amount and leave at least ${MIN_GAS_AMOUNT} SYS for fees.`;
+                }
+                return `You can transfer up to ${formatSyscoinBaseUnits(maximumBaseUnits)} ${showSysx ? "SYSX" : "SYS"}`;
               } catch {
                 return true;
               }
@@ -94,9 +92,15 @@ export const ConnectValidateAmountField: React.FC<Props> = ({
         helperText={<>{errors.amount && errors.amount.message}</>}
         sx={{ mb: 2 }}
       />
+      {transfer.type === "sys-to-nevm" && utxoAssetType === "sys" && (
+        <Typography variant="body2" sx={{ mb: 2 }}>
+          This balance check reserves {MIN_GAS_AMOUNT} SYS for fees. Combining many small inputs
+          can cost more. The bridge checks the inputs before asking Pali to sign.
+        </Typography>
+      )}
       {showSysx && (
         <Alert severity="info">
-          <Typography variant="body2">
+          <Typography variant="body2" component="div">
             <Typography variant="subtitle2" sx={{ fontWeight: "bold" }}>
               What is SYSX?
             </Typography>

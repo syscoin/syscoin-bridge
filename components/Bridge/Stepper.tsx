@@ -7,7 +7,7 @@ import {
   SYS_TO_ETH_TRANSFER_STATUS,
 } from "@contexts/Transfer/types";
 
-const NEVMToSYSStepper: React.FC<{ activeStep: number }> = ({ activeStep }) => {
+const NEVMToSYSStepper: React.FC<{ activeStep: number; finalizing: boolean }> = ({ activeStep, finalizing }) => {
   return (
     <Stepper activeStep={activeStep}>
       <Step key="connect-and-validate">
@@ -23,7 +23,7 @@ const NEVMToSYSStepper: React.FC<{ activeStep: number }> = ({ activeStep }) => {
         <StepLabel>Burn SYSX</StepLabel>
       </Step>
       <Step key="Completed">
-        <StepLabel>Complete</StepLabel>
+        <StepLabel>{finalizing ? "Finalizing" : "Complete"}</StepLabel>
       </Step>
     </Stepper>
   );
@@ -70,8 +70,10 @@ const BridgeStepper: React.FC = () => {
     } else if (modifiedStatus === "confirm-burn-sysx") {
       modifiedStatus = ETH_TO_SYS_TRANSFER_STATUS.BURN_SYSX;
     }
+    const finalizing = status === COMMON_STATUS.FINALIZING;
+    if (finalizing) modifiedStatus = COMMON_STATUS.COMPLETED;
     activeStep = nevmToSysSteps.findIndex((step) => step === modifiedStatus);
-    return <NEVMToSYSStepper activeStep={activeStep} />;
+    return <NEVMToSYSStepper activeStep={activeStep} finalizing={finalizing} />;
   }
 
   if (modifiedStatus === "confirm-burn-sys") {

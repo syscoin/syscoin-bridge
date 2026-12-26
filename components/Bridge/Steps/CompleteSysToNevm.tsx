@@ -1,4 +1,5 @@
 import { ITransfer } from "@contexts/Transfer/types";
+import { outboundBurnId } from "utils/transfer-detail";
 import { useConstants } from "@contexts/useConstants";
 import { Alert, Box, Typography, Link } from "@mui/material";
 
@@ -20,9 +21,7 @@ const BridgeCompleteSysToNevm: React.FC<Props> = ({ transfer }) => {
           (log) =>
             log?.status === "burn-sys" && log.payload?.data?.tx !== undefined
         );
-  const burnSysxTx = logs.find(
-    (log) => log?.status === "burn-sysx" && log.payload?.data?.tx !== undefined
-  );
+  const burnSysxTx = outboundBurnId(transfer);
   const submitProofsTx = logs.find(
     (log) =>
       log?.status === "submit-proofs" && log.payload?.data?.hash !== undefined
@@ -52,12 +51,13 @@ const BridgeCompleteSysToNevm: React.FC<Props> = ({ transfer }) => {
 
       <Box sx={{ mb: 2 }}>
         <Typography variant="body2">SYSX burn transaction:</Typography>
-        <Link
-          href={`${SYSCOIN_TX_BLOCKCHAIN_URL}${burnSysxTx?.payload.data.tx}`}
-          target="_blank"
-        >
-          {burnSysxTx?.payload.data.tx}
-        </Link>
+        {burnSysxTx ? (
+          <Link href={`${SYSCOIN_TX_BLOCKCHAIN_URL}${burnSysxTx}`} target="_blank">
+            {burnSysxTx}
+          </Link>
+        ) : (
+          <Typography variant="body2" color="secondary.main">Unavailable</Typography>
+        )}
       </Box>
       <Box>
         <Typography variant="body2">Proof-submission transaction:</Typography>
