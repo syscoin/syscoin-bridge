@@ -1,5 +1,35 @@
 # Pali Wallet Integration Guide
 
+## NEVM Frame account
+
+On 57 and 5700, the bridge accepts the ordinary single-owner profile in
+[Pali 8194f315](https://github.com/syscoin/pali-wallet/blob/8194f315df9a267c0f589e6c69e3622f118f2b83/source/wallet/guardianDeployment.mjs).
+The [profile constants](../api/services/frame-profile.ts) pin the implementation,
+runtime, proxy, CREATE2 creation prefix and factory. Both the signature verifier
+and the settled receipt checks use these pins. A profile change also changes
+the transfer authorization domain. The separate NEVM Guardian deployment
+is outside this policy.
+
+The bridge requests one signed transfer challenge followed by a separate
+transaction approval. It does not request atomic batching. The account and
+chain checks remain independent of the capabilities a wallet advertises.
+
+### Reproduce the offline fixtures
+
+Use Node 26.15.1 with the locked dependencies installed in both repositories.
+Set `PALI` to a clean checkout of the commit above. From the bridge root run
+
+```sh
+fixtures=api/services/__tests__/fixtures
+node "$fixtures/generate-pali-frame-birth.mjs" "$PALI" | cmp - "$fixtures/pali-frame-birth.json"
+yarn test --runInBand --runTestsByPath api/services/__tests__/frame-account.test.ts api/services/__tests__/frame-authorization.test.ts
+```
+
+The fixtures include signed creation and deposit transactions plus a separate
+zero-salt account for ERC-6492 and ERC-1271. The signature covers an offline
+test digest. The tests use simulated RPC responses to check the bridge's
+validation and encoding. Never fund these addresses or broadcast the vectors.
+
 ## External RPC Support
 
 When the Syscoin Bridge needs to add a custom network to Pali wallet, it uses the `wallet_addEthereumChain` method. This document describes the recent improvements to this integration.
