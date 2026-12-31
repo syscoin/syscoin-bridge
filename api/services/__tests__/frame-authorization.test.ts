@@ -19,7 +19,7 @@ const gas = toQuantity(5_000_000);
 
 // Use the public bootstrap bytes with Pali's zero deployment salt. These
 // tests check the RPC inputs and results, with synthetic signature bytes.
-const frames = decodeRlp(dataSlice(birth.raw, 1))[4] as string[][];
+const frames = decodeRlp(dataSlice(birth.samples[0].raw, 1))[4] as string[][];
 const init = dataSlice(frames[1][5], 32);
 const sender = getCreate2Address(factory, ZeroHash, keccak256(init)).toLowerCase();
 const proof = "0x" + "56".repeat(80) + "ff" + "78".repeat(5776);
@@ -31,6 +31,7 @@ const calls = jest.fn<(call: unknown, block: unknown) => string>();
 let code: Record<string, string>;
 let blocks: Record<string, string>;
 let nonce: string;
+let chain: string;
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -38,13 +39,14 @@ beforeEach(() => {
   code = { [sender]: proxy, [implementation]: birth.implementationCode, [factory]: birth.factoryCode };
   blocks = { "0x0": genesisHash, finalized, latest };
   nonce = "0x0";
+  chain = "0x39";
   calls.mockReturnValue(magic.padEnd(66, "0"));
   slot.mockImplementation(verify => verify(() => new AbortController().signal));
   jest.spyOn(global, "fetch").mockImplementation(async (_, options) => {
     const { method, params, id } = JSON.parse(String(options?.body));
     let result;
     switch (method) {
-      case "eth_chainId": result = "0x39"; break;
+      case "eth_chainId": result = chain; break;
       case "eth_getBlockByNumber": result = { hash: blocks[params[0]] }; break;
       case "eth_getCode": result = code[params[0]]; break;
       case "eth_getTransactionCount": result = nonce; break;
@@ -79,6 +81,21 @@ it("simulates a first-use ERC-6492 deployment without broadcasting and deduplica
   const reads = jest.mocked(fetch).mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
   expect(reads).toContainEqual(expect.objectContaining({ method: "eth_getCode", params: [factory, at(finalized)] }));
   expect(reads).toContainEqual(expect.objectContaining({ method: "eth_getTransactionCount", params: [sender, at(finalized)] }));
+});
+
+it.each(birth.samples)("accepts Pali first-use and deployed message encodings on $chainId", async sample => {
+  chain = toQuantity(sample.chainId);
+  blocks["0x0"] = sample.genesisHash;
+  code[sample.sender] = "0x";
+  calls.mockReturnValue("0x01");
+  const input = { sender: sample.sender, chainId: sample.chainId, genesisHash: sample.genesisHash,
+    digest: sample.digest, signature: sample.wrapped };
+  await expect(verifyFrameAuthorization(input)).resolves.toBe(true);
+  const [, , inner] = abi.decode(["address", "bytes", "bytes"], sample.wrapped.slice(0, -64));
+  code[sample.sender] = proxy;
+  calls.mockReturnValue(magic.padEnd(66, "0"));
+  await expect(verifyFrameAuthorization({ ...input, signature: inner })).resolves.toBe(true);
+  expect(calls).toHaveBeenCalledTimes(4);
 });
 
 it("rejects invalid results at either snapshot and distinguishes the two verifier return formats", async () => {

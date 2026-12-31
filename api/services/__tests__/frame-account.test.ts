@@ -10,12 +10,12 @@ const mockEth = { getCode: jest.fn<any>(), call: jest.fn<any>() };
 jest.mock("utils/get-web3", () => ({ __esModule: true, default: { eth: mockEth } }));
 import { assertPaliFrameAccount } from "../frame-account";
 
-// Public bootstrap and synthetic signed birth from the paired chain-57 native
+// Public bootstrap and synthetic signed transactions from the paired NEVM native
 // account execution. Call matching and receipt inclusion have separate tests.
-const implementation = "0x71e9258f6075db445bb4efef14c1336610e0d0c3";
+const implementation = "0xdeef7ecc03f37e06cdd4535bafcb9a62ea070797";
 const proxy = "0x363d3d373d3d3d363d73" + implementation.slice(2) + "5af43d82803e903d91602b57fd5bf3";
-function fixture() {
-  const envelope = utils.decodeFrameTransaction(birth.raw);
+function fixture(raw = birth.samples[0].raw) {
+  const envelope = utils.decodeFrameTransaction(raw);
   const call = { envelope, index: envelope.frames.length - 1 };
   const receipt = { payer: envelope.sender, blockNumber: 12, status: true } as unknown as TransactionReceipt;
   mockEth.getCode.mockImplementation(async (address: string, block: number) => {
@@ -32,17 +32,32 @@ describe("Frame SDK", () => {
   if (sdkVersion === "2.1.1") {
     it("rejects a real Pali birth before account reads without a Frame decoder", () => {
       expect(utils.decodeFrameTransaction).toBeUndefined();
-      expect(() => decodeBridgeFrame(birth.raw)).toThrow("Frame-capable Syscoin SDK required");
+      expect(() => decodeBridgeFrame(birth.samples[0].raw)).toThrow("Frame-capable Syscoin SDK required");
       expect(mockEth.getCode).not.toHaveBeenCalled();
     });
     return;
   }
 
-  it("checks the CREATE2 opening, native owner implementation and proof-bound successor", async () => {
-    const { call, receipt } = fixture();
+  it.each(birth.samples)("checks the CREATE2 opening, runtime and deployed deposit on $chainId", async sample => {
+    const { call, receipt } = fixture(sample.raw);
+    expect(call.envelope.chainId).toBe(BigInt(sample.chainId));
     await expect(assertPaliFrameAccount(call, receipt)).resolves.toBeUndefined();
     expect(mockEth.getCode).toHaveBeenCalledTimes(3);
     expect(mockEth.call).toHaveBeenCalledTimes(3);
+    const deployed = fixture(sample.deposit);
+    expect(deployed.call.envelope.sender).toBe(call.envelope.sender);
+    await expect(assertPaliFrameAccount(deployed.call, deployed.receipt)).resolves.toBeUndefined();
+    expect(mockEth.getCode).toHaveBeenCalledTimes(5);
+    expect(mockEth.call).toHaveBeenCalledTimes(6);
+  });
+
+  it.each([
+    "0x71e9258f6075db445bb4efef14c1336610e0d0c3",
+    "0x53a368f6e7aaa269d4338be64f25e81cc3d66a8b",
+  ])("refuses the superseded or Guardian implementation %s even with zero policy reads", async other => {
+    const { call, receipt } = fixture(birth.samples[0].deposit);
+    mockEth.getCode.mockResolvedValueOnce(proxy.replace(implementation.slice(2), other.slice(2)));
+    await expect(assertPaliFrameAccount(call, receipt)).rejects.toThrow();
   });
 
   it.each(["validator()", "recoveryModule()", "approvalCommitment()"])("refuses a second policy at %s", async signature => {
